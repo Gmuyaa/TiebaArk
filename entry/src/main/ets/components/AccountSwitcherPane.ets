@@ -6,7 +6,7 @@ import { portraitUrl } from '../model/ThreadDetail';
 import { AppTheme } from '../theme/Theme';
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
 import { AvatarComponent } from './AvatarComponent';
-import { SettingsActionRow, SettingsCard } from './SettingsComponents';
+import { SettingsCard } from './SettingsComponents';
 
 @ComponentV2
 export struct AccountSwitcherCard {
@@ -83,7 +83,8 @@ export struct AccountSwitcherCard {
         })
         Column({ space: 2 }) {
           Text(account.displayName())
-            .fontSize(SettingsLayout.TITLE_SIZE)
+            .fontSize(SettingsLayout.LABEL_SIZE)
+            .fontWeight(FontWeight.Medium)
             .fontColor(AppTheme.TEXT_MAIN)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -99,22 +100,32 @@ export struct AccountSwitcherCard {
         if (this.isCurrent(account)) {
           Text('当前使用')
             .fontSize(12)
-            .fontColor(AppTheme.ACCENT)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(AppTheme.ACCENT_DARK)
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .borderRadius(12)
+            .backgroundColor(AppTheme.ACCENT_LIGHT)
         } else if (this.busyUid === account.uid) {
           LoadingProgress()
             .width(16)
             .height(16)
             .color(AppTheme.ACCENT)
         } else {
-          Row({ space: 12 }) {
+          Row({ space: 8 }) {
             Text('切换')
               .fontSize(13)
               .fontWeight(FontWeight.Medium)
-              .fontColor(AppTheme.ACCENT)
+              .fontColor(AppTheme.ACCENT_DARK)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(14)
+              .backgroundColor(AppTheme.ACCENT_LIGHT)
               .onClick((): void => { void this.handleSwitch(account); })
             Text('移除')
               .fontSize(13)
-              .fontColor(AppTheme.TEXT_MUTED)
+              .fontColor(AppTheme.TEXT_SUB)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(14)
+              .backgroundColor(AppTheme.SURFACE_MUTED)
               .onClick((): void => { void this.confirmRemove(account); })
           }
         }
@@ -136,10 +147,20 @@ export struct AccountSwitcherCard {
         .margin({ left: SettingsLayout.ROW_PAD_L })
     }
 
-    SettingsActionRow({
-      label: '添加账号',
-      onTap: (): void => { this.onAddAccount(); }
-    })
+    Row({ space: 6 }) {
+      SymbolGlyph($r('sys.symbol.person_badge_plus'))
+        .fontSize(17).maxFontScale(1)
+        .fontColor([AppTheme.ACCENT])
+      Text('添加账号')
+        .fontSize(SettingsLayout.LABEL_SIZE)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(AppTheme.ACCENT)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: SettingsLayout.ROW_MIN_H })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .onClick((): void => { this.onAddAccount(); })
   }
 
   build() {

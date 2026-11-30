@@ -12,6 +12,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { hdsMaterial } from '@kit.UIDesignKit';
 import { materialManager } from '../common/material/MaterialManager';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
 import { threadActionBarStore } from '../common/appearance/ThreadActionBarStore';
 import { homeTopNavStore } from '../common/appearance/HomeTopNavStore';
 import { homeNavigationHideStore } from '../common/appearance/HomeNavigationHideStore';
@@ -79,6 +80,7 @@ export default class EntryAbility extends UIAbility {
      * 必须在首帧前发起：`mode` 是 `@Trace` 的，读到偏好后会自己刷新一次。
      */
     materialManager.load(this.context).catch(() => {});
+    topBarBlurStore.load(this.context).catch(() => {});
 
     threadActionBarStore.load(this.context).catch(() => {});
 

@@ -34,7 +34,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 
 import { FrameCallback, LengthMetrics, promptAction, UIUtils, window, display } from '@kit.ArkUI';
 
-import { HdsNavDestination, ScrollEffectType } from '@kit.UIDesignKit';
+import { HdsNavDestination } from '@kit.UIDesignKit';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
 import {
   ContentBlock, ContentImage, ContentKind, ContentPiece, PostItem, ReplySortType, SubPostItem, UserBrief,
   ThreadReplyPermission, ThreadReplyPermissionOption, THREAD_REPLY_PERMISSION_OPTIONS,
@@ -76,6 +78,7 @@ import { PostImageFlow } from '../components/PostImageFlow';
 import { readingViewerIndex } from '../model/PostImageLayout';
 import { ImageLayoutMode } from '../model/ImageLayout';
 import { ImageLayoutStore, imageLayoutStore } from '../common/appearance/ImageLayoutStore';
+import { smartReachStore } from '../common/appearance/SmartReachStore';
 import { ReplyItem } from '../components/ReplyItem';
 import { ModernThreadPreviewImage } from '../components/ThreadPreviewImages';
 import {
@@ -83,6 +86,8 @@ import {
 } from '../model/FeedImageLayout';
 import { AvatarComponent } from '../components/AvatarComponent';
 import { ForumAvatarImage, forumAvatarRadius } from '../components/ForumAvatarImage';
+import { ForumTitlePill } from '../components/ForumTitlePill';
+import { formatForumCount } from '../model/UserProfile';
 import { ThreadAuthorBadge } from '../components/ThreadAuthorBadge';
 import { ThreadBawuBadge } from '../components/ThreadBawuBadge';
 import { SubReplyDetailSheet } from '../components/SubReplyDetailSheet';
@@ -226,6 +231,7 @@ export struct ThreadDetailPage {
   @Local showReply: boolean = false;
 
   @Local screenWvp: number = 0;
+  @Local navPillSlotWidth: number = 0;
   /** 屏幕密度（px/vp），方阵瓦片按源图原始像素计算解码预算用 */
   private screenDensity: number = 1;
   /** 回复弹窗句柄；0 表示未打开。页面销毁时关闭弹窗，避免其生命周期超出页面。 */
@@ -1397,7 +1403,17 @@ export struct ThreadDetailPage {
   }
 
   private forumTitleText(): string {
-    return forumChipText(this.vm.detail.forumName, this.vm.forumNameHint);
+    const name: string = forumChipText(this.vm.detail.forumName, this.vm.forumNameHint);
+    return name.endsWith('吧') ? name : `${name}吧`;
+  }
+
+  private forumTitleSubtitle(): string {
+    return this.vm.detail.forumMemberNum > 0 ? `${formatForumCount(this.vm.detail.forumMemberNum)} 关注` : '';
+  }
+
+  private navPillMaxWidth(): number {
+    if (this.navPillSlotWidth > 0) { return this.navPillSlotWidth; }
+    return this.screenWvp > 124 ? this.screenWvp - 124 : 236;
   }
 
   private openForum(): void {
@@ -1684,7 +1700,7 @@ export struct ThreadDetailPage {
               Row({ space: 8 }) {
                 ForumAvatarImage({ url: this.vm.detail.forumAvatar, forumName: this.vm.forumNameHint,
                   avatarSize: 28, radius: forumAvatarRadius(28), onHero: true })
-                Text(forumChipText(this.vm.detail.forumName, this.vm.forumNameHint)).fontSize(16).fontWeight(FontWeight.Medium)
+                Text(this.forumTitleText()).fontSize(16).fontWeight(FontWeight.Medium)
                   .fontColor(Color.White).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               }.layoutWeight(1).justifyContent(FlexAlign.Center).onClick(() => { this.openForum(); })
               Blank().width(44)
@@ -1827,22 +1843,7 @@ export struct ThreadDetailPage {
         })
       } // HdsNavDestination 内容
       .titleBar({
-        style: {
-          scrollEffectOpts: {
-            enableScrollEffect: motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR),
-            scrollEffectType: ScrollEffectType.IMMERSIVE_GRADIENT_BLUR
-          },
-          scrollEffectStyle: {
-            backgroundStyle: {
-              // maskExtraHeight 只控渐隐带长度（SDK 默认 32）；blurRadius 控模糊强度（0~128，仅 GRADIENT 模式生效）。
-              maskExtraHeight: motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR) ? 32 : 0,
-              blurRadius: motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR) ? 80 : 0
-            }
-          }
-          // systemMaterialEffect 与渐变模糊本身几乎无叠加差异，暂不开；要开则同底栏参数：
-          // { materialType: IMMERSIVE, materialLevel: EXQUISITE }
-        },
-
+        style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR)),
         content: { stackBuilder: (): void => { this.HdsNavBar(); } }
       })
 
@@ -2015,12 +2016,13 @@ export struct ThreadDetailPage {
     .width('100%')
     .height('100%')
     .alignItems(HorizontalAlign.Start)
+    .clip(false)
     .transition(TransitionEffect.IDENTITY)
   }
 
   @Builder
   ForumNavBar() {
-    Row({ space: 4 }) {
+    Row({ space: 10 }) {
       // 返回：全站统一的玻璃圆按钮（`components/GlassBackButton.ets`），出口见 goBack。
       GlassBackButton({
         onTap: (): void => {
@@ -2028,25 +2030,60 @@ export struct ThreadDetailPage {
         }
       })
 
-      // 吧标：**恒显示**。加载中与"审核中拿不到吧名"都用占位（「吧」圆 + 「贴吧」），
-      // 见 forumTitleText()。曾短暂改成"没吧名就整块不画"，会只剩返回+更多两个
-
-      Row({ space: 8 }) {
-        this.ForumAvatar(30)
-        Text(this.forumTitleText())
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(AppTheme.TEXT_MAIN)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      // 吧标：**恒显示**，按设置切为沉浸材质胶囊或经典头像 + 吧名；未加载出吧名时占位「贴吧」。
+      if (smartReachStore.forumTitlePillEnabled) {
+        Row() {
+          if (this.navPillMaxWidth() > 0) {
+            ForumTitlePill({
+              forumName: this.forumTitleText(),
+              avatarUrl: this.vm.detail.forumAvatar,
+              subtitle: this.forumTitleSubtitle(),
+              fallbackGlyph: '吧',
+              maxWidth: this.navPillMaxWidth(),
+              pillHeight: 40,
+              onTap: (): void => {
+                this.openForum();
+              }
+            })
+          }
+        }
+        .layoutWeight(1)
+        .height(40)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .clip(false)
+        .onAreaChange((_old: Area, area: Area): void => {
+          const width: number = Number(area.width);
+          if (width > 0 && Math.abs(width - this.navPillSlotWidth) > 0.5) {
+            this.navPillSlotWidth = width;
+          }
+        })
+      } else {
+        Row({ space: 8 }) {
+          ForumAvatarImage({
+            url: this.vm.detail.forumAvatar,
+            glyphText: '吧',
+            avatarSize: 30,
+            radius: forumAvatarRadius(30),
+            fontSize: 13,
+            bgColor: AppTheme.SURFACE_MUTED
+          })
+          Text(this.forumTitleText())
+            .fontSize(16)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(AppTheme.TEXT_MAIN)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        .layoutWeight(1)
+        .height(40)
+        .padding({ left: 4, right: 6 })
+        .alignItems(VerticalAlign.Center)
+        .onClick((): void => {
+          this.openForum();
+        })
       }
-      .layoutWeight(1)
-      .height(40)
-      .padding({ left: 4, right: 6 })
-      .alignItems(VerticalAlign.Center)
-      .onClick(() => {
-        this.openForum();
-      })
 
       // 更多：玻璃圆按钮，与返回按钮同一套玻璃参数（底层同为 GlassCircleButton）
       GlassMoreButton({
@@ -2067,11 +2104,11 @@ export struct ThreadDetailPage {
       })
     }
     .width('100%')
-
     .height(52)
     .margin({ top: this.statusBarH })
-    .padding({ left: 8, right: 12 })
+    .padding({ left: 12, right: 12 })
     .alignItems(VerticalAlign.Center)
+    .clip(false)
   }
 
   @Builder
@@ -2081,12 +2118,6 @@ export struct ThreadDetailPage {
       levelText: this.authorLevelText(),
       metaLine: this.authorMetaLine()
     })
-  }
-
-  @Builder
-  ForumAvatar(size: number) {
-    ForumAvatarImage({ url: this.vm.detail.forumAvatar, glyphText: '吧',
-      avatarSize: size, radius: forumAvatarRadius(size), fontSize: 13, bgColor: AppTheme.SURFACE_MUTED })
   }
 
   @Builder

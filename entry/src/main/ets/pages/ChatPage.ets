@@ -8,7 +8,9 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { KeyboardAvoidMode as PageKeyboardAvoidMode, LengthMetrics, display, window } from '@kit.ArkUI';
-import { HdsNavDestination, ScrollEffectType } from '@kit.UIDesignKit';
+import { HdsNavDestination } from '@kit.UIDesignKit';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
 import { ChatBubble } from '../components/ChatBubble';
 import { emojiPanelDialogOptions, emojiPanelGridHeight, emojiPanelHeight } from '../components/EmojiPanelDialog';
 import { GlassBackButton } from '../components/GlassBackButton';
@@ -966,18 +968,7 @@ export struct ChatPage {
       })
     }
     .titleBar({
-      style: {
-        scrollEffectOpts: {
-          enableScrollEffect: motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR),
-          scrollEffectType: ScrollEffectType.IMMERSIVE_GRADIENT_BLUR
-        },
-        scrollEffectStyle: {
-          backgroundStyle: {
-            maskExtraHeight: motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR) ? 32 : 0,
-            blurRadius: motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR) ? 80 : 0
-          }
-        }
-      },
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR)),
       content: { stackBuilder: (): void => { this.ChatNavBar(); } }
     })
     .hideBackButton(true)

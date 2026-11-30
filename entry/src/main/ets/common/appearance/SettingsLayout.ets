@@ -52,6 +52,14 @@ export class SettingsLayout {
   /** 墨迹最长边（外框的 75%）；逐个图标的视觉校正在组件层按实测值做。 */
   static readonly ICON_INK: number = 18;
   static readonly ICON_STROKE: number = 1.5;
+  /** 首页入口微渐变圆角方形图标徽章尺寸。 */
+  static readonly ICON_BADGE_SIZE: number = 30;
+  static readonly ICON_BADGE_RADIUS: number = 9;
+  static readonly ICON_BADGE_GLYPH: number = 17;
+  /** 页内分段胶囊选择器尺寸。 */
+  static readonly SEGMENT_H: number = 34;
+  static readonly SEGMENT_RADIUS: number = 10;
+  static readonly SEGMENT_PAD: number = 3;
   static readonly CHEVRON_SIZE: number = 16;
   /** 箭头内缩（`sys.symbol.chevron_right` 字形盒只有 0.5em，墨迹会偏右）。 */
   static readonly CHEVRON_INSET: number = 4;

@@ -2534,14 +2534,18 @@ export struct ImageViewer {
       if (!smartReachStore.imageMenuLongPress || !this.menuRevealed) {
         this.PageBadge(this.effectiveImageUrls().length)
       }
-      // 常显小胶囊只接住自身触摸；长图右侧定位条显示期间自动淡出避让。
+      // 常显小胶囊只接住自身触摸；通用修饰必须落在 ImageMenuPosition 内层，不能挂在自定义组件外层（否则 __Common__ 受 Stack.Bottom 对齐把胶囊顶出屏外）。
       if (this.exportOpen && !this.menuHidden && !smartReachStore.imageMenuLongPress) {
-        ImageMenuPosition({ viewportWidth: this.viewerWidth, viewportHeight: this.viewerHeight,
-          capsuleHeight: superResolutionStore.enabled ? 200 : 162, bottomInset: this.bottomSafeVp,
-          busy: this.exportBusy.length > 0, content: (): void => { this.ExportSheet() } })
-          .opacity(this.chromeOpacity * this.minimapMenuOpacity)
-          .hitTestBehavior(this.longMinimapActive ? HitTestMode.None : HitTestMode.Default)
-          .transition(imageFadeTransition())
+        ImageMenuPosition({
+          viewportWidth: this.viewerWidth,
+          viewportHeight: this.viewerHeight,
+          capsuleHeight: superResolutionStore.enabled ? 200 : 162,
+          bottomInset: this.bottomSafeVp,
+          busy: this.exportBusy.length > 0,
+          menuOpacity: this.chromeOpacity * this.minimapMenuOpacity,
+          touchDisabled: this.longMinimapActive,
+          content: (): void => { this.ExportSheet() }
+        })
       }
       if (smartReachStore.imageMenuLongPress && this.menuRevealed) {
         this.BottomExportSheet()

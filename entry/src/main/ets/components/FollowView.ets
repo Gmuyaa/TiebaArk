@@ -2,7 +2,7 @@
  * 首页「关注」频道：我关注的吧列表、单吧签到与一键签到、进吧与吧广场入口。
  * 关系与签到态读 `ForumStateStore`；本视图只负责下拉刷新、前后台刷新与列表渲染。
  */
-import { HdsNavigation, HdsNavigationTitleMode, ScrollEffectType } from '@kit.UIDesignKit';
+import { HdsNavigation, HdsNavigationTitleMode } from '@kit.UIDesignKit';
 import { PageState } from './PageState';
 import { FollowChanges, followChanges } from '../viewmodel/FollowActionVM';
 import { ForumStateChanges, forumStateChanges } from '../viewmodel/ForumStateStore';
@@ -28,6 +28,8 @@ import { SignStrategyStore, signStrategyStore } from '../common/appearance/SignS
 import { FollowLayoutStore, followLayoutStore } from '../common/appearance/FollowLayoutStore';
 import { MotionEffect } from '../common/appearance/MotionConfig';
 import { motionStore } from '../common/appearance/MotionStore';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { ForegroundRefresh, foregroundRefresh } from '../viewmodel/ForegroundRefresh';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from './RefreshSpinner';
@@ -283,27 +285,7 @@ export struct FollowView {
         [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     }
     .titleBar({
-      style: {
-        scrollEffectOpts: {
-          enableScrollEffect: motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR),
-          scrollEffectType: ScrollEffectType.IMMERSIVE_GRADIENT_BLUR,
-          blurEffectiveStartOffset: LengthMetrics.vp(0),
-          blurEffectiveEndOffset: LengthMetrics.vp(8)
-        },
-        originalStyle: {
-          backgroundStyle: {
-            backgroundColor: Color.Transparent,
-            maskExtraHeight: 0,
-            blurRadius: 0
-          }
-        },
-        scrollEffectStyle: {
-          backgroundStyle: {
-            maskExtraHeight: motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR) ? 32 : 0,
-            blurRadius: motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR) ? 80 : 0
-          }
-        }
-      },
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR)),
       content: {
         stackBuilder: (): void => { this.FollowNavBar(); }
       }
@@ -584,7 +566,7 @@ export struct FollowView {
       }
       .accessibilityLevel('no')
       .hitTestBehavior(HitTestMode.None)
-      if (this.recentVm.forums.length > 0) {
+      if (this.layoutStore.showRecentForums && this.recentVm.forums.length > 0) {
         ListItem() {
           this.RecentForumsSection()
         }.id('follow-guest-recent-section')
@@ -624,7 +606,7 @@ export struct FollowView {
 
   private forumStartIndex(): number {
     let idx: number = 1;
-    if (this.recentVm.forums.length > 0) { idx++; }
+    if (this.layoutStore.showRecentForums && this.recentVm.forums.length > 0) { idx++; }
     idx++;
     if (this.vm.errorText.length > 0) { idx++; }
     return idx;
@@ -703,7 +685,7 @@ export struct FollowView {
       }
       .accessibilityLevel('no')
       .hitTestBehavior(HitTestMode.None)
-      if (this.recentVm.forums.length > 0) {
+      if (this.layoutStore.showRecentForums && this.recentVm.forums.length > 0) {
         ListItem() {
           this.RecentForumsSection()
         }.id('follow-recent-section')

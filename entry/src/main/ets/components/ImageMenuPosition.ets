@@ -4,6 +4,7 @@ import { common } from '@kit.AbilityKit';
 import { smartReachStore, SmartReachStore } from '../common/appearance/SmartReachStore';
 import { HoldingSession, holdingSide, clampFloating, positionRatio } from '../model/SmartReach';
 import { MotionHoldingSource } from '../common/appearance/MotionHoldingSource';
+import { imageFadeTransition } from './ImageTransition';
 
 /** 仅胶囊区域接收手势；长按后拖动，松手吸边，位置独立保存。 */
 @ComponentV2
@@ -13,6 +14,8 @@ export struct ImageMenuPosition {
   @Param capsuleHeight: number = 200;
   @Param bottomInset: number = 28;
   @Param busy: boolean = false;
+  @Param menuOpacity: number = 1;
+  @Param touchDisabled: boolean = false;
   @BuilderParam content: () => void = this.Empty;
   @Local prefs: SmartReachStore = smartReachStore;
   @Local x: number = 12;
@@ -73,24 +76,29 @@ export struct ImageMenuPosition {
     });
   }
   build() {
-    Stack() { this.content() }
-      .width(48).height(this.capsuleHeight)
-      .position({ x: this.x, y: this.y })
-      .onTouch((event: TouchEvent): void => {
-        event.stopPropagation();
-        if (event.type === TouchType.Down) { this.pressed = true; this.cancel(); }
-        else if (event.type === TouchType.Up || event.type === TouchType.Cancel) { this.pressed = false; }
-      })
-      .priorityGesture(GestureGroup(GestureMode.Sequence,
-        LongPressGesture({ duration: 450 }).onAction((): void => {
-          this.dragging = true; this.originX = this.x; this.originY = this.y; this.cancel();
-        }),
-        PanGesture({ direction: PanDirection.All, distance: 8 })
-          .onActionUpdate((event: GestureEvent): void => {
-            this.x = clampFloating(this.originX + event.offsetX, this.minX(), this.maxX());
-            this.y = clampFloating(this.originY + event.offsetY, this.minY(), this.maxY());
-          })
-          .onActionEnd((): void => { this.finish(); })
-      ).onCancel((): void => { this.dragging = false; this.pressed = false; this.cancel(); }))
+    if (this.viewportWidth > 0 && this.viewportHeight > 0) {
+      Stack() { this.content() }
+        .width(48).height(this.capsuleHeight)
+        .position({ x: this.x, y: this.y })
+        .opacity(this.menuOpacity)
+        .hitTestBehavior(this.touchDisabled ? HitTestMode.None : HitTestMode.Default)
+        .transition(imageFadeTransition())
+        .onTouch((event: TouchEvent): void => {
+          event.stopPropagation();
+          if (event.type === TouchType.Down) { this.pressed = true; this.cancel(); }
+          else if (event.type === TouchType.Up || event.type === TouchType.Cancel) { this.pressed = false; }
+        })
+        .priorityGesture(GestureGroup(GestureMode.Sequence,
+          LongPressGesture({ duration: 450 }).onAction((): void => {
+            this.dragging = true; this.originX = this.x; this.originY = this.y; this.cancel();
+          }),
+          PanGesture({ direction: PanDirection.All, distance: 8 })
+            .onActionUpdate((event: GestureEvent): void => {
+              this.x = clampFloating(this.originX + event.offsetX, this.minX(), this.maxX());
+              this.y = clampFloating(this.originY + event.offsetY, this.minY(), this.maxY());
+            })
+            .onActionEnd((): void => { this.finish(); })
+        ).onCancel((): void => { this.dragging = false; this.pressed = false; this.cancel(); }))
+    }
   }
 }

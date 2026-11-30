@@ -1,4 +1,4 @@
-/** 设置页共享行、分组与状态组件，尺寸来自 SettingsLayout，颜色来自 AppTheme。 */
+/** 设置页共享行、分组、分段胶囊与状态组件，尺寸来自 SettingsLayout，颜色来自 AppTheme。 */
 import { AppTheme } from '../theme/Theme';
 import { SettingsLayout, summaryGoesBelow } from '../common/appearance/SettingsLayout';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
@@ -10,7 +10,7 @@ import { popupMotion } from '../common/appearance/MotionPolicy';
 import { LengthMetrics } from '@kit.ArkUI';
 import { ForumAvatarImage, forumAvatarRadius } from './ForumAvatarImage';
 
-/** 当前应用字体缩放比：摘要换行判定要按**实际渲染尺寸**算，不能按设计值算。 */
+/** 当前应用字体缩放比：摘要换行判定要按实际渲染尺寸算。 */
 export function settingsFontScale(): number {
   return fontSizeScaleOf(fontScaleStore.pref, fontScaleStore.systemScale, fontScaleStore.customSize);
 }
@@ -24,7 +24,6 @@ export function summaryBelow(label: string, summary: string): boolean {
 /** 卡片：圆角 + 卡底 + 裁剪，内容由调用方以 @BuilderParam 传入。 */
 @ComponentV2
 export struct SettingsCard {
-
   @Param marginTop: number = 0;
   @BuilderParam content: () => void = this.emptyContent;
 
@@ -44,7 +43,7 @@ export struct SettingsCard {
   }
 }
 
-/** 分组标题：「使用体验」「贴吧账号偏好」这类**只是标题，不是页面**。 */
+/** 分组标题：仅作视觉分区，不构成中转页。 */
 @ComponentV2
 export struct SettingsGroupTitle {
   @Param title: string = '';
@@ -53,11 +52,11 @@ export struct SettingsGroupTitle {
   build() {
     Text(this.title)
       .fontSize(SettingsLayout.SUB_SIZE)
-      // 用 app_note_text：TEXT_SUB 的对比度在页面底与卡片底上都不达标
+      .fontWeight(FontWeight.Medium)
       .fontColor(AppTheme.NOTE_TEXT)
       .width('100%')
-      .padding({ left: 4, right: 4 })
-      .margin({ top: this.first ? 0 : SettingsLayout.GROUP_GAP, bottom: SettingsLayout.GROUP_TITLE_GAP })
+      .padding({ left: 12, right: 4 })
+      .margin({ top: this.first ? 0 : 16, bottom: SettingsLayout.GROUP_TITLE_GAP })
   }
 }
 
@@ -70,7 +69,6 @@ struct RowShell {
   @Param dividerInset: number = SettingsLayout.ROW_PAD_L;
   @Param onTap: () => void = (): void => {};
   @Param clickable: boolean = true;
-  /** 选项弹层是否展开（只由页面状态驱动，行自己不记住）；空数组 = 不挂弹层。 */
   @Param popupOpen: boolean = false;
   @Param popupItems: SettingsOptionItem[] = [];
   @Event onPopupPick: (index: number) => void = (_index: number): void => {};
@@ -110,9 +108,8 @@ struct RowShell {
         .onClick((): void => {
           if (this.clickable) { this.onTap(); }
         })
-        // 直接传 @Builder，编译器才会生成原生菜单所需的 builder 绑定。
         .bindMenu(this.popupOpen, this.menu, {
-          placement: Placement.BottomRight, enableArrow: false, mask: true,
+          placement: Placement.BottomRight, enableArrow: false, mask: false,
           borderRadius: SettingsLayout.POPUP_RADIUS,
           targetSpace: LengthMetrics.vp(SettingsLayout.POPUP_TARGET_SPACE),
           systemMaterial: materialManager.officialOf(MaterialSlot.SHEET), transition: popupMotion(),
@@ -129,19 +126,24 @@ struct RowShell {
     }
   }
 
-  /** 弹层内容：选项名 + 当前项勾选，分隔线左右缩进与文字对齐。 */
   @Builder
   menu() {
     Menu() {
       ForEach(this.popupItems, (item: SettingsOptionItem, index: number) => {
         MenuItem(this.menuRow(item))
-          .padding(0).onClick((): void => { this.onPopupPick(index); })
-      }, (item: SettingsOptionItem) => item.key)
+          .padding(0)
+          .enabled(item.enabled !== false)
+          .onClick((): void => {
+            if (item.enabled !== false) { this.onPopupPick(index); }
+          })
+      }, (item: SettingsOptionItem) => `${item.key}_${item.selected ? 1 : 0}_${item.enabled === false ? 0 : 1}`)
     }
     .width(SettingsLayout.POPUP_W).radius(SettingsLayout.POPUP_RADIUS)
-    .menuItemDivider({ strokeWidth: LengthMetrics.vp(SettingsLayout.POPUP_LINE_H), color: AppTheme.POPUP_LINE,
+    .menuItemDivider({
+      strokeWidth: LengthMetrics.vp(SettingsLayout.POPUP_LINE_H), color: AppTheme.POPUP_LINE,
       startMargin: LengthMetrics.vp(SettingsLayout.POPUP_LINE_INSET),
-      endMargin: LengthMetrics.vp(SettingsLayout.POPUP_LINE_INSET) })
+      endMargin: LengthMetrics.vp(SettingsLayout.POPUP_LINE_INSET)
+    })
   }
 
   @Builder
@@ -149,10 +151,10 @@ struct RowShell {
     Row() {
       Text(item.label)
         .fontSize(SettingsLayout.POPUP_LABEL_SIZE)
-        .fontColor(AppTheme.TEXT_MAIN)
+        .fontColor(item.enabled === false ? AppTheme.NOTE_TEXT : AppTheme.TEXT_MAIN)
+        .opacity(item.enabled === false ? 0.5 : 1)
         .layoutWeight(1)
       if (item.selected) {
-        // `sys.symbol.checkmark` 是真名（base 块 0xF0013）
         SymbolGlyph($r('sys.symbol.checkmark'))
           .fontSize(SettingsLayout.POPUP_LABEL_SIZE + 4).maxFontScale(1)
           .fontColor([AppTheme.ACCENT])
@@ -167,7 +169,6 @@ struct RowShell {
   }
 }
 
-/** 右侧箭头。`chevron_right` 是真名（base 块 0xF00D9），字形盒窄所以内缩 4vp。 */
 @Component
 struct RowChevron {
   build() {
@@ -179,8 +180,7 @@ struct RowChevron {
 }
 
 /**
- * 入口行：图标（可选）+ 名称 + 摘要 + 箭头。摘要位置由 `summaryBelow()` 决定：过长或当前字号挤不下就移到名称下方，
- * 不跟名称和箭头争宽度。
+ * 入口行：支持单色图标或精致微渐变实彩圆角徽章（纯白字形）+ 名称 + 预览图（可选）+ 摘要 + 箭头。
  */
 @ComponentV2
 export struct SettingsEntryRow {
@@ -188,8 +188,11 @@ export struct SettingsEntryRow {
   @Param sub: string = '';
   @Param summary: string = '';
   @Param icon: Resource | undefined = undefined;
+  /** 微渐变实彩徽章起止色（传非空串启用精致纯白图标徽章）。 */
+  @Param badgeStart: string = '';
+  @Param badgeEnd: string = '';
   @Param imageIcon: Resource | undefined = undefined;
-
+  @Param previewImage: Resource | undefined = undefined;
   @Param avatarUrl: string = '';
   @Param avatarName: string = '';
   @Param showChevron: boolean = true;
@@ -200,11 +203,25 @@ export struct SettingsEntryRow {
     return this.avatarUrl.length > 0 || this.avatarName.length > 0;
   }
 
+  private hasGradientBadge(): boolean {
+    return this.icon !== undefined && this.badgeStart.length > 0 && this.badgeEnd.length > 0;
+  }
+
+  private computedDividerInset(): number {
+    if (this.hasGradientBadge()) {
+      return SettingsLayout.ROW_PAD_L + SettingsLayout.ICON_BADGE_SIZE + 12;
+    }
+    if (this.icon !== undefined || this.imageIcon !== undefined || this.hasAvatar()) {
+      return 52;
+    }
+    return SettingsLayout.ROW_PAD_L;
+  }
+
   build() {
     RowShell({
       tall: this.sub.length > 0,
       showDivider: this.showDivider,
-      dividerInset: this.icon !== undefined || this.imageIcon !== undefined || this.hasAvatar() ? 52 : SettingsLayout.ROW_PAD_L,
+      dividerInset: this.computedDividerInset(),
       onTap: this.onTap,
       content: (): void => {
         this.entryContent();
@@ -220,11 +237,35 @@ export struct SettingsEntryRow {
         avatarSize: SettingsLayout.ICON_BOX, radius: forumAvatarRadius(SettingsLayout.ICON_BOX)
       })
         .margin({ right: 12 })
+    } else if (this.hasGradientBadge() && this.icon !== undefined) {
+      Row() {
+        SymbolGlyph(this.icon)
+          .fontSize(SettingsLayout.ICON_BADGE_GLYPH).maxFontScale(1)
+          .fontWeight(FontWeight.Medium)
+          .fontColor([Color.White])
+      }
+      .width(SettingsLayout.ICON_BADGE_SIZE)
+      .height(SettingsLayout.ICON_BADGE_SIZE)
+      .borderRadius(SettingsLayout.ICON_BADGE_RADIUS)
+      .linearGradient({
+        direction: GradientDirection.Bottom,
+        colors: [[this.badgeStart, 0.0], [this.badgeEnd, 1.0]]
+      })
+      .shadow({ radius: 4, color: '#18000000', offsetX: 0, offsetY: 1 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .margin({ right: 12 })
     } else if (this.icon !== undefined) {
-      SymbolGlyph(this.icon)
-        .fontSize(SettingsLayout.ICON_BOX).maxFontScale(1)
-        .fontColor([AppTheme.ICON])
-        .margin({ right: 12 })
+      Row() {
+        SymbolGlyph(this.icon)
+          .fontSize(22).maxFontScale(1)
+          .fontColor([AppTheme.ICON])
+      }
+      .width(SettingsLayout.ICON_BOX)
+      .height(SettingsLayout.ICON_BOX)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .margin({ right: 12 })
     } else if (this.imageIcon !== undefined) {
       Image(this.imageIcon).width(SettingsLayout.ICON_BOX).height(SettingsLayout.ICON_BOX)
         .fillColor(AppTheme.ICON).margin({ right: 12 })
@@ -249,11 +290,20 @@ export struct SettingsEntryRow {
     .layoutWeight(1)
     .alignItems(HorizontalAlign.Start)
 
+    if (this.previewImage !== undefined) {
+      Image(this.previewImage)
+        .width(26)
+        .height(26)
+        .borderRadius(7)
+        .objectFit(ImageFit.Cover)
+        .border({ width: 0.5, color: AppTheme.DIVIDER })
+        .margin({ left: 8 })
+    }
     if (this.summary.length > 0 && (this.sub.length > 0 || !summaryBelow(this.label, this.summary))) {
       Text(this.summary)
         .fontSize(SettingsLayout.VALUE_SIZE)
         .fontColor(AppTheme.VALUE_TEXT)
-        .margin({ left: 12, right: SettingsLayout.CHEVRON_INSET })
+        .margin({ left: 8, right: SettingsLayout.CHEVRON_INSET })
     }
     if (this.showChevron) {
       RowChevron()
@@ -265,8 +315,8 @@ export struct SettingsEntryRow {
 export struct SettingsOptionRow {
   @Param label: string = '';
   @Param value: string = '';
+  @Param interactionEnabled: boolean = true;
   @Param showDivider: boolean = true;
-  /** 本行的弹层是否展开（页面用"当前展开的是哪一行"驱动，保证同时只有一层） */
   @Param popupOpen: boolean = false;
   @Param items: SettingsOptionItem[] = [];
   @Event onTap: () => void = (): void => {};
@@ -276,15 +326,18 @@ export struct SettingsOptionRow {
   build() {
     RowShell({
       showDivider: this.showDivider,
-      onTap: this.onTap,
-      popupOpen: this.popupOpen,
+      clickable: this.interactionEnabled,
+      onTap: (): void => {
+        if (this.interactionEnabled) { this.onTap(); }
+      },
+      popupOpen: this.interactionEnabled && this.popupOpen,
       popupItems: this.items,
       onPopupPick: this.onPick,
       onPopupClosed: this.onPopupClosed,
       content: (): void => {
         this.optionContent();
       }
-    })
+    }).enabled(this.interactionEnabled).opacity(this.interactionEnabled ? 1 : 0.4)
   }
 
   @Builder
@@ -310,6 +363,115 @@ export struct SettingsOptionRow {
         .margin({ left: 12, right: SettingsLayout.CHEVRON_INSET })
     }
     RowChevron()
+  }
+}
+
+/** 分段胶囊选择行：支持双排全宽或单行右侧紧凑模式（大字号自动回落双排防截断）。 */
+@ComponentV2
+export struct SettingsSegmentRow {
+  @Param label: string = '';
+  @Param options: string[] = [];
+  @Param selectedIndex: number = 0;
+  @Param disabledIndices: number[] = [];
+  @Param compact: boolean = false;
+  @Param interactionEnabled: boolean = true;
+  @Param showDivider: boolean = true;
+  @Event onSelect: (index: number) => void = (_index: number): void => {};
+
+  private isOptionDisabled(index: number): boolean {
+    return !this.interactionEnabled || this.disabledIndices.indexOf(index) >= 0;
+  }
+
+  private useInlineLayout(): boolean {
+    return this.compact && this.options.length === 2 && settingsFontScale() <= 1.15;
+  }
+
+  @Builder
+  private SegmentPill(fullWidth: boolean) {
+    Row({ space: 2 }) {
+      ForEach(this.options, (optionLabel: string, index: number) => {
+        Row() {
+          Text(optionLabel)
+            .fontSize(fullWidth ? SettingsLayout.VALUE_SIZE : 13)
+            .fontWeight(index === this.selectedIndex ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(this.isOptionDisabled(index)
+              ? AppTheme.NOTE_TEXT
+              : (index === this.selectedIndex ? AppTheme.ACCENT : AppTheme.TEXT_SUB))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .layoutWeight(fullWidth ? 1 : 0)
+        .constraintSize({ minWidth: fullWidth ? 0 : 54, minHeight: fullWidth ? SettingsLayout.SEGMENT_H : 30 })
+        .padding({ left: fullWidth ? 6 : 12, right: fullWidth ? 6 : 12, top: 5, bottom: 5 })
+        .borderRadius(SettingsLayout.SEGMENT_RADIUS - 2)
+        .backgroundColor(index === this.selectedIndex ? AppTheme.CARD : Color.Transparent)
+        .opacity(this.isOptionDisabled(index) ? 0.42 : 1)
+        .border({
+          width: index === this.selectedIndex ? 0.5 : 0,
+          color: AppTheme.DIVIDER
+        })
+        .shadow(index === this.selectedIndex
+          ? { radius: 4, color: '#12000000', offsetX: 0, offsetY: 1 }
+          : { radius: 0, color: Color.Transparent })
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .enabled(!this.isOptionDisabled(index))
+        .onClick((): void => {
+          if (!this.isOptionDisabled(index) && index !== this.selectedIndex) {
+            this.onSelect(index);
+          }
+        })
+      }, (optionLabel: string, index: number) =>
+        `seg_${index}_${optionLabel}_${this.selectedIndex === index ? 1 : 0}_${this.disabledIndices.indexOf(index) >= 0 ? 1 : 0}`)
+    }
+    .width(fullWidth ? '100%' : undefined)
+    .padding(SettingsLayout.SEGMENT_PAD)
+    .borderRadius(SettingsLayout.SEGMENT_RADIUS)
+    .backgroundColor(AppTheme.SURFACE_MUTED)
+  }
+
+  build() {
+    Column() {
+      if (this.useInlineLayout()) {
+        Row({ space: 12 }) {
+          Text(this.label)
+            .fontSize(SettingsLayout.LABEL_SIZE)
+            .fontColor(AppTheme.TEXT_MAIN)
+            .layoutWeight(1)
+          this.SegmentPill(false)
+        }
+        .width('100%')
+        .constraintSize({ minHeight: SettingsLayout.ROW_MIN_H })
+        .padding({
+          left: SettingsLayout.ROW_PAD_L, right: SettingsLayout.ROW_PAD_R,
+          top: 10, bottom: 10
+        })
+        .alignItems(VerticalAlign.Center)
+      } else {
+        Column({ space: 10 }) {
+          Text(this.label)
+            .fontSize(SettingsLayout.LABEL_SIZE)
+            .fontColor(AppTheme.TEXT_MAIN)
+            .width('100%')
+          this.SegmentPill(true)
+        }
+        .width('100%')
+        .padding({
+          left: SettingsLayout.ROW_PAD_L, right: SettingsLayout.ROW_PAD_R,
+          top: 12, bottom: 12
+        })
+      }
+
+      if (this.showDivider) {
+        Divider()
+          .color(AppTheme.DIVIDER)
+          .strokeWidth(0.5)
+          .margin({ left: SettingsLayout.ROW_PAD_L })
+      }
+    }
+    .width('100%')
+    .enabled(this.interactionEnabled)
+    .opacity(this.interactionEnabled ? 1 : 0.4)
   }
 }
 
@@ -357,29 +519,30 @@ export struct SettingsSwitchRow {
     Toggle({ type: ToggleType.Switch, isOn: this.checked })
       .enabled(this.interactionEnabled)
       .selectedColor(AppTheme.ACCENT)
-      // 触摸交给整行处理；开关仍随 isOn 响应式变化（防止"点开关又触发行点击"的双触发）
       .hitTestBehavior(HitTestMode.None)
   }
 }
 
-/** 信息行：名称 + 值，**无箭头、不可点**（只读项用它，不做成置灰开关）。 */
+/** 信息行：名称 + 值；支持可选「仅查看」徽标或点按复制。 */
 @ComponentV2
 export struct SettingsInfoRow {
   @Param label: string = '';
   @Param value: string = '';
   @Param sub: string = '';
+  @Param badgeTag: string = '';
+  @Param copyable: boolean = false;
   @Param showDivider: boolean = true;
-  /**
-   * 名称文字色（可选）。只给**数据驱动**的行用（例：小尾巴的服务端颜色），
-   * 普通行留空即用主题主文字色 —— 不要拿它做装饰性配色。
-   */
   @Param labelColor: string = '';
+  @Event onCopy: () => void = (): void => {};
 
   build() {
     RowShell({
       tall: this.sub.length > 0,
       showDivider: this.showDivider,
-      clickable: false,
+      clickable: this.copyable,
+      onTap: (): void => {
+        if (this.copyable) { this.onCopy(); }
+      },
       content: (): void => {
         this.infoContent();
       }
@@ -389,10 +552,21 @@ export struct SettingsInfoRow {
   @Builder
   infoContent() {
     Column({ space: 3 }) {
-      Text(this.label)
-        .fontSize(SettingsLayout.LABEL_SIZE)
-        .fontColor(this.labelColor.length > 0 ? this.labelColor : AppTheme.TEXT_MAIN)
-        .width('100%')
+      Row({ space: 6 }) {
+        Text(this.label)
+          .fontSize(SettingsLayout.LABEL_SIZE)
+          .fontColor(this.labelColor.length > 0 ? this.labelColor : AppTheme.TEXT_MAIN)
+        if (this.badgeTag.length > 0) {
+          Text(this.badgeTag)
+            .fontSize(11)
+            .fontColor(AppTheme.NOTE_TEXT)
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .borderRadius(6)
+            .backgroundColor(AppTheme.SURFACE_MUTED)
+        }
+      }
+      .alignItems(VerticalAlign.Center)
+
       if (this.sub.length > 0) {
         Text(this.sub)
           .fontSize(SettingsLayout.SUB_SIZE)
@@ -409,19 +583,20 @@ export struct SettingsInfoRow {
         .fontColor(AppTheme.VALUE_TEXT)
         .margin({ left: 12 })
     }
+    if (this.copyable) {
+      SymbolGlyph($r('sys.symbol.doc_text_on_doc_text'))
+        .fontSize(14).maxFontScale(1)
+        .fontColor([AppTheme.CHEVRON_TINT])
+        .margin({ left: 6 })
+    }
   }
 }
 
-/** 操作组件的形态；`ACCENT` 主要操作、`DANGER` 危险操作（红字）。 */
 export enum SettingsActionTone {
   ACCENT = 0,
   DANGER = 1
 }
 
-/**
- * 操作行：明确动作文案 + 执行中状态 + 防重复触发。
- * `busy = true` 时显示进行态文案且**不可点**。
- */
 @ComponentV2
 export struct SettingsActionRow {
   @Param label: string = '';
@@ -446,10 +621,11 @@ export struct SettingsActionRow {
   actionContent() {
     Text(this.busy && this.busyLabel.length > 0 ? this.busyLabel : this.label)
       .fontSize(SettingsLayout.LABEL_SIZE)
+      .fontWeight(FontWeight.Medium)
       .fontColor(this.tone === SettingsActionTone.DANGER ? AppTheme.DANGER_TEXT : AppTheme.ACCENT)
       .textAlign(TextAlign.Center)
       .width('100%')
-      .opacity(this.busy ? 0.6 : 1)
+      .opacity(this.busy ? 0.55 : 1)
   }
 }
 
@@ -509,7 +685,6 @@ export struct SettingsStatusLine {
   }
 }
 
-/** 卡片下方的辅助说明（13fp；长状态说明一律走这里，不塞进行内右侧）。 */
 @ComponentV2
 export struct SettingsNote {
   @Param text: string = '';
@@ -520,7 +695,7 @@ export struct SettingsNote {
       .fontColor(AppTheme.NOTE_TEXT)
       .lineHeight(20)
       .width('100%')
-      .padding({ left: 4, right: 4 })
-      .margin({ top: 12 })
+      .padding({ left: 12, right: 4 })
+      .margin({ top: 10 })
   }
 }

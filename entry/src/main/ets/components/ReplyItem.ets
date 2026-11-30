@@ -24,7 +24,7 @@ const NAME_BODY_GAP: number = 8;
 const BODY_META_GAP: number = 10;
 const SUB_BOX_GAP: number = 10;
 
-@ReusableV2
+// 禁止加 @ReusableV2：正文通过 @BuilderParam bodyBuilder 传入外部闭包，组件复用时 @BuilderParam 不更新，会导致评论正文与用户错位。
 @ComponentV2
 export struct ReplyItem {
   @Param tid: number = 0;

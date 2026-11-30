@@ -12,6 +12,7 @@ const PRIVACY_NAMES: string[] = ['ohos.permission.INTERNET', 'ohos.permission.CA
 export function permissionLabel(name: string): string {
   if (name === 'ohos.permission.INTERNET') { return '联网'; }
   if (name === 'ohos.permission.GET_NETWORK_INFO') { return '网络连接信息'; }
+  if (name === 'ohos.permission.DETECT_GESTURE') { return '智感握姿'; }
   if (name === 'ohos.permission.CAMERA') { return '相机'; }
   if (name === 'ohos.permission.MICROPHONE') { return '麦克风'; }
   if (name === 'ohos.permission.LOCATION') { return '精确位置'; }

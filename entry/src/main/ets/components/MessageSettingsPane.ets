@@ -1,4 +1,4 @@
-
+/** 设置 → 消息与互动：私信接收与提醒配置 + 贴吧发帖状态入口。 */
 import { common } from '@kit.AbilityKit';
 import {
   messageMaskLabel, messageMaskOptionIndex, messageMaskOptionLabels, messageMaskOptionValue, messagePushLabel
@@ -6,12 +6,14 @@ import {
 import { buildOptions, SettingsOptionItem } from '../model/SettingsModel';
 import { MessageSettingsVM } from '../viewmodel/MessageSettingsVM';
 import {
-  SettingsCard, SettingsEntryRow, SettingsInfoRow, SettingsOptionRow, SettingsStatusKind, SettingsStatusLine
+  SettingsCard, SettingsEntryRow, SettingsGroupTitle, SettingsInfoRow, SettingsOptionRow,
+  SettingsStatusKind, SettingsStatusLine
 } from './SettingsComponents';
 
 @ComponentV2
 export struct MessageSettingsPane {
   @Event onOpenOfficial: () => void = (): void => {};
+  @Event onOpenTiebaStatus: () => void = (): void => {};
   @Local vm: MessageSettingsVM = new MessageSettingsVM();
   @Local maskPopupOpen: boolean = false;
 
@@ -65,19 +67,23 @@ export struct MessageSettingsPane {
 
   build() {
     Column() {
+      SettingsGroupTitle({ title: '私信与提醒', first: true })
       SettingsCard({
-        content: (): void => { this.MessageRows() }
+        content: (): void => { this.MessageRows(); }
       })
       if (this.vm.error.length > 0) {
         SettingsStatusLine({
           kind: SettingsStatusKind.ERROR,
           message: this.vm.error,
           retryLabel: '重试',
-          onRetry: (): void => {
-            void this.vm.load(this.context());
-          }
+          onRetry: (): void => { void this.vm.load(this.context()); }
         })
       }
+
+      SettingsGroupTitle({ title: '发帖与身份' })
+      SettingsCard({
+        content: (): void => { this.PostingStatusRow(); }
+      })
     }
     .width('100%')
   }
@@ -95,6 +101,7 @@ export struct MessageSettingsPane {
     })
     SettingsInfoRow({
       label: '好友私信提醒',
+      badgeTag: '仅查看',
       value: this.vm.loading && this.vm.data.pushType < 0 ? '正在读取…' : messagePushLabel(this.vm.data.pushType)
     })
     SettingsEntryRow({
@@ -102,5 +109,15 @@ export struct MessageSettingsPane {
       showDivider: false,
       onTap: this.onOpenOfficial
     })
+  }
+
+  @Builder
+  PostingStatusRow() {
+    SettingsEntryRow({
+      label: '贴吧发帖状态',
+      sub: '图片水印 · 吧务身份标记 · 小尾巴（仅查看）',
+      showDivider: false,
+      onTap: this.onOpenTiebaStatus
+    }).id('settings-message-tieba-status')
   }
 }

@@ -88,6 +88,16 @@ export class MotionStore {
     await this.save(context);
   }
 
+  /** 预设方案一键原子写入，避免多次串行写盘。 */
+  async applyPreset(enabled: boolean, arkui: boolean, hds: boolean, selected: number,
+    context: common.UIAbilityContext): Promise<void> {
+    this.enabled = enabled;
+    this.arkuiEnabled = arkui;
+    this.hdsEnabled = hds;
+    this.selected = normalizeMotionMask(selected);
+    await this.save(context);
+  }
+
   private async save(context: common.UIAbilityContext): Promise<void> {
     const enabled = this.enabled;
     const arkui = this.arkuiEnabled;

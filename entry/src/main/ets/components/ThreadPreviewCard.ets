@@ -115,14 +115,9 @@ export struct ThreadPreviewCard {
         .fontColor(this.metricColor(label))
     }
     .layoutWeight(1).justifyContent(FlexAlign.Center)
+    // 留白放在操作项自身而非外层容器：避免加 minHeight 叠加多余空白，同时保持内容底边到卡片底边的完整点击区。
+    .padding({ top: ThreadCardLayout.SECTION_GAP, bottom: ThreadCardLayout.BOTTOM_PADDING })
     .accessibilityGroup(true)
-    .constraintSize({ minHeight: 32 })
-    // 紧凑排布与点击范围分开；保留完整行热区，极大字号撑高时也不会裁掉响应范围。
-    .responseRegion([
-      { x: 0, y: 0, width: '100%', height: '100%' },
-      { x: 0, y: -8, width: '100%', height: 48 }
-    ])
-    .borderRadius(12)
     .id(label === '赞' ? 'thread-card-like' : (label === '评论' ? 'thread-card-comment' : 'thread-card-share'))
     .accessibilityText(`${label === '赞' && this.actionState?.liked() ? '取消点赞' : label} ${this.metricCount(label) < 0 ? '数量未知' : this.metricCount(label)}`)
     .onClick(() => { this.activateMetric(label); })
@@ -284,7 +279,7 @@ export struct ThreadPreviewCard {
   }
 
   build() {
-    Column({ space: ThreadCardLayout.SECTION_GAP }) {
+    Column() {
       this.Content()
       Row() {
         this.Metric($r('sys.symbol.hand_thumbsup'), '赞')
@@ -294,7 +289,7 @@ export struct ThreadPreviewCard {
         .padding({ left: ThreadCardLayout.METRIC_SIDE_PADDING, right: ThreadCardLayout.METRIC_SIDE_PADDING })
         .id('thread-card-metrics')
     }.width('100%').alignItems(HorizontalAlign.Start)
-      .padding({ top: ThreadCardLayout.TOP_PADDING, bottom: ThreadCardLayout.BOTTOM_PADDING })
+      .padding({ top: ThreadCardLayout.TOP_PADDING })
       .borderRadius(ThreadCardLayout.RADIUS).backgroundColor(AppTheme.CARD)
       .border({ width: { bottom: visualThemeStore.isPaper ? 0.5 : 0 }, color: AppTheme.DIVIDER })
       // 受光端：只声明"可以被照亮"，光源在发帖按钮上。
