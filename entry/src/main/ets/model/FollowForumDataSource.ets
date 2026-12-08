@@ -71,11 +71,21 @@ export class FollowForumDataSource implements IDataSource {
   }
 
   private reset(next: FollowForumItem[], nextIds: string[]): void {
-    const copied: FollowForumItem[] = [];
-    for (let i: number = 0; i < next.length; i++) {
-      copied.push(FollowForumItem.copy(next[i]));
+    const existingById: Map<string, FollowForumItem> = new Map();
+    for (let i: number = 0; i < this.items.length; i++) {
+      existingById.set(this.ids[i], this.items[i]);
     }
-    this.items = copied;
+    const updated: FollowForumItem[] = [];
+    for (let i: number = 0; i < next.length; i++) {
+      const existing: FollowForumItem | undefined = existingById.get(nextIds[i]);
+      if (existing !== undefined) {
+        existing.applyFrom(next[i]);
+        updated.push(existing);
+      } else {
+        updated.push(FollowForumItem.copy(next[i]));
+      }
+    }
+    this.items = updated;
     this.ids = nextIds;
     for (let i: number = 0; i < this.listeners.length; i++) {
       this.listeners[i].onDataReloaded();

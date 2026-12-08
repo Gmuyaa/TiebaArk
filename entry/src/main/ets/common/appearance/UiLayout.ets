@@ -4,8 +4,8 @@ export class UiLayout {
   /** 沉浸顶栏材质下沿到首屏内容的外部间距，不计入材质高度。 */
   static readonly SEARCH_CONTENT_GAP: number = 12;
   static readonly HEADER_HEIGHT: number = 56;
-  static readonly HEADER_TITLE: number = 22;
-  static readonly ROOT_TITLE: number = 26;
+  static readonly HEADER_TITLE: number = 17;
+  static readonly ROOT_TITLE: number = 28;
   static readonly STATE_TITLE: number = 17;
   static readonly STATE_BODY: number = 14;
   static readonly META: number = 12;

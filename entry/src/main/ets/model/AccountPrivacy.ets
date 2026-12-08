@@ -1,5 +1,5 @@
 /**
- * 账号全局隐私设置（关注与粉丝列表、关注的吧、谁可以评论我的贴子）。
+ * 账号全局隐私设置（关注与粉丝列表、关注的吧、评论权限）。
  * 读通道复用 GetPrivateInfo（303016），写通道走 /c/c/friend/setprivate（不带 tid）。
  */
 import { ProtoReader, WireType } from '../proto/ProtoWire';
@@ -30,7 +30,7 @@ export class AccountPrivacy {
   follow: number = -1;
   /** 关注的吧：1=完全公开，2=仅好友可见，3=仅自己可见，-1=未确认 */
   like: number = -1;
-  /** 谁可以评论我的贴子：1=所有人，5=我的粉丝，6=我关注的人，7=仅自己，-1=未确认 */
+  /** 评论权限（谁可以评论我的帖子）：1=所有人，5=我的粉丝，6=我关注的人，7=仅自己，-1=未确认 */
   reply: number = -1;
 
   fieldValue(field: AccountPrivacyField): number {

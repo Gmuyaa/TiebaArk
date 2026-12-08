@@ -21,6 +21,8 @@ export class FontSizeScaleStore {
   /** 用户偏好：跟随系统或自定义。 */
   @Trace pref: FontSizePref = DEFAULT_FONT_SIZE_PREF;
   @Trace customSize: number = FONT_SIZE_BASE;
+  /** 拖动滑块过程中的临时预览字号（> 0 生效，0 表示使用已提交的 pref/customSize）。 */
+  @Trace previewSize: number = 0;
   @Trace saveError: string = '';
 
   /**
@@ -88,6 +90,51 @@ export class FontSizeScaleStore {
     if (persist) {
       this.save(context);
     }
+  }
+
+  /** 外观预览卡读取的有效缩放比：拖动期平滑跟随 previewSize（16=系统字号），松手后回落已提交配置。 */
+  effectivePreviewScale(): number {
+    if (this.previewSize > 0) {
+      const normalized: number = normalizeCustomFontSize(this.previewSize);
+      return normalized === FONT_SIZE_BASE ? this.systemScale : normalized / FONT_SIZE_BASE;
+    }
+    return fontSizeScaleOf(this.pref, this.systemScale, this.customSize);
+  }
+
+  /** 滑块统一入口：拖动期间仅更新 previewSize 供预览卡 120Hz 响应；靠近 100% 轻度磁吸；松手/点击时再提交全应用缩放与落盘。 */
+  setSliderSize(size: number, context: common.UIAbilityContext, commit: boolean): void {
+    let next: number = normalizeCustomFontSize(size);
+    if (Math.abs(next - FONT_SIZE_BASE) <= 0.12) {
+      next = FONT_SIZE_BASE;
+    }
+    if (!commit) {
+      this.previewSize = next;
+      return;
+    }
+    this.previewSize = 0;
+    if (next === FONT_SIZE_BASE) {
+      this.customSize = FONT_SIZE_BASE;
+      this.setPref(FontSizePref.SYSTEM, context);
+      return;
+    }
+    this.setCustomSize(next, context, true);
+  }
+
+  /** 按百分比步进调整字号（如 ±5%），自动贴齐 5% 网格与 100% 基准并立即提交。 */
+  stepSliderSize(deltaPercent: number, context: common.UIAbilityContext): void {
+    if (!Number.isFinite(deltaPercent) || deltaPercent === 0) {
+      return;
+    }
+    const currentSize: number = this.previewSize > 0
+      ? normalizeCustomFontSize(this.previewSize)
+      : (this.pref === FontSizePref.SYSTEM ? FONT_SIZE_BASE : normalizeCustomFontSize(this.customSize));
+    const currentPercent: number = (currentSize / FONT_SIZE_BASE) * 100;
+    const step: number = Math.abs(deltaPercent);
+    const nextPercent: number = deltaPercent > 0
+      ? Math.floor(currentPercent / step + 1e-6) * step + step
+      : Math.ceil(currentPercent / step - 1e-6) * step - step;
+    const nextSize: number = normalizeCustomFontSize((nextPercent / 100) * FONT_SIZE_BASE);
+    this.setSliderSize(nextSize, context, true);
   }
 
   private save(context: common.UIAbilityContext): void {

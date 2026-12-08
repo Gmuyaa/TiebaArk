@@ -23,6 +23,10 @@ interface RawUserGrowth {
   tmoney?: number | string;
 }
 
+interface RawBirthdayInfo {
+  constellation?: string;
+}
+
 /** `/c/u/user/profile` 的 `user` 段（只声明用得到的字段，其余忽略） */
 interface RawSelfUser {
   id?: number | string;
@@ -32,12 +36,15 @@ interface RawSelfUser {
   concern_num?: number | string;
   fans_num?: number | string;
   post_num?: number | string;
+  thread_num?: number | string;
   total_agree_num?: number | string;
   tb_age?: string;
   tieba_uid?: string;
   sex?: number | string;
   gender?: number | string;
   ip_address?: string;
+  intro?: string;
+  birthday_info?: RawBirthdayInfo;
   user_growth?: RawUserGrowth;
 }
 
@@ -110,11 +117,13 @@ export class UserProfileInfo {
   levelScore: number = 0;
   levelTargetScore: number = 0;
   postNum: number = 0;
+  threadNum: number = 0;
   totalAgreeNum: number = 0;
 
   likeForumNum: number = 0;
 
   tbAge: string = '';
+  constellation: string = '';
 
   /** 性别：1 男、2 女、0 未提供。取 `User.sex`，缺失时用 `User.gender` 兜底；0 不显示。 */
   sex: number = 0;
@@ -165,8 +174,13 @@ export function parseSelfProfile(jsonText: string): UserProfileInfo {
   out.concernNum = toNum(user.concern_num);
   out.fansNum = toNum(user.fans_num);
   out.postNum = toNum(user.post_num);
+  out.threadNum = toNum(user.thread_num);
   out.totalAgreeNum = toNum(user.total_agree_num);
   out.tbAge = toStr(user.tb_age);
+  out.intro = toStr(user.intro);
+  if (user.birthday_info !== undefined && user.birthday_info !== null) {
+    out.constellation = toStr(user.birthday_info.constellation);
+  }
   // 性别有两套同名口径（sex / gender），谁给了非 0 用谁；都为 0 就是服务端没提供。
   const sex: number = toNum(user.sex);
   out.sex = sex > 0 ? sex : toNum(user.gender);
@@ -214,16 +228,24 @@ const U_CONCERN: number = 31;
 const U_POST: number = 37;
 const U_TB_AGE: number = 38;
 const U_LIKE_FORUM: number = 47;
+/** 依据基准 APK `tbclient.User` DEX 注解：`thread_num = 87`，`birthday_info = 96`，`display_intro = 138`。 */
+const U_THREAD_NUM: number = 87;
+const U_BIRTHDAY_INFO: number = 96;
 const U_TIEBA_UID: number = 120;
 const U_GROWTH: number = 137;
+const U_DISPLAY_INTRO: number = 138;
+/** `tbclient.BirthdayInfo`：3=constellation */
+const BIRTHDAY_CONSTELLATION: number = 3;
 /** `sex`：1 男、2 女、0 未设置 */
 const U_SEX: number = 32;
 /** `gender`：与 `sex` 同义的第二套字段，部分响应只填这一个 */
 const U_GENDER: number = 42;
 /** `ip_address`：IP 归属地（省市简称），只在服务端开放时才有值 */
 const U_IP_ADDRESS: number = 127;
-/** `User.UserGrowth` */
+/** `User.UserGrowth`（依据基准 APK `tbclient/UserGrowth.java`：1=level_id, 2=score, 3=target_score） */
 const GROWTH_LEVEL: number = 1;
+const GROWTH_SCORE: number = 2;
+const GROWTH_TARGET_SCORE: number = 3;
 
 /** 读取 `User` 消息并填充 `out`。未知字段一律 `skipField()`，不能读串位。 */
 function readUserMessage(r: ProtoReader, out: UserProfileInfo): void {
@@ -247,8 +269,20 @@ function readUserMessage(r: ProtoReader, out: UserProfileInfo): void {
       out.concernNum = r.readInt32();
     } else if (f === U_POST) {
       out.postNum = r.readInt32();
+    } else if (f === U_THREAD_NUM) {
+      out.threadNum = r.readInt32();
     } else if (f === U_TB_AGE) {
       out.tbAge = r.readString();
+    } else if (f === U_BIRTHDAY_INFO) {
+      const b: ProtoReader = r.readMessageView();
+      while (b.hasMore()) {
+        const bf: number = b.readTag();
+        if (bf === BIRTHDAY_CONSTELLATION) {
+          out.constellation = b.readString();
+        } else {
+          b.skipField();
+        }
+      }
     } else if (f === U_SEX) {
       sex = r.readInt32();
     } else if (f === U_GENDER) {
@@ -270,6 +304,11 @@ function readUserMessage(r: ProtoReader, out: UserProfileInfo): void {
       if (forum.name.length > 0) { out.forums.push(forum); }
     } else if (f === 34) {
       out.intro = r.readString();
+    } else if (f === U_DISPLAY_INTRO) {
+      const displayIntro: string = r.readString();
+      if (out.intro.length === 0 && displayIntro.length > 0) {
+        out.intro = displayIntro;
+      }
     } else if (f === U_TIEBA_UID) {
       // 贴吧号（官方 App「贴吧ID」显示的那串）；未设置时为空串，读掉也要留着
       out.tiebaUid = r.readString();
@@ -279,6 +318,10 @@ function readUserMessage(r: ProtoReader, out: UserProfileInfo): void {
         const gf: number = g.readTag();
         if (gf === GROWTH_LEVEL) {
           out.levelId = g.readInt32();
+        } else if (gf === GROWTH_SCORE) {
+          out.levelScore = Number(g.readInt64());
+        } else if (gf === GROWTH_TARGET_SCORE) {
+          out.levelTargetScore = Number(g.readInt64());
         } else {
           g.skipField();
         }
@@ -416,9 +459,11 @@ export function mergeProfile(primary: UserProfileInfo, fallback: UserProfileInfo
   out.levelTargetScore = primary.levelTargetScore > 0
     ? primary.levelTargetScore : fallback.levelTargetScore;
   out.postNum = primary.postNum > 0 ? primary.postNum : fallback.postNum;
+  out.threadNum = primary.threadNum > 0 ? primary.threadNum : fallback.threadNum;
   out.totalAgreeNum = primary.totalAgreeNum > 0 ? primary.totalAgreeNum : fallback.totalAgreeNum;
   out.likeForumNum = primary.likeForumNum > 0 ? primary.likeForumNum : fallback.likeForumNum;
   out.tbAge = primary.tbAge.length > 0 ? primary.tbAge : fallback.tbAge;
+  out.constellation = primary.constellation.length > 0 ? primary.constellation : fallback.constellation;
   out.sex = primary.sex > 0 ? primary.sex : fallback.sex;
   out.ipAddress = primary.ipAddress.length > 0 ? primary.ipAddress : fallback.ipAddress;
   // 贴吧号（tieba_uid）只有 protobuf 通道给得出，合并时不能丢

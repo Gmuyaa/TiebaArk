@@ -25,7 +25,7 @@ export struct RootPageHeader {
 
   @Builder defaultTitle() {
     Text(this.title).fontSize(UiLayout.ROOT_TITLE).fontWeight(FontWeight.Bold)
-      .fontColor(AppTheme.TEXT_MAIN).layoutWeight(1)
+      .lineHeight('34fp').fontColor(AppTheme.TEXT_MAIN).layoutWeight(1)
   }
 
   build() {
@@ -65,8 +65,8 @@ export struct PageHeader {
       } else {
         GlassBackButton({ onTap: (): void => { this.onBack(); } })
       }
-      Text(this.title).fontSize(UiLayout.HEADER_TITLE).fontWeight(FontWeight.Medium)
-        .fontColor(AppTheme.TEXT_MAIN).maxLines(1)
+      Text(this.title).fontSize(UiLayout.HEADER_TITLE).fontWeight(600)
+        .lineHeight('21fp').fontColor(AppTheme.TEXT_MAIN).maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
       this.actions()
     }

@@ -1,4 +1,4 @@
-/** 消息与互动 → 贴吧发帖状态：一屏合并展示图片水印、吧务身份标记与小尾巴三项只读账号状态。 */
+/** 通用 → 贴吧发帖状态：一屏合并展示图片水印、吧务身份标记与小尾巴三项只读账号状态。 */
 import { common } from '@kit.AbilityKit';
 import { imageWatermarkLabel } from '../model/ImageWatermark';
 import { privacyMarkLabel } from '../model/PrivacyMarks';
@@ -7,7 +7,7 @@ import { ImageWatermarkVM } from '../viewmodel/ImageWatermarkVM';
 import { PrivacyMarksVM } from '../viewmodel/PrivacyMarksVM';
 import { TailsVM } from '../viewmodel/TailsVM';
 import {
-  SettingsCard, SettingsGroupTitle, SettingsInfoRow, SettingsStatusKind, SettingsStatusLine
+  SettingsCard, SettingsFooter, SettingsGroupTitle, SettingsInfoRow, SettingsStatusKind, SettingsStatusLine
 } from './SettingsComponents';
 
 @ComponentV2
@@ -73,6 +73,8 @@ export struct AccountTiebaStatusPane {
           onRetry: (): void => { void this.tailsVm.load(this.context()); }
         })
       }
+
+      SettingsFooter({ text: '以上发帖状态同步自贴吧账号设置，受接口限制暂仅支持查看。' })
     }
     .width('100%')
   }
@@ -81,7 +83,6 @@ export struct AccountTiebaStatusPane {
   private WatermarkRows() {
     SettingsInfoRow({
       label: '账号图片水印',
-      badgeTag: '仅查看',
       value: this.watermarkVm.loading && !this.watermarkVm.loaded
         ? '正在读取…' : imageWatermarkLabel(this.watermarkVm.type),
       showDivider: false
@@ -92,13 +93,11 @@ export struct AccountTiebaStatusPane {
   private MarksRows() {
     SettingsInfoRow({
       label: '吧内身份标记',
-      badgeTag: '仅查看',
       value: this.marksVm.loading && !this.marksVm.loaded
         ? '正在读取…' : privacyMarkLabel(this.marksVm.data.inside)
     })
     SettingsInfoRow({
       label: '吧外身份标记',
-      badgeTag: '仅查看',
       value: this.marksVm.loading && !this.marksVm.loaded
         ? '正在读取…' : privacyMarkLabel(this.marksVm.data.outside),
       showDivider: false
@@ -110,7 +109,7 @@ export struct AccountTiebaStatusPane {
     if (this.tailsVm.loading && this.tailsVm.data.items.length === 0) {
       SettingsInfoRow({ label: '正在读取…', showDivider: false })
     } else if (this.tailsVm.loaded && this.tailsVm.data.items.length === 0) {
-      SettingsInfoRow({ label: '账号暂无普通小尾巴', badgeTag: '仅查看', showDivider: false })
+      SettingsInfoRow({ label: '账号暂无普通小尾巴', value: '未设置', showDivider: false })
     } else {
       ForEach(this.tailsVm.data.items, (item: TailItem, index: number) => {
         SettingsInfoRow({

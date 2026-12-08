@@ -7,7 +7,9 @@
 
 import { MaterialTabs } from './MaterialTabs';
 import { MaterialSlot } from '../common/material/MaterialConfig';
+import { materialAdapter } from '../common/material/MaterialAdapter';
 import { materialManager } from '../common/material/MaterialManager';
+import { motionConfig } from '../common/appearance/MotionPolicy';
 import { AppTheme } from '../theme/Theme';
 import { hdsEffect } from '@kit.UIDesignKit';
 import { CloseIcon } from './CloseIcon';
@@ -68,7 +70,7 @@ export struct GlassCircleButton {
    * 强度为 0 即不发光，关闭态直接返回空 `buildEffect()`、彻底不注册光源，避免常亮残留。
    */
   private composeGlow(): VisualEffect {
-    if (this.composePressLight <= 0) {
+    if (this.composePressLight <= 0 || !materialAdapter.ambientLightEnabled()) {
       return new hdsEffect.HdsEffectBuilder().buildEffect();
     }
     return new hdsEffect.HdsEffectBuilder().pointLight({
@@ -162,6 +164,7 @@ export struct GlassCircleButton {
     .width(this.diameter)
     .height(this.diameter)
     .borderRadius(this.diameter / 2)
+    .clickEffect(this.composePressLight >= 0 ? null : motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
     .accessibilityGroup(true)
     .accessibilityText(this.accessibilityLabel.length > 0 ? this.accessibilityLabel :
       (!this.useCustomIcon && this.label.length === 0 && this.symbol.id === $r('sys.symbol.xmark').id ? '关闭' : this.label))

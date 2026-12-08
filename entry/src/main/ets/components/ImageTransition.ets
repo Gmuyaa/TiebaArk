@@ -1,5 +1,4 @@
 import { UIContext } from '@kit.ArkUI';
-import { MotionEffect } from '../common/appearance/MotionConfig';
 import { motionStore } from '../common/appearance/MotionStore';
 import { ImageTransitionCrop } from '../model/ImageTransitionCrop';
 
@@ -19,7 +18,8 @@ export class ImageTransitionTarget {
   onReleased: (() => void) | undefined;
 
   constructor(source: ImageTransitionSource, preview: string = '', origin: string = '', sourceIndex: number = 0,
-    crop?: ImageTransitionCrop, onExpanded?: (expanded: boolean) => void, onReleased?: () => void) {
+    crop?: ImageTransitionCrop, onExpanded?: (expanded: boolean) => void, onReleased?: () => void,
+    _aspect?: number) {
     this.source = source;
     this.preview = preview;
     this.origin = origin;
@@ -283,7 +283,7 @@ export class ImageTransitionSource {
   }
 
   /** 新点击的资格不受上一场尚在退场的临时解绑影响。 */
-  canOpenShared(): boolean { return motionStore.isOn(MotionEffect.SHARED_ELEMENT); }
+  canOpenShared(): boolean { return motionStore.sharedTransitionEnabled(); }
 
   id(url: string, index: number = 0): string {
     if (!this.sharedEnabled || !this.canOpenShared()) { return ''; }
@@ -294,7 +294,7 @@ export class ImageTransitionSource {
   open(context: UIContext, preview: string, origin: string, action: () => void,
     index: number = 0, showPreview: boolean = true, crop?: ImageTransitionCrop,
     onSourceExpanded?: (expanded: boolean) => void, onSourceReleased?: () => void,
-    gallery?: ImageTransitionGallery, galleryIndex: number = -1): void {
+    gallery?: ImageTransitionGallery, galleryIndex: number = -1, _aspect?: number): void {
     this.invalidate();
     // 未被 Viewer 消费的旧点击也必须归还其源组件，但不碰其他已激活会话。
     pending?.cancel();
@@ -478,11 +478,11 @@ function closeRegisteredReturn(context: UIContext, registration: ImageTransition
 }
 
 export function imageSharedDuration(): number {
-  return motionStore.isOn(MotionEffect.SHARED_ELEMENT) ? 300 : 0;
+  return motionStore.sharedTransitionEnabled() ? 300 : 0;
 }
 
-export function animateImageTransition(context: UIContext, action: () => void): void {
-  context.animateTo({ duration: imageSharedDuration(), curve: Curve.Friction }, action);
+export function animateImageTransition(context: UIContext, action: () => void, onFinish?: () => void): void {
+  context.animateTo({ duration: imageSharedDuration(), curve: Curve.Friction, onFinish: onFinish }, action);
 }
 
 /** 仅图片 Viewer 的关闭入口使用；普通浮层的 animateImageTransition 不改变源会话。 */
@@ -518,7 +518,11 @@ export function closeImageTransition(context: UIContext, action: () => void,
 
 /** 遮罩与共享几何分开计时，关闭共享元素时仍保留用户开启的淡化。 */
 export function imageFadeDuration(): number {
-  return motionStore.isOn(MotionEffect.FADE) ? 300 : 0;
+  return motionStore.effectiveMode() !== 'off' ? 300 : 0;
+}
+
+export function imageFadeParam(): AnimateParam {
+  return { duration: imageFadeDuration(), curve: Curve.EaseOut };
 }
 
 /** 保留查看器的原生退场子树，避免照片尚在缩回时上层容器已被立即移除。 */

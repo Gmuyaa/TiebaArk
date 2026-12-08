@@ -24,6 +24,7 @@
       { "name": "ohos.permission.DETECT_GESTURE", "reason": "$string:permission_gesture_reason",
         "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" } },
       { "name": "ohos.permission.GET_NETWORK_INFO" },
+      { "name": "ohos.permission.VIBRATE" },
       {
         "name": "ohos.permission.INTERNET",
         "reason": "$string:permission_internet_reason",
@@ -42,7 +43,8 @@
         "description": "$string:EntryAbility_desc",
         "icon": "$media:layered_image",
         "label": "$string:EntryAbility_label",
-        "startWindowIcon": "$media:start_window_icon",
+        "startWindow": "$profile:start_window",
+        "startWindowIcon": "$media:start_window_transparent",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
         "skills": [

@@ -12,8 +12,8 @@ import { TopLabelItem } from './TopLabelItem';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
-import { MotionEffect } from '../common/appearance/MotionConfig';
 import { MotionStore, motionStore } from '../common/appearance/MotionStore';
+import { motionConfig } from '../common/appearance/MotionPolicy';
 
 export const DUAL_SEARCH_ROW_H: number = 40;
 
@@ -58,20 +58,19 @@ export struct HomeDualRowTopBar {
     this.revealAnimator = undefined;
   }
 
-  @Monitor('collapsed', 'motionPreferences.enabled', 'motionPreferences.arkuiEnabled',
-    'motionPreferences.selected', 'motionPreferences.systemReducedMotion')
+  @Monitor('collapsed', 'motionPreferences.motionMode', 'motionPreferences.systemReducedMotion')
   private syncReveal(): void {
     const version: number = ++this.revealVersion;
     this.revealAnimator?.cancel();
     this.revealAnimator = undefined;
     const target: number = this.collapsed ? 0 : 1;
-    if (!motionStore.isOn(MotionEffect.MOVE) || Math.abs(target - this.revealProgress) < 0.001) {
+    if (motionConfig.isOff || Math.abs(target - this.revealProgress) < 0.001) {
       this.revealProgress = target;
       return;
     }
     // 同一个进度驱动原生材质尺寸、频道位置与搜索显隐；反向从当前帧续接，不压扁搜索控件。
     const animator: AnimatorResult = this.getUIContext().createAnimator({
-      duration: Math.max(100, (this.collapsed ? 240 : 300) * Math.abs(target - this.revealProgress)),
+      duration: Math.max(80, motionConfig.duration(this.collapsed ? 240 : 300) * Math.abs(target - this.revealProgress)),
       easing: 'cubic-bezier(0.2, 0, 0.2, 1)', delay: 0, fill: 'forwards',
       direction: 'normal', iterations: 1, begin: this.revealProgress, end: target
     });
@@ -93,7 +92,7 @@ export struct HomeDualRowTopBar {
 
   private searchAlpha(): number {
     // 收起时先淡出，展开有足够空间后再显现，避免与上移中的频道文字叠在一起。
-    return motionStore.isOn(MotionEffect.FADE) ? this.revealProgress * this.revealProgress
+    return !motionConfig.isOff ? this.revealProgress * this.revealProgress
       : (!this.collapsed && this.revealProgress >= 0.95 ? 1 : 0);
   }
 

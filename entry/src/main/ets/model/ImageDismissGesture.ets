@@ -4,7 +4,8 @@ const MIN_SCALE: number = 0.65;
 const MIN_BACKDROP_OPACITY: number = 0.15;
 const PROGRESS_HEIGHT_RATIO: number = 0.45;
 const MIN_PROGRESS_TRAVEL: number = 180;
-const CHROME_FADE_MULTIPLIER: number = 4;
+/** 控件层（顶部返回、底部工具栏等）在下拉前 10% 行程内迅速淡出，提前退场避免与画面竞争。 */
+const CHROME_FADE_MULTIPLIER: number = 10;
 const DISMISS_DISTANCE_RATIO: number = 0.18;
 const DISMISS_DISTANCE_MIN: number = 80;
 const DISMISS_DISTANCE_MAX: number = 120;
@@ -44,6 +45,13 @@ export function evaluateDismissDrag(offsetX: number, offsetY: number, containerH
   frame.backdropOpacity = 1 - progress * (1 - MIN_BACKDROP_OPACITY);
   frame.chromeOpacity = Math.max(0, 1 - progress * CHROME_FADE_MULTIPLIER);
   return frame;
+}
+
+/** 下拉拖动期间按进度线性插值圆角（0 -> sourceRadius），无缝衔接底层缩略图圆角。 */
+export function dismissCornerRadius(progress: number, sourceRadius: number): number {
+  const clampedProgress: number = Math.max(0, Math.min(1, finiteOrZero(progress)));
+  const safeRadius: number = Math.max(0, finiteOrZero(sourceRadius));
+  return clampedProgress * safeRadius;
 }
 
 /** 松手时是否提交关闭：支持上下双向位移或同向轻划速度；明显往回推则取消关闭。 */

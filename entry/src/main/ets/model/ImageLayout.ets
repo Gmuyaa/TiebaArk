@@ -10,7 +10,7 @@ export function normalizeImageLayoutMode(value: number): ImageLayoutMode {
 }
 
 export function imageLayoutLabel(value: number): string {
-  if (value === ImageLayoutMode.MODERN) { return '紧凑纵排'; }
-  if (value === ImageLayoutMode.CLASSIC) { return '横向图集'; }
+  if (value === ImageLayoutMode.MODERN) { return '纵排'; }
+  if (value === ImageLayoutMode.CLASSIC) { return '横滑图集'; }
   return '未确认';
 }

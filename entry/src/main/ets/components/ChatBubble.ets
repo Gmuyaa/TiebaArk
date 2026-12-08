@@ -9,6 +9,7 @@
  */
 
 import { AvatarComponent } from './AvatarComponent';
+import { ImageTransitionGallery, ImageTransitionSource, ImageTransitionTarget } from './ImageTransition';
 import { ChatImageContent, ChatMessage, MSG_TYPE_IMAGE, MSG_TYPE_READED } from '../model/Chat';
 import { ContentKind, ContentPiece, portraitUrl } from '../model/ThreadDetail';
 import { emojiSrc } from '../common/emoji/EmojiSrc';
@@ -24,8 +25,59 @@ export struct ChatBubble {
   /** 与上一条间隔超过阈值时在气泡上方显示时间条。 */
   @Param showTime: boolean = false;
   @Param selfPortrait: string = '';
+  @Param gallery: ImageTransitionGallery | undefined = undefined;
+  @Param galleryIndex: number = -1;
   @Event onRetry: (message: ChatMessage) => void = (): void => {};
-  @Event onOpenImage: (url: string) => void = (): void => {};
+  @Event onOpenImage: (message: ChatMessage) => void = (): void => {};
+  @Local private sharedTransitionEnabled: boolean = true;
+  private imageTransition: ImageTransitionSource = new ImageTransitionSource((enabled: boolean): void => {
+    this.sharedTransitionEnabled = enabled;
+  });
+  private unregisterGallery: () => void = (): void => {};
+
+  aboutToAppear(): void {
+    this.syncGalleryRegistration();
+  }
+
+  aboutToDisappear(): void {
+    this.unregisterGallery();
+    this.unregisterGallery = (): void => {};
+    this.imageTransition.invalidate();
+  }
+
+  @Monitor('message', 'gallery', 'galleryIndex')
+  onGalleryInputChanged(): void {
+    this.syncGalleryRegistration();
+  }
+
+  private imageOriginUrl(img: ChatImageContent): string {
+    return img.bigSrc.length > 0 ? img.bigSrc : img.src;
+  }
+
+  private syncGalleryRegistration(): void {
+    this.unregisterGallery();
+    this.unregisterGallery = (): void => {};
+    if (this.gallery === undefined || this.galleryIndex < 0 || this.message.msgType !== MSG_TYPE_IMAGE) {
+      return;
+    }
+    const img: ChatImageContent | undefined = this.message.imageContent();
+    if (img === undefined || img.src.length === 0) { return; }
+    const origin: string = this.imageOriginUrl(img);
+    if (origin.length === 0) { return; }
+    const expectedKey: string = this.message.key();
+    const expectedIndex: number = this.galleryIndex;
+    this.unregisterGallery = this.gallery.register(expectedIndex, origin, (): ImageTransitionTarget | undefined => {
+      if (this.message.key() !== expectedKey || this.galleryIndex !== expectedIndex ||
+        !this.imageTransition.canOpenShared()) {
+        return undefined;
+      }
+      const currentImg: ChatImageContent | undefined = this.message.imageContent();
+      if (currentImg === undefined || currentImg.src.length === 0) { return undefined; }
+      const currentOrigin: string = this.imageOriginUrl(currentImg);
+      if (currentOrigin !== origin) { return undefined; }
+      return new ImageTransitionTarget(this.imageTransition, currentImg.src, currentOrigin, 0);
+    });
+  }
 
   private avatarUrl(): string {
     const raw: string = this.message.fromSelf ? this.selfPortrait : this.message.peer.portrait;
@@ -82,8 +134,24 @@ export struct ChatBubble {
       .objectFit(ImageFit.Cover)
       .borderRadius(12)
       .backgroundColor(AppTheme.SURFACE_MUTED)
+      .geometryTransition(this.sharedTransitionEnabled && img.src.length > 0
+        ? this.imageTransition.id(img.src, 0) : '')
+      .renderFit(RenderFit.RESIZE_FILL)
       .onClick((): void => {
-        this.onOpenImage(img.bigSrc.length > 0 ? img.bigSrc : img.src);
+        const origin: string = this.imageOriginUrl(img);
+        this.imageTransition.open(
+          this.getUIContext(),
+          img.src,
+          origin,
+          (): void => { this.onOpenImage(this.message); },
+          0,
+          img.src.length > 0,
+          undefined,
+          undefined,
+          undefined,
+          this.gallery,
+          this.galleryIndex
+        );
       })
   }
 

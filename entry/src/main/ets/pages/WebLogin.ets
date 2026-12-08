@@ -12,8 +12,7 @@ import { sha256Hex } from '../net/RequestOptionsTrace';
 import { AppTheme } from '../theme/Theme';
 import { GlassCircleButton } from '../components/GlassCircleButton';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionStore } from '../common/appearance/MotionStore';
+import { motionConfig } from '../common/appearance/MotionPolicy';
 import { UiLayout } from '../common/appearance/UiLayout';
 
 const PAGE_TAG: string = 'WebLogin';
@@ -219,7 +218,7 @@ struct WebLoginPage {
   }
 
   pageTransition() {
-    if (!motionStore.isOn(MotionEffect.MOVE)) {
+    if (motionConfig.isOff) {
       PageTransitionEnter({ duration: 0, curve: Curve.Linear })
       PageTransitionExit({ duration: 0, curve: Curve.Linear })
     }

@@ -525,7 +525,7 @@ export struct SettingsChangelogPane {
           .fontSize(SettingsLayout.LABEL_SIZE)
           .fontWeight(FontWeight.Bold)
           .fontColor(AppTheme.TEXT_MAIN)
-        Text(`当前 v${SETTINGS_APP_VERSION} · 共 ${this.releases.length} 个版本记录`)
+        Text(`当前 v${SETTINGS_APP_VERSION}  共 ${this.releases.length} 个版本记录`)
           .fontSize(12)
           .fontColor(AppTheme.NOTE_TEXT)
       }

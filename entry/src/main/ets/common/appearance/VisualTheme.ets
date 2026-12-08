@@ -38,7 +38,7 @@ export function visualThemeLabel(theme: VisualTheme): string {
     case VisualTheme.SKY: return '晴空';
     case VisualTheme.BERRY: return '莓果';
     case VisualTheme.ORANGE: return '橘光';
-    default: return '经典鸿蒙';
+    default: return '鸿蒙蓝';
   }
 }
 

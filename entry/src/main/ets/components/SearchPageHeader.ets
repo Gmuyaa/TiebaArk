@@ -1,4 +1,5 @@
 import { UiLayout } from '../common/appearance/UiLayout';
+import { AppTheme } from '../theme/Theme';
 import { STATUS_BAR_FALLBACK_VP } from '../utils/SafeArea';
 import { GlassBackButton } from './GlassBackButton';
 import { SearchField } from './SearchField';
@@ -9,6 +10,8 @@ import { SearchTopMaterial } from './SearchTopMaterial';
 export struct SearchPageHeader {
   @Param text: string = '';
   @Param placeholder: string = '搜索';
+  @Param scopeForum: string = '';
+  @Param flatBackground: boolean = false;
   @Param statusBarHeight: number = STATUS_BAR_FALLBACK_VP;
   @Param secondaryHeight: number = 0;
   @BuilderParam secondary: () => void = this.EmptySecondary;
@@ -16,6 +19,7 @@ export struct SearchPageHeader {
   @Event onChange: (value: string) => void = (_value: string): void => {};
   @Event onSubmit: () => void = (): void => {};
   @Event onBack: () => void = (): void => {};
+  @Event onClearScope: () => void = (): void => {};
   @Event onHeightChange: (height: number) => void = (_height: number): void => {};
 
   @Builder
@@ -27,20 +31,28 @@ export struct SearchPageHeader {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      SearchTopMaterial({ panelHeight: this.panelHeight() })
-        .position({ x: 0, y: 0 })
+      if (!this.flatBackground) {
+        SearchTopMaterial({ panelHeight: this.panelHeight() })
+          .position({ x: 0, y: 0 })
+      }
       Column() {
         Row({ space: 8 }) {
           GlassBackButton({ onTap: (): void => { this.onBack(); } })
             .id('search-header-back').flexShrink(0)
-          SearchField({ text: this.text, placeholder: this.placeholder, minimumHeight: 40,
+          SearchField({
+            text: this.text,
+            placeholder: this.placeholder,
+            scopeForum: this.scopeForum,
+            minimumHeight: 40,
             onChange: (value: string): void => { this.onChange(value); },
-            onSubmit: (): void => { this.onSubmit(); } })
+            onSubmit: (): void => { this.onSubmit(); },
+            onClearScope: (): void => { this.onClearScope(); }
+          })
             .id('search-header-field').layoutWeight(1)
         }
         .width('100%').alignItems(VerticalAlign.Center)
         .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER,
-          top: this.statusBarHeight + 6, bottom: 12 })
+          top: this.statusBarHeight + 6, bottom: this.secondaryHeight > 0 ? 8 : 12 })
         this.secondary()
       }
       .width('100%')

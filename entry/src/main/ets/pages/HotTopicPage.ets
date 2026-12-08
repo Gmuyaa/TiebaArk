@@ -1,19 +1,26 @@
 /** 热榜话题详情：原生话题介绍与帖子列表，共用应用内导航和帖子交互。 */
 
 import { common } from '@kit.AbilityKit';
-import { LengthMetrics } from '@kit.ArkUI';
+import { ContainerReader, LengthMetrics, Size } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { authSession, AuthSession } from '../auth/AuthSession';
 import { HotTopicCardInfo } from '../model/HotTopicCard';
 import { HotTopicCardsVM } from '../viewmodel/HotTopicCardsVM';
 import { fetchHotTopicCardForPage } from '../viewmodel/PageFetch';
 import { motionEdgeEffect } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
 import { homeChannelHeight } from '../common/appearance/UiLayout';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
 import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
 import { imageLoadStore } from '../common/appearance/ImageLoadStore';
 import { ViewerImage, viewerImagesForFeed } from '../model/ImageLoadPolicy';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
+import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
+import { visualThemeStore } from '../common/appearance/VisualThemeStore';
+import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
+import {
+  containerFeedContentWidthVp, containerReadingMaxCapVp, containerReadingMaxWidth, resolveContainerWidthVp
+} from '../common/appearance/ContainerLayout';
 import { PageHeader } from '../components/PageHeader';
 import { GlassCircleButton } from '../components/GlassCircleButton';
 import { PageState, ListFooter } from '../components/PageState';
@@ -33,7 +40,7 @@ import { NavigationService, HotTopicParams } from '../navigation/AppNavigation';
 import { openContentPiece } from '../navigation/ContentNavigation';
 import { openUserByIdentity } from '../navigation/UserNavigation';
 import { HotTopicDetailVM } from '../viewmodel/HotTopicDetailVM';
-import { ThreadCardActionsVM, ThreadCardActionState } from '../viewmodel/ThreadCardActionsVM';
+import { ThreadCardActionsVM } from '../viewmodel/ThreadCardActionsVM';
 import { AppTheme } from '../theme/Theme';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 import { ThreadBlockStore, threadBlockStore } from '../utils/ThreadBlockStore';
@@ -48,6 +55,7 @@ export struct HotTopicPage {
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
   @Local refreshing: boolean = false;
   @Local pullRefreshDragging: boolean = false;
+  private refreshHapticFired: boolean = false;
   @Local viewerImages: string[] = [];
   @Local viewerItems: ViewerImage[] = [];
   @Local viewerIndex: number = 0;
@@ -59,6 +67,21 @@ export struct HotTopicPage {
   private listScroller: ListScroller = new ListScroller();
   private alive: boolean = false;
   private refreshPending: boolean = false;
+  @Local private containerSize: Size = { width: 0, height: 0 };
+  @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
+
+  private fullBleedFeed(): boolean {
+    return visualThemeStore.isPaper || feedCardStyleStore.isFullBleed;
+  }
+
+  private effectiveContainerWidth(): number {
+    return resolveContainerWidthVp(this.containerSize.width, windowBreakpoint.widthVp);
+  }
+
+  private feedContentWidth(): number {
+    const w: number = this.effectiveContainerWidth();
+    return containerFeedContentWidthVp(w, containerReadingMaxCapVp(w), this.fullBleedFeed(), visualThemeStore.isPaper);
+  }
 
   private hostContext(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -214,11 +237,11 @@ export struct HotTopicPage {
         Flex({ wrap: FlexWrap.Wrap }) {
           if (this.vm.data.heat >= 0) {
             Text(`热度 ${formatCount(this.vm.data.heat)}`).fontSize(13).fontColor(AppTheme.ACCENT_DARK)
-              .margin({ right: 16 }).constraintSize({ minHeight: 24 })
+              .fontFeature('"tnum" 1').margin({ right: 16 }).constraintSize({ minHeight: 24 })
           }
           if (this.vm.data.discussCount >= 0) {
             Text(`${formatCount(this.vm.data.discussCount)} 讨论`).fontSize(13).fontColor(AppTheme.TEXT_SUB)
-              .constraintSize({ minHeight: 24 })
+              .fontFeature('"tnum" 1').constraintSize({ minHeight: 24 })
           }
         }.width('100%')
       }
@@ -233,7 +256,8 @@ export struct HotTopicPage {
         }.width('100%').alignItems(VerticalAlign.Top)
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
-      .padding({ left: 4, right: 4, top: 12, bottom: 8 })
+      .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN,
+        top: 12, bottom: 8 })
   }
 
   @Builder
@@ -251,13 +275,15 @@ export struct HotTopicPage {
           .width(this.sortWidth()).height(this.sortHeight())
           .enabled(!this.vm.loading).id('hot-topic-sort-new')
       }.flexShrink(0)
-    }.width('100%').padding({ left: 4 })
+    }.width('100%').padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
   }
 
   @Builder
   ThreadCard(item: ThreadBrief) {
     ThreadPreviewCard({
+      tid: item.tid,
       useImageLayoutPreference: true,
+      contentWidthHint: this.feedContentWidth(),
       authorName: this.cardInfo(item, this.cards.revision).authorName,
       authorAvatar: this.cardInfo(item, this.cards.revision).authorAvatar,
       forumName: item.sourceForum, forumAvatar: this.cardInfo(item, this.cards.revision).sourceForumAvatar,
@@ -279,8 +305,9 @@ export struct HotTopicPage {
       onOpenForum: (): void => { NavigationService.openForum({ forumName: item.sourceForum }); },
       onOpenThread: (): void => { this.openThread(item); },
       onOpenComments: (): void => { this.openThread(item, true); },
-      onToggleLike: (state: ThreadCardActionState): void => {
-        void this.cardActions.toggleLike(state, this.hostContext(), item.tid, item.sourceForum)
+      onToggleLike: (): void => {
+        void this.cardActions.toggleLike(this.hostContext(), item.tid,
+          this.cardInfo(item, this.cards.revision).agreeCount)
           .then((message: string): void => { this.showActionResult(message); });
       },
       onShare: (): void => {
@@ -299,7 +326,7 @@ export struct HotTopicPage {
   @Builder
   TopicList() {
     Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
-      List({ space: ThreadCardLayout.LIST_GAP, scroller: this.listScroller }) {
+      List({ space: this.fullBleedFeed() ? 0 : ThreadCardLayout.LIST_GAP, scroller: this.listScroller }) {
         ListItem() { this.TopicIntro() }
         ListItem() { this.SortBar() }
         if (this.vm.error.length > 0) {
@@ -307,9 +334,11 @@ export struct HotTopicPage {
             PageState({ compact: true, message: this.vm.error, actionLabel: '重试',
               onAction: (): void => { void this.refresh(true); } })
           }
+          .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
         }
         if (this.vm.loading && !this.refreshing) {
           ListItem() { PageState({ compact: true, loading: true, message: '正在更新讨论…' }) }
+            .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
         }
         /*
          * 与首页 `ForumListView.FeedList` 同一处理：帖子流走 Repeat 虚拟列表，按可视区 + 预加载区创建、滑出回收；
@@ -319,11 +348,16 @@ export struct HotTopicPage {
         Repeat<ThreadBrief>(this.visibleTopicThreads)
           .each((ri: RepeatItem<ThreadBrief>) => {
             ListItem() { this.ThreadCard(ri.item) }
+              .padding({
+                left: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+                right: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN
+              })
           })
           .key((item: ThreadBrief): string => this.cardKey(item))
           .virtualScroll({ totalCount: this.visibleTopicThreads.length })
         if (this.vm.items.length === 0 && !this.vm.loading && this.vm.error.length === 0) {
           ListItem() { PageState({ message: '这个话题暂时没有可展示的帖子' }) }
+            .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
         }
         if (this.vm.items.length > 0 && this.visibleTopicThreads.length === 0 &&
           !this.vm.loading && this.vm.error.length === 0) {
@@ -332,14 +366,18 @@ export struct HotTopicPage {
               actionLabel: this.vm.hasMore && !this.vm.loadingMore && this.vm.moreError.length === 0 ? '继续加载' : '',
               onAction: (): void => { void this.vm.loadMore(); } })
           }
+          .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
         }
         if (this.vm.items.length > 0) {
           ListItem() {
             ListFooter({ loading: this.vm.loadingMore, error: this.vm.moreError, hasMore: this.vm.hasMore,
               endText: '暂时没有更多讨论', onRetry: (): void => { void this.vm.loadMore(); } })
           }
+          .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
         }
-      }.width('100%').height('100%').padding({ left: 12, right: 12 })
+      }.width('100%').height('100%')
+        .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
+        .alignSelf(ItemAlign.Center)
         .edgeEffect(motionEdgeEffect()).scrollBar(BarState.Off)
         .onReachEnd((): void => {
           if (this.visibleTopicThreads.length > 0 && this.vm.moreError.length === 0) { void this.vm.loadMore(); }
@@ -347,31 +385,47 @@ export struct HotTopicPage {
     }.width('100%').layoutWeight(1).refreshOffset(PULL_REFRESH_OFFSET)
       .onStateChange((state: RefreshStatus): void => {
         this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+        if (state === RefreshStatus.OverDrag) {
+          if (!this.refreshHapticFired) {
+            this.refreshHapticFired = true;
+            haptics.refreshThreshold();
+          }
+        } else {
+          this.refreshHapticFired = false;
+        }
       })
       .onRefreshing((): void => { void this.refresh(); })
   }
 
   build() {
     HdsNavDestination() {
-      Stack() {
-        Column() {
-          PageHeader({ title: '热议话题', onBack: (): void => { NavigationService.back(); },
-            actions: (): void => { this.HeaderActions(); } })
-          if (!this.vm.loaded) {
-            PageState({ fillRemaining: true, loading: this.vm.loading,
-              title: this.vm.error.length > 0 ? '话题加载失败' : '',
-              message: this.vm.error || '正在加载话题…', actionLabel: this.vm.error.length > 0 ? '重试' : '',
-              onAction: (): void => { void this.refresh(true); } }).layoutWeight(1)
-          } else {
-            this.TopicList()
+      ContainerReader({
+        size: this.containerSize!!,
+        widthBreakpoint: this.containerWidthBp!!
+      }) {
+        Stack() {
+          Column() {
+            PageHeader({ title: '热议话题', onBack: (): void => { NavigationService.back(); },
+              actions: (): void => { this.HeaderActions(); } })
+            if (!this.vm.loaded) {
+              PageState({ fillRemaining: true, loading: this.vm.loading,
+                title: this.vm.error.length > 0 ? '话题加载失败' : '',
+                message: this.vm.error || '正在加载话题…', actionLabel: this.vm.error.length > 0 ? '重试' : '',
+                onAction: (): void => { void this.refresh(true); } }).layoutWeight(1)
+            } else {
+              this.TopicList()
+            }
+          }.width('100%').height('100%').padding({ top: this.statusBarH }).backgroundColor(AppTheme.BG)
+          if (this.viewerImages.length > 0) {
+            ImageViewer({ imageUrls: this.viewerImages, images: this.viewerItems, initialIndex: this.viewerIndex,
+              onClose: (): void => { this.viewerImages = []; this.viewerItems = []; } })
+              .zIndex(100).transition(imageLayerRetentionTransition())
           }
-        }.width('100%').height('100%').padding({ top: this.statusBarH }).backgroundColor(AppTheme.BG)
-        if (this.viewerImages.length > 0) {
-          ImageViewer({ imageUrls: this.viewerImages, images: this.viewerItems, initialIndex: this.viewerIndex,
-            onClose: (): void => { this.viewerImages = []; this.viewerItems = []; } })
-            .zIndex(100).transition(imageLayerRetentionTransition())
-        }
-      }.width('100%').height('100%')
+        }.width('100%').height('100%')
+      }
+      .breakpointConfig({ width: [600, 840] })
+      .width('100%')
+      .height('100%')
     }.hideTitleBar(true)
       .onBackPressed((): boolean => {
         if (this.viewerImages.length === 0) { return false; }

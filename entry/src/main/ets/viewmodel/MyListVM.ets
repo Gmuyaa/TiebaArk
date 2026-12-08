@@ -20,10 +20,10 @@ import { noteContentDeleted } from './ContentDeletionRevision';
 
 
 /** 列表类型（页面路由参数传字符串，这里做归一） */
-export type MyListKind = 'history' | 'fav' | 'reply' | 'thread';
+export type MyListKind = 'history' | 'fav' | 'reply' | 'thread' | 'like';
 
 export function parseKind(raw: string): MyListKind {
-  if (raw === 'fav' || raw === 'reply' || raw === 'thread') {
+  if (raw === 'fav' || raw === 'reply' || raw === 'thread' || raw === 'like') {
     return raw;
   }
   return 'history';
@@ -32,6 +32,9 @@ export function parseKind(raw: string): MyListKind {
 export function kindTitle(kind: MyListKind): string {
   if (kind === 'fav') {
     return '我的收藏';
+  }
+  if (kind === 'like') {
+    return '我的点赞';
   }
   if (kind === 'reply') {
     return '我的回复';
@@ -130,6 +133,12 @@ export class MyListVM {
       return;
     }
     this.errorText = '';
+    if (this.kind === 'like') {
+      this.items = [];
+      this.errorText = '';
+      this.loadedOnce = true;
+      return;
+    }
     if (this.kind === 'history') {
       await this.loadHistory(context);
       return;
@@ -730,7 +739,7 @@ export class MyListVM {
       row.coverUrl = it.coverUrl;
       row.coverIsGif = it.coverIsGif;
       row.isDeleted = it.isDeleted;
-      row.meta = it.authorName.length > 0 ? `${it.authorName} · ${it.replyNum} 回复`
+      row.meta = it.authorName.length > 0 ? `${it.authorName}  ${it.replyNum} 回复`
         : `${it.replyNum} 回复`;
       out.push(row);
     }
@@ -769,7 +778,7 @@ export class MyListVM {
       if (it.createTimeMs > 0) {
         parts.push(formatRelativeTime(it.createTimeMs));
       }
-      row.meta = parts.join(' · ');
+      row.meta = parts.join('  ');
       row.hideFromProfile = isThread && it.hideFromProfile;
       out.push(row);
     }

@@ -9,7 +9,6 @@ import { ForumAvatarImage } from './ForumAvatarImage';
 const PILL_AVATAR_SIZE: number = 32;
 const PILL_MIN_WIDTH: number = 108;
 const PILL_CONTENT_GAP: number = 8;
-const PILL_RIGHT_PADDING: number = 16;
 
 @ComponentV2
 export struct ForumTitlePill {
@@ -50,8 +49,10 @@ export struct ForumTitlePill {
     if (cap <= 0) { return 0; }
     const titleW: number = this.measureLineWidth(this.displayName(), 14, FontWeight.Bold);
     const subW: number = this.measureLineWidth(this.subtitle, 11, FontWeight.Regular);
-    const leftPad: number = (this.pillHeight - PILL_AVATAR_SIZE) / 2;
-    const natural: number = leftPad + PILL_AVATAR_SIZE + PILL_CONTENT_GAP + Math.max(titleW, subW) + PILL_RIGHT_PADDING + 4;
+    const leftPad: number = this.showAvatar ? (this.pillHeight - PILL_AVATAR_SIZE) / 2 : this.pillHeight / 2;
+    const rightPad: number = this.pillHeight / 2;
+    const contentW: number = (this.showAvatar ? PILL_AVATAR_SIZE + PILL_CONTENT_GAP : 0) + Math.max(titleW, subW);
+    const natural: number = leftPad + contentW + rightPad + 2;
     return Math.min(cap, Math.max(Math.min(cap, PILL_MIN_WIDTH), Math.ceil(natural)));
   }
 
@@ -59,8 +60,8 @@ export struct ForumTitlePill {
   @Builder
   PillContent() {
     Row({ space: PILL_CONTENT_GAP }) {
-      Stack() {
-        if (this.showAvatar) {
+      if (this.showAvatar) {
+        Stack() {
           if (this.avatarTransitionId.length > 0) {
             ForumAvatarImage({
               url: this.avatarUrl,
@@ -80,10 +81,10 @@ export struct ForumTitlePill {
             })
           }
         }
+        .width(PILL_AVATAR_SIZE)
+        .height(PILL_AVATAR_SIZE)
+        .flexShrink(0)
       }
-      .width(PILL_AVATAR_SIZE)
-      .height(PILL_AVATAR_SIZE)
-      .flexShrink(0)
 
       Column({ space: 1 }) {
         Text(this.displayName())
@@ -91,6 +92,7 @@ export struct ForumTitlePill {
           .maxFontScale(1.15)
           .fontWeight(FontWeight.Bold)
           .fontColor(AppTheme.TEXT_MAIN)
+          .textAlign(TextAlign.Start)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.subtitle.length > 0) {
@@ -99,6 +101,7 @@ export struct ForumTitlePill {
             .maxFontScale(1.1)
             .fontWeight(FontWeight.Regular)
             .fontColor(AppTheme.TEXT_SUB)
+            .textAlign(TextAlign.Start)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
@@ -109,7 +112,11 @@ export struct ForumTitlePill {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: (this.pillHeight - PILL_AVATAR_SIZE) / 2, right: PILL_RIGHT_PADDING })
+    .padding({
+      left: this.showAvatar ? (this.pillHeight - PILL_AVATAR_SIZE) / 2 : this.pillHeight / 2,
+      right: this.pillHeight / 2
+    })
+    .justifyContent(FlexAlign.Start)
     .alignItems(VerticalAlign.Center)
     .accessibilityGroup(true)
     .accessibilityText(this.subtitle.length > 0 ? `${this.displayName()}，${this.subtitle}` : this.displayName())

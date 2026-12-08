@@ -14,6 +14,8 @@ import { AppTheme } from '../theme/Theme';
 @ComponentV2
 export struct ChatConversationRow {
   @Param group: ChatGroup = new ChatGroup();
+  @Param isFirst: boolean = true;
+  @Param isLast: boolean = true;
   @Event onTap: () => void = (): void => {};
 
   private preview(): string {
@@ -54,11 +56,11 @@ export struct ChatConversationRow {
     Stack() {
       AvatarComponent({
         url: this.group.peer.portrait.length > 0 ? portraitUrl(this.group.peer.portrait) : '',
-        avatarSize: 48,
+        avatarSize: 44,
         fallbackName: this.group.title(),
         traceTag: 'chat-row'
       });
-    }.width(48).height(48).borderRadius(24).clip(true).flexShrink(0).accessibilityLevel('no')
+    }.width(44).height(44).borderRadius(22).clip(true).flexShrink(0).accessibilityLevel('no')
   }
 
   @Builder
@@ -80,6 +82,7 @@ export struct ChatConversationRow {
     .fontColor(AppTheme.TEXT_SUB)
     .maxLines(1)
     .textOverflow({ overflow: TextOverflow.Ellipsis })
+    .layoutWeight(1)
   }
 
   build() {
@@ -87,57 +90,67 @@ export struct ChatConversationRow {
       this.Avatar()
 
       Column({ space: 4 }) {
-        Text(this.group.title())
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(AppTheme.TEXT_MAIN)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-        if (this.group.lastMessage === undefined) {
-          Text('还没有聊天记录')
-            .fontSize(13)
-            .fontColor(AppTheme.TEXT_SUB)
+        Row({ space: 8 }) {
+          Text(this.group.title())
+            .fontSize(15.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(AppTheme.TEXT_MAIN)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-        } else {
-          this.PreviewText()
+            .layoutWeight(1)
+          if (this.group.pinned) {
+            SymbolGlyph($r('sys.symbol.pin'))
+              .fontSize(12)
+              .fontColor([AppTheme.TEXT_MUTED])
+          }
+          if (this.timeText().length > 0) {
+            Text(this.timeText())
+              .fontSize(12)
+              .fontColor(AppTheme.TEXT_MUTED)
+              .maxLines(1)
+              .flexShrink(0)
+          }
         }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Row({ space: 8 }) {
+          if (this.group.lastMessage === undefined) {
+            Text('还没有聊天记录')
+              .fontSize(13)
+              .fontColor(AppTheme.TEXT_SUB)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          } else {
+            this.PreviewText()
+          }
+          if (this.group.unread > 0) {
+            Text(this.unreadText())
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(AppTheme.NOTIFY_BADGE_TEXT)
+              .backgroundColor(AppTheme.NOTIFY_BADGE_BACKGROUND)
+              .borderRadius(9)
+              .padding({ left: 5, right: 5 })
+              .height(18)
+              .constraintSize({ minWidth: 18 })
+              .textAlign(TextAlign.Center)
+              .flexShrink(0)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
-
-      Column({ space: 6 }) {
-        // 置顶标记：放在右上角，和时间同一列
-        if (this.group.pinned) {
-          SymbolGlyph($r('sys.symbol.pin'))
-            .fontSize(12)
-            .fontColor([AppTheme.TEXT_SUB])
-        }
-        Text(this.timeText())
-          .fontSize(12)
-          .fontColor(AppTheme.TEXT_SUB)
-          .maxLines(1)
-        // 未读红点：与通知角标一致的强提醒
-        if (this.group.unread > 0) {
-          Text(this.unreadText())
-            .fontSize(11)
-            .fontColor(Color.White)
-            .backgroundColor(AppTheme.DANGER_TEXT)
-            .borderRadius(9)
-            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-            .constraintSize({ minWidth: 18 })
-            .textAlign(TextAlign.Center)
-        }
-      }
-      .alignItems(HorizontalAlign.End)
-      .flexShrink(0)
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-    .borderRadius(AppTheme.CARD_RADIUS)
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
     .backgroundColor(AppTheme.CARD)
+    .borderRadius(16)
     .clip(true)
+    .alignItems(VerticalAlign.Center)
     .accessibilityGroup(true)
     .accessibilityText(`${this.group.title()}，${this.preview()}`)
     .onClick((): void => { this.onTap(); })

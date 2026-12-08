@@ -4,8 +4,7 @@ import { AppTheme as BrandTheme, DetailTheme as AppTheme } from '../theme/Theme'
 import {
   ThreadReplyPermission, ThreadReplyPermissionOption, THREAD_REPLY_PERMISSION_OPTIONS
 } from '../model/ThreadDetail';
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionDuration, motionTransition } from '../common/appearance/MotionPolicy';
+import { motionConfig } from '../common/appearance/MotionPolicy';
 
 @ComponentV2
 export struct ThreadCommentPermissionSheet {
@@ -165,8 +164,7 @@ export struct ThreadJumpFloorDialog {
     .width('100%')
     .height('100%')
     .backgroundColor(AppTheme.OVERLAY)
-    .transition(motionTransition(TransitionEffect.OPACITY, MotionEffect.FADE)
-      .animation({ duration: motionDuration(180, MotionEffect.FADE), curve: Curve.EaseOut }))
+    .transition(motionConfig.transition(TransitionEffect.OPACITY.animation(motionConfig.fadeParam(180))))
     .onClick((): void => { this.onClose(); })
   }
 }

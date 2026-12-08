@@ -2,7 +2,7 @@ import { DetailTheme } from '../theme/Theme';
 import { UIContext } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 
-const BADGE_FONT_SIZE: number = 10;
+const BADGE_FONT_SIZE: number = 10.5;
 const BADGE_RADIUS: number = 4;
 const BADGE_HORIZONTAL_PADDING: number = 5;
 const BADGE_VERTICAL_PADDING: number = 2;
@@ -12,6 +12,9 @@ const BADGE_VERTICAL_PADDING: number = 2;
 export function ThreadAuthorBadge() {
   Text('楼主')
     .fontSize(BADGE_FONT_SIZE)
+    .fontWeight(FontWeight.Medium)
+    .lineHeight('12fp')
+    .constraintSize({ minHeight: 16 })
     .fontColor(DetailTheme.AUTHOR_BADGE_TEXT)
     .backgroundColor(DetailTheme.AUTHOR_BADGE_BACKGROUND)
     .borderRadius(BADGE_RADIUS)
@@ -75,6 +78,7 @@ export function ThreadAuthorBadgeInline($$: InlineBadgeParams) {
     // 快照加载期间或失败时保留身份文字，避免楼主身份消失。
     Span('楼主')
       .fontSize(BADGE_FONT_SIZE)
+      .fontWeight(FontWeight.Medium)
       .fontColor(DetailTheme.AUTHOR_BADGE_TEXT)
   }
 }

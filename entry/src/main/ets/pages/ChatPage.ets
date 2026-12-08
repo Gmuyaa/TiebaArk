@@ -7,20 +7,19 @@
 
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { KeyboardAvoidMode as PageKeyboardAvoidMode, LengthMetrics, display, window } from '@kit.ArkUI';
+import { AnimatorResult, KeyboardAvoidMode as PageKeyboardAvoidMode, LengthMetrics, display, window } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
 import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
 import { ChatBubble } from '../components/ChatBubble';
 import { emojiPanelDialogOptions, emojiPanelGridHeight, emojiPanelHeight } from '../components/EmojiPanelDialog';
 import { GlassBackButton } from '../components/GlassBackButton';
+import { ImageTransitionGallery, closeImageTransition, imageLayerRetentionTransition } from '../components/ImageTransition';
 import { ImageViewer } from '../components/ImageViewer';
 import { MaterialTabs } from '../components/MaterialTabs';
 import { PageState } from '../components/PageState';
 import { authSession } from '../auth/AuthSession';
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionDuration } from '../common/appearance/MotionPolicy';
-import { motionStore } from '../common/appearance/MotionStore';
+import { motionConfig } from '../common/appearance/MotionPolicy';
 import { ThemeModeStore, themeModeStore } from '../common/appearance/ThemeModeStore';
 import { VisualThemeStore, visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
@@ -28,6 +27,7 @@ import { emojiSrc } from '../common/emoji/EmojiSrc';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { materialManager } from '../common/material/MaterialManager';
 import { ChatImageContent, ChatMessage, MSG_TYPE_IMAGE } from '../model/Chat';
+import { ViewerImage } from '../model/ImageLoadPolicy';
 import { ListDataSource } from '../model/ListDataSource';
 import { UploadedPostImage } from '../model/ImageUpload';
 import { REPLY_EMOTICON_CODES, emojiImageUrl, emojiTokenFromUrl } from '../model/ThreadDetail';
@@ -54,8 +54,12 @@ const EMOJI_TAB_SIZE: number = 36;
 const EMOJI_TAB_BAR_H: number = 40;
 const EMOJI_PANEL_TOP_PADDING: number = 8;
 const EMOJI_PANEL_BOTTOM_PADDING: number = 12;
-const EMOJI_TRANSITION_MS: number = 220;
 const LIST_DISMISS_DRAG_VP: number = 12;
+/** 输入栏抬升补间时长（ms）：与系统软键盘升起动画同量级。 */
+const LIFT_ANIM_MS: number = 260;
+const LIFT_ANIM_MIN_MS: number = 80;
+/** 抬升补间按距离缩放的参考量（vp）：一次满高键盘约为该值。 */
+const LIFT_ANIM_REFERENCE_VP: number = 260;
 
 @ComponentV2
 export struct ChatPage {
@@ -66,14 +70,34 @@ export struct ChatPage {
   @Local imageUpload: ImageUploadVM = new ImageUploadVM();
   @Local viewerOpen: boolean = false;
   @Local viewerUrls: string[] = [];
+  @Local viewerItems: ViewerImage[] = [];
   @Local viewerIndex: number = 0;
   @Local msgSource: ListDataSource<ChatMessage> = new ListDataSource<ChatMessage>();
   private loadingOlder: boolean = false;
+  private imageGallery: ImageTransitionGallery = new ImageTransitionGallery();
+  private imageIndexByKey: Map<string, number> = new Map<string, number>();
 
   private syncMessageSource(): void {
+    this.imageIndexByKey.clear();
+    let imageIdx: number = 0;
+    for (let i: number = 0; i < this.vm.messages.length; i++) {
+      const m: ChatMessage = this.vm.messages[i];
+      if (m.msgType !== MSG_TYPE_IMAGE) { continue; }
+      const img: ChatImageContent | undefined = m.imageContent();
+      if (img === undefined) { continue; }
+      const url: string = img.bigSrc.length > 0 ? img.bigSrc : img.src;
+      if (url.length > 0) {
+        this.imageIndexByKey.set(m.key(), imageIdx++);
+      }
+    }
     this.msgSource.sync(this.vm.messages,
       (item: ChatMessage): string => `${item.key()}-${item.sendState}`,
       (item: ChatMessage): string => item.key());
+  }
+
+  private imageIndexFor(message: ChatMessage): number {
+    const idx: number | undefined = this.imageIndexByKey.get(message.key());
+    return idx !== undefined ? idx : -1;
   }
   @Local draft: string = '';
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
@@ -82,6 +106,8 @@ export struct ChatPage {
   @Local emojiAwaitKeyboard: boolean = false;
   @Local lastKeyboardVp: number = 0;
   @Local keyboardVp: number = 0;
+  /** 输入栏实际抬升量（vp）：由键盘高度或表情面板高度逐帧补间而来，键盘升起期间与系统键盘同步上升。 */
+  @Local liftVp: number = 0;
   @Local screenW: number = 0;
   @Local barWidth: number = 0;
   @Local composerHeight: number = COMPOSER_MIN_HEIGHT;
@@ -104,6 +130,75 @@ export struct ChatPage {
   private emojiDialogOpening: boolean = false;
   private listTouching: boolean = false;
   private listTouchY: number = 0;
+  private liftAnimator: AnimatorResult | undefined = undefined;
+  private liftVersion: number = 0;
+  /** 本次进页是否已读到首帧键盘高度：首读直接落位，不做补间。 */
+  private keyboardPrimed: boolean = false;
+
+  @Monitor('keyboardVp', 'showEmoji', 'emojiAwaitKeyboard', 'lastKeyboardVp')
+  onLiftInputChanged(): void {
+    this.syncLift();
+  }
+
+  /**
+   * 逐帧补间输入栏抬升量。
+   *
+   * 系统在键盘开始升起时就把最终高度报给 avoidAreaChange，比键盘面板到达还早约 200ms；
+   * 直接把高度写进布局会让人看到输入栏先跳到半空、随后被键盘追上。这里按键盘同量级的
+   * 缓动把抬升量补完，使输入栏和消息内容看起来是跟键盘一起升上来的。
+   */
+  private syncLift(): void {
+    const target: number = this.targetLift();
+    const from: number = this.liftVp;
+    this.liftAnimator?.cancel();
+    this.liftAnimator = undefined;
+    const version: number = ++this.liftVersion;
+    if (Math.abs(target - from) < 0.5) {
+      this.liftVp = target;
+      return;
+    }
+    const ratio: number = Math.abs(target - from) / LIFT_ANIM_REFERENCE_VP;
+    if (motionConfig.isOff) {
+      this.liftVp = target;
+      this.pinToBottom();
+      return;
+    }
+    const animator: AnimatorResult = this.getUIContext().createAnimator({
+      duration: Math.max(LIFT_ANIM_MIN_MS, Math.round(motionConfig.duration(LIFT_ANIM_MS) * Math.min(1, ratio))),
+      easing: 'cubic-bezier(0.2, 0, 0.2, 1)',
+      delay: 0,
+      fill: 'forwards',
+      direction: 'normal',
+      iterations: 1,
+      begin: from,
+      end: target
+    });
+    this.liftAnimator = animator;
+    animator.onFrame = (progress: number): void => {
+      if (version !== this.liftVersion) { return; }
+      this.liftVp = Math.max(0, progress);
+      // 尾部占位随抬升量逐帧变长，滚动位置必须同帧跟上，否则内容会先露出空白再被拉回。
+      this.pinToBottom();
+    };
+    animator.onFinish = (): void => {
+      if (version !== this.liftVersion) { return; }
+      this.liftVp = target;
+      this.liftAnimator = undefined;
+      this.pinToBottom();
+    };
+    animator.play();
+  }
+
+  private settleLift(): void {
+    this.stopLiftAnimation();
+    this.liftVp = this.targetLift();
+  }
+
+  private stopLiftAnimation(): void {
+    ++this.liftVersion;
+    this.liftAnimator?.cancel();
+    this.liftAnimator = undefined;
+  }
 
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -124,6 +219,7 @@ export struct ChatPage {
     this.clearScrollTimers();
     this.stopKeyboardTracking();
     this.restoreKeyboardMode();
+    this.imageGallery.dispose();
     this.imageUpload.dispose();
     this.vm.dispose();
   }
@@ -174,28 +270,28 @@ export struct ChatPage {
     }
     this.avoidWin = undefined;
     this.avoidAreaCb = undefined;
+    this.stopLiftAnimation();
+    this.keyboardPrimed = false;
     this.emojiAwaitKeyboard = false;
     this.showEmoji = false;
     this.keyboardVp = 0;
+    this.liftVp = 0;
   }
 
   private updateKeyboard(height: number): void {
     const next: number = Math.max(0, height);
+    const priming: boolean = !this.keyboardPrimed;
+    this.keyboardPrimed = true;
     if (next > 0) { this.lastKeyboardVp = next; }
-    const handoff: boolean = next > 0 && (this.showEmoji || this.emojiAwaitKeyboard);
     if (next > 0 && this.showEmoji) { this.awaitEmojiKeyboard(); }
-    if (handoff) {
-      this.keyboardVp = next;
+    if (next > 0 && (this.showEmoji || this.emojiAwaitKeyboard)) {
+      // 键盘接管表情面板：两种形态板高一致，抬升量不变，直接落定即可。
       this.emojiAwaitKeyboard = false;
       this.clearKeyboardWait();
-    } else if (Math.abs(next - this.keyboardVp) >= 0.5) {
-      this.getUIContext().animateTo({
-        duration: motionDuration(200, MotionEffect.MOVE),
-        curve: Curve.EaseOut
-      }, (): void => {
-        this.keyboardVp = next;
-      });
     }
+    if (Math.abs(next - this.keyboardVp) >= 0.5) { this.keyboardVp = next; }
+    // 进页时读到的既有键盘高度直接落位，不补间，否则页面一出现输入栏就先滑一段。
+    if (priming) { this.settleLift(); }
     this.scrollToBottom();
   }
 
@@ -206,13 +302,6 @@ export struct ChatPage {
     }
   }
 
-  private animateEmojiLayout(action: () => void): void {
-    this.getUIContext().animateTo({
-      duration: motionDuration(EMOJI_TRANSITION_MS, MotionEffect.MOVE),
-      curve: Curve.EaseOut
-    }, action);
-  }
-
   private awaitEmojiKeyboard(): void {
     if (!this.showEmoji) { return; }
     this.emojiAwaitKeyboard = true;
@@ -221,17 +310,15 @@ export struct ChatPage {
     this.clearKeyboardWait();
     this.keyboardWaitTimer = setTimeout((): void => {
       this.keyboardWaitTimer = -1;
-      this.animateEmojiLayout((): void => { this.emojiAwaitKeyboard = false; });
+      this.emojiAwaitKeyboard = false;
     }, 1200);
   }
 
   private collapseEmoji(): void {
     this.clearKeyboardWait();
     this.closeEmojiPanelDialog();
-    this.animateEmojiLayout((): void => {
-      this.showEmoji = false;
-      this.emojiAwaitKeyboard = false;
-    });
+    this.showEmoji = false;
+    this.emojiAwaitKeyboard = false;
     this.scrollToBottom();
   }
 
@@ -381,23 +468,51 @@ export struct ChatPage {
     }
   }
 
-  private openChatImage(targetUrl: string): void {
+  private closeViewer(): void {
+    this.viewerOpen = false;
+    this.viewerUrls = [];
+    this.viewerItems = [];
+    this.viewerIndex = 0;
+  }
+
+  private viewerImageOf(img: ChatImageContent): ViewerImage {
+    const bigUrl: string = img.bigSrc.length > 0 ? img.bigSrc : img.src;
+    const item: ViewerImage = new ViewerImage();
+    item.thumb = img.src;
+    item.high = bigUrl;
+    item.origin = bigUrl;
+    item.fallback = img.src;
+    return item;
+  }
+
+  private openChatImage(targetMessage: ChatMessage): void {
     this.dismissInput();
     const urls: string[] = [];
+    const items: ViewerImage[] = [];
+    const targetKey: string = targetMessage.key();
+    let idx: number = -1;
     for (let i: number = 0; i < this.vm.messages.length; i++) {
       const m: ChatMessage = this.vm.messages[i];
       if (m.msgType !== MSG_TYPE_IMAGE) { continue; }
       const img: ChatImageContent | undefined = m.imageContent();
       if (img === undefined) { continue; }
       const url: string = img.bigSrc.length > 0 ? img.bigSrc : img.src;
-      if (url.length > 0) { urls.push(url); }
+      if (url.length === 0) { continue; }
+      if (m.key() === targetKey) { idx = urls.length; }
+      urls.push(url);
+      items.push(this.viewerImageOf(img));
     }
-    let idx: number = urls.indexOf(targetUrl);
     if (idx < 0) {
+      const targetImg: ChatImageContent | undefined = targetMessage.imageContent();
+      if (targetImg === undefined) { return; }
+      const targetUrl: string = targetImg.bigSrc.length > 0 ? targetImg.bigSrc : targetImg.src;
+      if (targetUrl.length === 0) { return; }
       urls.push(targetUrl);
+      items.push(this.viewerImageOf(targetImg));
       idx = urls.length - 1;
     }
     this.viewerUrls = urls;
+    this.viewerItems = items;
     this.viewerIndex = idx;
     this.viewerOpen = true;
   }
@@ -485,10 +600,8 @@ export struct ChatPage {
       return;
     }
     this.clearKeyboardWait();
-    this.animateEmojiLayout((): void => {
-      this.emojiAwaitKeyboard = false;
-      this.showEmoji = true;
-    });
+    this.emojiAwaitKeyboard = false;
+    this.showEmoji = true;
     this.editor.stopEditing();
     this.getUIContext().getFocusController().clearFocus();
     this.openEmojiPanelDialog();
@@ -539,13 +652,17 @@ export struct ChatPage {
   }
 
   private bottomLift(): number {
-    if (this.showEmoji || this.emojiAwaitKeyboard) { return this.emojiPanelVp(); }
-    return this.keyboardVp;
+    return this.liftVp;
+  }
+
+  private targetLift(): number {
+    return this.showEmoji || this.emojiAwaitKeyboard ? this.emojiPanelVp() : this.keyboardVp;
   }
 
   private barBottomMargin(): number {
-    const lift: number = this.bottomLift();
-    return COMPOSER_GAP + (lift > 0 ? lift : this.bottomInset);
+    // 键盘抬起时手势区被键盘盖住会报 0，收起后又恢复；两者取大值才能让收起末段停在手势区高度上，
+    // 而不是先落到 0 再被手势区推回去。
+    return COMPOSER_GAP + Math.max(this.bottomLift(), this.bottomInset);
   }
 
   private listTailSpace(): number {
@@ -651,8 +768,10 @@ export struct ChatPage {
               message: item,
               showTime: this.showTime(index),
               selfPortrait: this.selfPortrait(),
+              gallery: this.imageGallery,
+              galleryIndex: this.imageIndexFor(item),
               onRetry: (message: ChatMessage): void => { void this.retry(message); },
-              onOpenImage: (url: string): void => { this.openChatImage(url); }
+              onOpenImage: (message: ChatMessage): void => { this.openChatImage(message); }
             });
           }
         }, (item: ChatMessage) => `${item.key()}-${item.sendState}`)
@@ -951,10 +1070,12 @@ export struct ChatPage {
         if (this.viewerOpen && this.viewerUrls.length > 0) {
           ImageViewer({
             imageUrls: this.viewerUrls,
+            images: this.viewerItems,
             initialIndex: this.viewerIndex,
-            onClose: (): void => { this.viewerOpen = false; }
+            onClose: (): void => { this.closeViewer(); }
           })
             .zIndex(100)
+            .transition(imageLayerRetentionTransition())
         }
       }
       .width('100%')
@@ -968,7 +1089,7 @@ export struct ChatPage {
       })
     }
     .titleBar({
-      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR)),
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
       content: { stackBuilder: (): void => { this.ChatNavBar(); } }
     })
     .hideBackButton(true)
@@ -988,7 +1109,7 @@ export struct ChatPage {
     })
     .onBackPressed((): boolean => {
       if (this.viewerOpen) {
-        this.viewerOpen = false;
+        closeImageTransition(this.getUIContext(), (): void => { this.closeViewer(); });
         return true;
       }
       if (this.showEmoji || this.emojiAwaitKeyboard) {

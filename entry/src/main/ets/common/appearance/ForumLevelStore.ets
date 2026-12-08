@@ -5,18 +5,18 @@ import { PreferenceGate } from './PreferenceGate';
 const STORE: string = 'tieba_forum_level_prefs';
 const STYLE_KEY: string = 'style';
 
-/** 本机等级标签偏好：0 为已有简洁样式，1 为官方等级标签与服务端称号。 */
+/** 本机等级标签偏好：1 为纯代码经典六边形 + 半透头衔胶囊（默认），0 为极简双色微胶囊。 */
 @ObservedV2
 export class ForumLevelStore {
-  @Trace style: number = 0;
+  @Trace style: number = 1;
   private gate: PreferenceGate = new PreferenceGate();
 
   async load(context: common.UIAbilityContext): Promise<void> {
     await this.gate.loadOnce(async (revision: number): Promise<void> => {
       try {
         const store: preferences.Preferences = await preferences.getPreferences(context, STORE);
-        const value = await store.get(STYLE_KEY, 0);
-        if (revision === this.gate.revision()) { this.style = value === 1 ? 1 : 0; }
+        const value = await store.get(STYLE_KEY, 1);
+        if (revision === this.gate.revision()) { this.style = value === 0 ? 0 : 1; }
       } catch (_) {
         // 本次会话保留当前偏好。
       } finally {
@@ -27,7 +27,7 @@ export class ForumLevelStore {
   }
 
   async setStyle(style: number, context: common.UIAbilityContext): Promise<void> {
-    const value: number = style === 1 ? 1 : 0;
+    const value: number = style === 0 ? 0 : 1;
     const revision: number = this.gate.bump();
     this.style = value;
     try {

@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { router } from '@kit.ArkUI';
 import { authSession } from '../auth/AuthSession';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { AppTheme } from '../theme/Theme';
 import { ensureForumIdentity, ForumIdentity, forumIdentity, toggleForumFollow } from '../viewmodel/ForumStateStore';
 import { ForumActionButton } from './ForumActionButton';
@@ -14,6 +15,8 @@ import { ForumActionButton } from './ForumActionButton';
 export struct ForumFollowButton {
   @Param targetId: number = 0;
   @Param targetName: string = '';
+  /** 扁平无阴影胶囊态（吧资料页等纯色卡片内使用）。 */
+  @Param flatStyle: boolean = false;
   @Local identity: ForumIdentity = new ForumIdentity();
   private auth = authSession;
 
@@ -63,12 +66,51 @@ export struct ForumFollowButton {
   private followedAppearance(): boolean {
     return this.identity.known() && this.identity.follows() && !this.identity.pending;
   }
+  private flatForeground(): ResourceColor {
+    return this.followedAppearance() || (!this.identity.known() && !this.busy()) ? AppTheme.TEXT_SUB : '#FFFFFF';
+  }
+
+  private flatBackground(): ResourceColor {
+    if (this.followedAppearance() || (!this.identity.known() && !this.busy())) {
+      return themeModeStore.isDark ? '#14FFFFFF' : '#0D000000';
+    }
+    return AppTheme.ACCENT;
+  }
+
+  @Builder
+  FlatFollowCapsule() {
+    Column() {
+      Row({ space: 4 }) {
+        if (this.busy()) {
+          LoadingProgress().width(12).height(12).color(this.flatForeground()).accessibilityLevel('no')
+        } else {
+          SymbolGlyph(!this.identity.known() ? $r('sys.symbol.arrow_clockwise') :
+            (this.followedAppearance() ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus')))
+            .fontSize(12).fontWeight(FontWeight.Medium)
+            .fontColor([this.flatForeground()]).accessibilityLevel('no')
+        }
+        Text(this.label()).fontSize(13).fontWeight(FontWeight.Medium)
+          .fontColor(this.flatForeground()).maxLines(1)
+      }
+      .constraintSize({ minWidth: 74 }).height(32).padding({ left: 12, right: 12 })
+      .borderRadius(16).backgroundColor(this.flatBackground())
+      .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+    }
+    .constraintSize({ minHeight: 44 }).justifyContent(FlexAlign.Center).flexShrink(0)
+    .accessibilityGroup(true).accessibilityText(`${this.targetName}，${this.label()}`)
+    .onClick((): void => { void this.activate(); })
+  }
+
   build() {
     if (this.targetId > 0 || this.targetName.trim().length > 0) {
-      ForumActionButton({ label: this.label(), busy: this.busy(), completed: this.followedAppearance(),
-        retry: !this.identity.known() && !this.busy(),
-        accessibilityLabel: `${this.targetName}，${this.label()}`,
-        onTap: (): void => { void this.activate(); } })
+      if (this.flatStyle) {
+        this.FlatFollowCapsule()
+      } else {
+        ForumActionButton({ label: this.label(), busy: this.busy(), completed: this.followedAppearance(),
+          retry: !this.identity.known() && !this.busy(),
+          accessibilityLabel: `${this.targetName}，${this.label()}`,
+          onTap: (): void => { void this.activate(); } })
+      }
     }
   }
 }

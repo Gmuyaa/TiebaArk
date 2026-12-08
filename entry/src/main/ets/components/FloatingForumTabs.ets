@@ -1,6 +1,4 @@
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionDuration } from '../common/appearance/MotionPolicy';
-import { motionStore } from '../common/appearance/MotionStore';
+import { motionConfig, motionDuration } from '../common/appearance/MotionPolicy';
 import { MaterialTabs } from './MaterialTabs';
 import { common } from '@kit.AbilityKit';
 import { FrameCallback } from '@kit.ArkUI';
@@ -35,6 +33,7 @@ export struct FloatingForumTabs {
   /** busy仅暂停自动移动；分类/分页读取中仍可重新选择目标。 */
   @Param selectionEnabled: boolean = true;
   @Param active: boolean = true;
+  @Param visible: boolean = true;
   @Param refreshOwnsCollision: boolean = false;
   @Param refreshX: number = -1;
   @Param refreshY: number = -1;
@@ -127,7 +126,7 @@ export struct FloatingForumTabs {
       this.pendingHoldingSide = 0;
       if (side === 0) { return; }
       this.onMoveStart();
-      this.getUIContext().animateTo({ duration: motionDuration(220, MotionEffect.MOVE), curve: Curve.EaseOut }, (): void => {
+      motionConfig.animate(this.getUIContext(), motionConfig.standardParam(), (): void => {
         this.moved = true; this.dockRight = side === 1;
         this.anchorX = this.dockRight ? this.maxX() : this.minX();
         this.avoidRefresh();
@@ -207,9 +206,8 @@ export struct FloatingForumTabs {
   }
 
   private flowSelection(): void {
-    const targetX: number = this.tabStart(this.selectedId);
     const targetW: number = this.selectedWidth();
-    if (!motionStore.isOn(MotionEffect.MOVE) || targetW <= 0 || this.selectionW <= 0 || !this.expanded || !this.active) {
+    if (motionConfig.isOff || targetW <= 0 || this.selectionW <= 0 || !this.expanded || !this.active) {
       this.resetSelection(); return;
     }
     if (this.selectionId === this.selectedId) {
@@ -219,80 +217,26 @@ export struct FloatingForumTabs {
     }
     const revision: number = ++this.selectionRevision;
     this.selectionId = this.selectedId;
-    if (!motionStore.isOn(MotionEffect.SPRING) || !motionStore.isOn(MotionEffect.SCALE)) {
-      // 普通位移使用真实圆角面；测量回报与旧动画收尾不能提前重置当前位置。
-      this.selectionFlowing = true;
-      this.selectionScaleY = 1;
-      this.selectionRestBlend = 1;
-      // selectedId 的 @Monitor 正在更新 V2 节点；先完成当前帧，避免终态被同批刷新直接发布。
-      const context: UIContext = this.getUIContext();
-      context.postFrameCallback(new ForumSelectionFrame((): void => {
-        if (!this.alive || revision !== this.selectionRevision) { return; }
-        if (!this.active || !this.expanded || !motionStore.isOn(MotionEffect.MOVE)) {
-          this.resetSelection(); return;
-        }
-        context.animateTo({ duration: motionDuration(220, MotionEffect.MOVE), curve: Curve.EaseOut,
-          onFinish: (): void => {
-            if (this.alive && revision === this.selectionRevision) { this.resetSelection(); }
-          }
-        }, (): void => {
-          // 等待期间字体测量可能更新几何，启动时读取最新目标。
-          this.selectionX = this.tabStart(this.selectedId);
-          this.selectionW = this.selectedWidth();
-        });
-      }));
-      return;
-    }
     this.selectionFlowing = true;
-    // 先提交可见面交接，避免同一批关键帧把0→1合并后跳过流动层。
-    this.getUIContext().animateTo({ duration: 0 }, (): void => { this.selectionRestBlend = 0; });
-    this.getUIContext().postFrameCallback(new ForumSelectionFrame((): void => {
+    this.selectionScaleY = 1;
+    this.selectionRestBlend = 1;
+    // selectedId 的 @Monitor 正在更新 V2 节点；先完成当前帧，避免终态被同批刷新直接发布。
+    const context: UIContext = this.getUIContext();
+    context.postFrameCallback(new ForumSelectionFrame((): void => {
       if (!this.alive || revision !== this.selectionRevision) { return; }
-      if (!this.active || !this.expanded || !motionStore.isOn(MotionEffect.MOVE) ||
-        !motionStore.isOn(MotionEffect.SCALE) || !motionStore.isOn(MotionEffect.SPRING)) {
+      if (!this.active || !this.expanded || motionConfig.isOff) {
         this.resetSelection(); return;
       }
-      this.animateSelectionFlow(revision);
-    }));
-  }
-
-  private animateSelectionFlow(revision: number): void {
-    const targetX: number = this.tabStart(this.selectedId);
-    const targetW: number = this.selectedWidth();
-    // 头部先探向目标，尾部暂留原位；拉长时稍微变扁，形成粘连的玻璃流体。
-    const left: number = Math.min(this.selectionX, targetX);
-    const right: number = Math.max(this.selectionX + this.selectionW, targetX + targetW);
-    // 一次提交全部关键帧，避免每段完成后再回到UI线程接续。
-    // 动画只驱动transform，HDS底板布局宽度在不同标签间也保持不变。
-    this.getUIContext().keyframeAnimateTo({
-      onFinish: (): void => {
+      const param: AnimateParam = motionConfig.responsiveParam();
+      param.onFinish = (): void => {
         if (this.alive && revision === this.selectionRevision) { this.resetSelection(); }
-      }
-    }, [
-      { duration: 140, curve: Curve.EaseInOut, event: (): void => {
-        this.selectionX = left;
-        this.selectionW = right - left;
-        this.selectionScaleY = 0.82;
-        this.selectionRestBlend = 0;
-      } },
-      { duration: 130, curve: Curve.EaseOut, event: (): void => {
-        this.selectionX = targetX + targetW * 0.06;
-        this.selectionW = targetW * 0.88;
-        this.selectionScaleY = 1.10;
-      } },
-      { duration: 90, curve: Curve.EaseOut, event: (): void => {
-        this.selectionX = targetX - targetW * 0.02;
-        this.selectionW = targetW * 1.04;
-        this.selectionScaleY = 0.97;
-      } },
-      { duration: 110, curve: Curve.EaseInOut, event: (): void => {
-        this.selectionX = targetX;
-        this.selectionW = targetW;
-        this.selectionScaleY = 1;
-        // 关闭淡化时保持流动面，完成后由 resetSelection 直接交接静止面。
-        this.selectionRestBlend = motionStore.isOn(MotionEffect.FADE) ? 1 : 0;
-      } }
-    ]);
+      };
+      motionConfig.animate(context, param, (): void => {
+        // 等待期间字体测量可能更新几何，启动时读取最新目标。
+        this.selectionX = this.tabStart(this.selectedId);
+        this.selectionW = this.selectedWidth();
+      });
+    }));
   }
 
   private selectionVisible(): boolean {
@@ -308,7 +252,7 @@ export struct FloatingForumTabs {
       (this.hasRight() ? 32 : 4) + 0.5;
   }
   private showPage(start: number): void {
-    this.getUIContext().animateTo({ duration: motionDuration(220, MotionEffect.MOVE), curve: Curve.EaseOut }, (): void => {
+    motionConfig.animate(this.getUIContext(), motionConfig.standardParam(), (): void => {
       this.pageStart = Math.max(0, Math.min(start, this.tabs.length - 1));
       this.anchorX = this.dockRight ? this.maxX() : this.minX();
       this.avoidRefresh();
@@ -379,7 +323,7 @@ export struct FloatingForumTabs {
   @Monitor('prefs.xRatio', 'prefs.yRatio', 'refreshX', 'refreshY')
   refreshMoved(): void {
     if (!this.ready || this.dragging || this.refreshOwnsCollision) { return; }
-    this.getUIContext().animateTo({ duration: motionDuration(220, MotionEffect.MOVE), curve: Curve.EaseOut }, (): void => { this.avoidRefresh(); });
+    motionConfig.animate(this.getUIContext(), motionConfig.standardParam(), (): void => { this.avoidRefresh(); });
   }
 
   private avoidRefresh(): void {
@@ -421,7 +365,7 @@ export struct FloatingForumTabs {
   private setExpanded(value: boolean): void {
     if (this.expanded === value) { return; }
     this.resetSelection();
-    this.getUIContext().animateTo({ duration: motionDuration(220, MotionEffect.MOVE), curve: Curve.EaseOut }, (): void => {
+    motionConfig.animate(this.getUIContext(), motionConfig.standardParam(), (): void => {
       this.expanded = value;
       // 展开/收起只改变宽度，沿用拖动或握姿确定的停靠侧。
       this.anchorX = this.dockRight ? this.maxX() : this.minX();
@@ -440,7 +384,7 @@ export struct FloatingForumTabs {
       this.dockRight = this.displayX() >= (this.minX() + this.maxX()) / 2;
       this.anchorX = this.dockRight ? this.maxX() : this.minX();
       this.anchorY = clampFloating(this.y, this.topInset + 8, this.maxY());
-      this.getUIContext().animateTo({ duration: motionDuration(220, MotionEffect.MOVE), curve: Curve.EaseOut }, (): void => { this.avoidRefresh(); });
+      motionConfig.animate(this.getUIContext(), motionConfig.standardParam(), (): void => { this.avoidRefresh(); });
     }
   }
 
@@ -522,8 +466,8 @@ export struct FloatingForumTabs {
               .fontWeight(FontWeight.Medium).fontColor([AppTheme.TEXT_MAIN])
           }.width(28).height(AppTheme.BAR_CONTENT_H).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
             .opacity(this.hasLeft() ? 1 : 0)
-            .animation({ duration: motionDuration(180, MotionEffect.FADE), curve: Curve.EaseOut })
-            .translate({ x: this.hasLeft() ? 0 : -8 }).animation({ duration: motionDuration(180, MotionEffect.MOVE), curve: Curve.EaseOut })
+            .animation(motionConfig.fadeParam(180, 110))
+            .translate({ x: this.hasLeft() ? 0 : -8 }).animation(motionConfig.standardParam())
             .position({ x: 4, y: 0 })
             .accessibilityText('向左浏览分类')
           Row() {
@@ -531,8 +475,8 @@ export struct FloatingForumTabs {
               .fontWeight(FontWeight.Medium).fontColor([AppTheme.TEXT_MAIN])
           }.width(28).height(AppTheme.BAR_CONTENT_H).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
             .opacity(this.hasRight() ? 1 : 0)
-            .animation({ duration: motionDuration(180, MotionEffect.FADE), curve: Curve.EaseOut })
-            .translate({ x: this.hasRight() ? 0 : 8 }).animation({ duration: motionDuration(180, MotionEffect.MOVE), curve: Curve.EaseOut })
+            .animation(motionConfig.fadeParam(180, 110))
+            .translate({ x: this.hasRight() ? 0 : 8 }).animation(motionConfig.standardParam())
             .position({ x: this.controlWidth() - 32, y: 0 })
             .accessibilityText('向右浏览分类')
         }.width(this.controlWidth()).height(AppTheme.BAR_CONTENT_H).hitTestBehavior(HitTestMode.None)
@@ -545,11 +489,12 @@ export struct FloatingForumTabs {
           .hitTestBehavior(HitTestMode.None)
       }
     }.width(this.controlWidth()).height(AppTheme.BAR_CONTENT_H)
-      .animation({ duration: motionDuration(220, MotionEffect.MOVE), curve: Curve.EaseOut })
+      .animation(motionConfig.standardParam())
       .borderRadius(AppTheme.BAR_CONTENT_H / 2)
       .clip(false)
       .position({ x: this.displayX(), y: this.y }).id('floating-forum-tabs')
       .zIndex(20)
+      .visibility(this.visible ? Visibility.Visible : Visibility.Hidden)
       .hitTestBehavior(this.active ? HitTestMode.Block : HitTestMode.BLOCK_DESCENDANTS)
       .accessibilityLevel(this.active ? 'auto' : 'no-hide-descendants')
       .onTouch((event: TouchEvent): void => {

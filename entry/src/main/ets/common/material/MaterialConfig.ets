@@ -1,20 +1,20 @@
 /** 全站使用官方沉浸材质：ArkUI 优先，HDS 仅用于兼容回退。偏好编号保持兼容。 */
 import { uiMaterial } from '@kit.ArkUI';
 import { hdsMaterial, SystemMaterialParams } from '@kit.UIDesignKit';
-import { HdsMaterialLevelPref, hdsStrengthLevel } from './MaterialStrength';
+import { HdsMaterialLevelPref, hdsLevelLabel, hdsStrengthLevel } from './MaterialStrength';
 
 export enum MaterialMode {
-  /** 跟随系统 / 各组件按自己的官方推荐默认档（= 不下发统一档位） */
+  /** 自动：各组件按官方推荐默认档 */
   SYSTEM = 0,
-  /** 超薄：透明感很强（官方推荐：浮动工具栏、顶部悬浮区域） */
+  /** 超薄：透明感很强 */
   ULTRA_THIN = 1,
-  /** 薄：透明感较强（官方推荐：搜索框、底部悬浮操作栏） */
+  /** 薄：兼容历史偏好值 */
   THIN = 2,
-  /** 常规：厚度适中（官方推荐：普通卡片、通用悬浮组件） */
+  /** 常规：厚度适中 */
   REGULAR = 3,
-  /** 厚：模糊较强（官方推荐：菜单、临时浮层） */
+  /** 厚：模糊较强 */
   THICK = 4,
-  /** 超厚：模糊很强（官方推荐：弹窗、半模态页面） */
+  /** 超厚：兼容历史偏好值 */
   ULTRA_THICK = 5
 }
 
@@ -25,31 +25,24 @@ export enum MaterialSlot {
   NAV_BAR = 1,
   /** 公共搜索胶囊（`components/SearchField`），ArkUI 优先官方材质通道 */
   SEARCH_BAR = 2,
-  /**
-   * 悬浮胶囊底栏（`pages/Index` 的首页底栏，以及 `pages/ThreadDetail` 的
-   * 「分离式」操作栏 —— 二者均复用 `MaterialTabs`）
-   */
+  /** 悬浮胶囊底栏（`pages/Index` 首页底栏与 `pages/ThreadDetail` 分离式操作栏） */
   BOTTOM_BAR = 3,
-
   SHEET = 4,
-
   BOTTOM_FLOATING_BAR = 5,
-  /** 回复输入弹窗材质槽位。弹窗宽度与圆角由对话框配置提供，内容层避免重复绘制背景。 */
+  /** 回复输入弹窗材质槽位。 */
   REPLY_SHEET = 6,
-
   HOME_TOP_ISLAND = 7,
-  /** 首页整片沉浸顶栏使用的材质槽位，对应 OFFICIAL_DUAL_ROW 样式。 */
+  /** 首页整片沉浸顶栏使用的材质槽位。 */
   HOME_TOP_CONTINUOUS = 8,
   /** 吧页关注/签到按钮：官方材质圆角按钮。 */
   FORUM_ACTION_BUTTON = 9,
   /** 搜索历史、全站结果及吧内结果共用的整片官方沉浸顶栏。 */
   SEARCH_TOP_CONTINUOUS = 10,
-  /** 吧页分类选中面，使用官方材质赋色。 */
+  /** 吧页分区选中面，使用官方材质赋色。 */
   FORUM_TAB_SELECTION = 11,
-  /** 首页悬浮发帖按钮：官方沉浸光感赋强调色，参考华为社区实心蓝面。 */
+  /** 首页悬浮发帖按钮：官方沉浸光感赋强调色。 */
   COMPOSE_BUTTON = 12
 }
-
 
 export type HdsMaterialEffect = SystemMaterialParams;
 export const DEFAULT_MODE: MaterialMode = MaterialMode.SYSTEM;
@@ -57,7 +50,7 @@ export const MATERIAL_STORE: string = 'tieba_material_prefs';
 export const MATERIAL_KEY_MODE: string = 'mode';
 export const MATERIAL_KEY_HDS_LEVEL: string = 'hdsLevel';
 
-/** 跟随系统时保留各用途的默认厚度；仅统一用户明确选择的档位。 */
+/** 自动档保留各用途默认厚度；仅统一用户明确选择的厚度。 */
 export function defaultModeOf(slot: MaterialSlot): MaterialMode {
   switch (slot) {
     case MaterialSlot.BACK_BUTTON: return MaterialMode.ULTRA_THIN;
@@ -73,7 +66,7 @@ export function resolveMode(slot: MaterialSlot, userMode: MaterialMode): Materia
   return userMode === MaterialMode.SYSTEM ? defaultModeOf(slot) : userMode;
 }
 
-/** 档位 → 官方 ArkUI 材质样式枚举（普通组件用） */
+/** 厚度枚举 → 官方 ArkUI 材质样式枚举 */
 export function immersiveStyleOf(mode: MaterialMode): uiMaterial.ImmersiveStyle {
   switch (mode) {
     case MaterialMode.ULTRA_THIN:
@@ -91,18 +84,10 @@ export function immersiveStyleOf(mode: MaterialMode): uiMaterial.ImmersiveStyle 
   }
 }
 
-/**
- * 档位 → HDS 材质**类型**。
- *
- * 官方注释：`ADAPTIVE` = "Follow system material policy"；它跟随系统策略，部分设备会
- * **不渲染沉浸光感**。本项目真机验证通过的是显式 `IMMERSIVE`
- * （Mate 70 Pro 上是真毛玻璃）。所以这里恒返回 `IMMERSIVE`，把"强度"交给 level。
- */
 export function hdsTypeOf(_mode: MaterialMode): hdsMaterial.MaterialType {
   return hdsMaterial.MaterialType.IMMERSIVE;
 }
 
-/** HDS等级单独选择，不从五档厚度推导。 */
 export function hdsLevelOf(level: HdsMaterialLevelPref): hdsMaterial.MaterialLevel {
   return hdsStrengthLevel(level) as hdsMaterial.MaterialLevel;
 }
@@ -110,21 +95,29 @@ export function hdsLevelOf(level: HdsMaterialLevelPref): hdsMaterial.MaterialLev
 export function modeLabel(mode: MaterialMode): string {
   switch (mode) {
     case MaterialMode.SYSTEM:
-      return '跟随系统';
+      return '自动';
     case MaterialMode.ULTRA_THIN:
       return '超薄';
     case MaterialMode.THIN:
-      return '薄';
+      return '超薄';
     case MaterialMode.REGULAR:
       return '常规';
     case MaterialMode.THICK:
       return '厚';
     case MaterialMode.ULTRA_THICK:
-      return '超厚';
+      return '厚';
     default:
-      return '未知';
+      return '自动';
   }
 }
+
+/** 沉浸材质设置页展示的四档厚度选项（与官方厚度语义对齐）。 */
+export const THICKNESS_MODES: MaterialMode[] = [
+  MaterialMode.SYSTEM,
+  MaterialMode.ULTRA_THIN,
+  MaterialMode.REGULAR,
+  MaterialMode.THICK
+];
 
 export const ALL_MODES: MaterialMode[] = [
   MaterialMode.SYSTEM,
@@ -135,7 +128,36 @@ export const ALL_MODES: MaterialMode[] = [
   MaterialMode.ULTRA_THICK
 ];
 
-/** 让"持久化里读到的脏值"回到合法档位 */
+/** 将包含历史值（THIN/ULTRA_THICK）的厚度归位到四档分段索引。 */
+export function thicknessOptionIndex(mode: MaterialMode): number {
+  switch (mode) {
+    case MaterialMode.ULTRA_THIN:
+    case MaterialMode.THIN:
+      return 1;
+    case MaterialMode.REGULAR:
+      return 2;
+    case MaterialMode.THICK:
+    case MaterialMode.ULTRA_THICK:
+      return 3;
+    case MaterialMode.SYSTEM:
+    default:
+      return 0;
+  }
+}
+
+/** 外观页「沉浸材质」单行摘要：支持厚度时展示「超薄 · 精美」，旧系统不支持厚度时仅展示等级。 */
+export function immersiveMaterialSummary(
+  mode: MaterialMode,
+  level: HdsMaterialLevelPref,
+  supportsThickness: boolean
+): string {
+  const levelText: string = hdsLevelLabel(level);
+  if (!supportsThickness) {
+    return levelText;
+  }
+  return `${modeLabel(mode)} · ${levelText}`;
+}
+
 export function normalizeMode(raw: number): MaterialMode {
   switch (raw) {
     case MaterialMode.SYSTEM:

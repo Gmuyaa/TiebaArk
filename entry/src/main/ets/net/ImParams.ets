@@ -5,6 +5,7 @@
  */
 
 import { ProtoWriter } from '../proto/ProtoWire';
+import { TiebaClientProfile } from './TiebaClientProfile';
 
 /** IM 通道命令号（帧头里的 cmd，与 HTTP 的 cmd 不是一套）。 */
 export class ImCmd {
@@ -27,7 +28,7 @@ export class ImCmd {
 }
 
 /** 私信通道使用的客户端版本：官方 `TiebaIMConfig` 未给出该值，此处取 aiotieba 的 CHAT_VERSION（服务端接受过的已知值），被拒时只改这一处。 */
-export const IM_CLIENT_VERSION: string = '22.13.1.0';
+export const IM_CLIENT_VERSION: string = TiebaClientProfile.CLIENT_VERSION;
 /** 用户黑名单对应的 maskType（APK `BlackListModel.MASK_TYPE = 10`）。 */
 export const IM_MASK_TYPE_BLACKLIST: number = 10;
 

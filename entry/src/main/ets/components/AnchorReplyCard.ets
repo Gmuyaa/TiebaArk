@@ -8,6 +8,9 @@ import { PostItem } from '../model/ThreadDetail';
 import { AgreeState } from '../viewmodel/AgreeActionVM';
 import { AppTheme, DetailTheme } from '../theme/Theme';
 import { COMMENT_NICKNAME_SIZE } from '../common/appearance/PostTypography';
+import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
+import { motionConfig, motionLikeBounceEffect } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
 import { AvatarComponent } from './AvatarComponent';
 import { ThreadAuthorBadge } from './ThreadAuthorBadge';
 import { ForumLevelBadge } from './ForumLevelBadge';
@@ -27,20 +30,59 @@ export struct AnchorReplyCard {
   @Event onOpenAuthor: () => void = (): void => {};
   @Require @Param item: PostItem;
   @Param isThreadAuthor: boolean = false;
+  @Param cardStyle: boolean = false;
 
   @Require @Param agreeState: AgreeState;
   @BuilderParam bodyBuilder: () => void = this.emptyBody;
   @Event onToggleLike: () => void = (): void => {};
   @Event onReply: () => void = (): void => {};
+  @Local private likeEffectTrigger: number = 0;
 
   @Builder
   emptyBody() {
   }
 
   @Builder
+  TopRightLike() {
+    Row({ space: 4 }) {
+      SymbolGlyph(this.agreeState.liked() ? $r('sys.symbol.hand_thumbsup_fill')
+        : $r('sys.symbol.hand_thumbsup'))
+        .fontSize(17)
+        .fontColor([this.agreeState.liked() ? DetailTheme.ACCENT : DetailTheme.COMMENT_ACTION])
+        .symbolEffect(motionLikeBounceEffect(), this.likeEffectTrigger)
+      if (this.agreeState.displayCount() > 0) {
+        Text(`${this.agreeState.displayCount()}`)
+          .fontSize(12)
+          .fontColor(this.agreeState.liked() ? DetailTheme.ACCENT : DetailTheme.COMMENT_ACTION)
+          .fontFeature('"tnum" 1')
+          .contentTransition(motionConfig.numericTransition(`${this.agreeState.displayCount()}`))
+      }
+    }
+    .alignItems(VerticalAlign.Center)
+    .justifyContent(FlexAlign.End)
+    .constraintSize({ minWidth: 36, minHeight: 30 })
+    .padding({ left: 6, right: 2 })
+    .responseRegion({ x: -6, y: -6, width: '100%', height: 42 })
+    .borderRadius(8)
+    .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
+    .flexShrink(0)
+    .accessibilityGroup(true)
+    .accessibilityText(this.agreeState.liked() ? '取消点赞' : '点赞')
+    .onClick(() => {
+      haptics.tapLight();
+      if (!this.agreeState.liked()) {
+        this.likeEffectTrigger++;
+      }
+      this.onToggleLike();
+    })
+  }
+
+  @Builder
   Badge(text: string, filled: boolean) {
     Text(text)
-      .fontSize(11)
+      .fontSize(10.5)
+      .fontWeight(FontWeight.Medium)
+      .constraintSize({ minHeight: 16 })
       .flexShrink(0)
       .fontColor(filled ? AppTheme.ON_ACCENT : DetailTheme.ACCENT_DARK)
       .backgroundColor(filled ? DetailTheme.ACCENT : DetailTheme.ACCENT_LIGHT)
@@ -56,65 +98,131 @@ export struct AnchorReplyCard {
 
   @Builder
   ReplyContent() {
-    Row({ space: 12 }) {
-      AvatarComponent({ url: this.item.author.portraitUrl, avatarSize: 36, fallbackName: this.item.author.displayName })
-        .onClick(() => { this.onOpenAuthor(); })
-
+    if (this.cardStyle) {
       Column() {
         Row({ space: 10 }) {
-          Row({ space: 6 }) {
-            Text(this.item.author.displayName)
-              .onClick(() => { this.onOpenAuthor(); })
-              .fontSize(COMMENT_NICKNAME_SIZE)
-              .flexShrink(1)
-              .fontColor(DetailTheme.COMMENT_NICKNAME)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            UserGrowthBadge({ level: this.item.author.growthLevel })
-            if (this.item.author.level > 0) {
-              ForumLevelBadge({ level: this.item.author.level, levelName: this.item.author.levelName })
-                .flexShrink(0).accessibilityText(`吧内等级 ${this.item.author.level} ${this.item.author.levelName}`)
+          AvatarComponent({ url: this.item.author.portraitUrl, avatarSize: 34, fallbackName: this.item.author.displayName })
+            .onClick(() => { this.onOpenAuthor(); })
+
+          Column({ space: 2 }) {
+            Row({ space: 6 }) {
+              Text(this.item.author.displayName)
+                .onClick(() => { this.onOpenAuthor(); })
+                .fontSize(COMMENT_NICKNAME_SIZE)
+                .fontWeight(FontWeight.Medium)
+                .flexShrink(1)
+                .fontColor(DetailTheme.TEXT_MAIN)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              UserGrowthBadge({ level: this.item.author.growthLevel })
+              if (this.item.author.level > 0) {
+                ForumLevelBadge({ level: this.item.author.level, levelName: this.item.author.levelName })
+                  .flexShrink(0).accessibilityText(`吧内等级 ${this.item.author.level} ${this.item.author.levelName}`)
+              }
+              if (this.isThreadAuthor) {
+                ThreadAuthorBadge();
+              }
+              if (this.item.author.isBawu) {
+                this.Badge('吧务', false);
+              }
             }
-            if (this.isThreadAuthor) {
-              ThreadAuthorBadge();
-            }
-            if (this.item.author.isBawu) {
-              this.Badge('吧务', false);
-            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            CommentMetadata({
+              floor: this.item.floor,
+              timeText: this.item.timeText,
+              ipLocation: this.item.author.ipLocation
+            })
           }
           .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
 
-          if (this.item.floor > 0) {
-            Text(`${this.item.floor}楼`)
-              .fontSize(12)
-              .fontColor(DetailTheme.COMMENT_META)
-          }
+          this.TopRightLike()
         }
         .width('100%')
-        .alignItems(VerticalAlign.Center)
-
-        CommentMetadata({ timeText: this.item.timeText, ipLocation: this.item.author.ipLocation })
-          .margin({ top: 2 })
+        .alignItems(VerticalAlign.Top)
 
         Column() {
           this.bodyBuilder();
         }
         .width('100%')
-        .margin({ top: 8 })
-
-        ReplyMetaBar({
-          detailLayout: true,
-          agreeState: this.agreeState,
-          onToggleLike: this.onToggleLike,
-          onReply: this.onReply
-        })
-          .margin({ top: 6 })
+        .margin({ top: 9 })
+        .onClick(() => { this.onReply(); })
       }
-      .layoutWeight(1)
+      .width('100%')
       .alignItems(HorizontalAlign.Start)
+      .padding({
+        left: ThreadCardLayout.SIDE_PADDING,
+        right: ThreadCardLayout.SIDE_PADDING,
+        top: ThreadCardLayout.TOP_PADDING,
+        bottom: ThreadCardLayout.BOTTOM_PADDING
+      })
+      .borderRadius(ThreadCardLayout.RADIUS)
+      .backgroundColor(AppTheme.CARD)
+    } else {
+      Row({ space: 12 }) {
+        AvatarComponent({ url: this.item.author.portraitUrl, avatarSize: 36, fallbackName: this.item.author.displayName })
+          .onClick(() => { this.onOpenAuthor(); })
+
+        Column() {
+          Row({ space: 10 }) {
+            Row({ space: 6 }) {
+              Text(this.item.author.displayName)
+                .onClick(() => { this.onOpenAuthor(); })
+                .fontSize(COMMENT_NICKNAME_SIZE)
+                .fontWeight(FontWeight.Medium)
+                .flexShrink(1)
+                .fontColor(DetailTheme.COMMENT_NICKNAME)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              UserGrowthBadge({ level: this.item.author.growthLevel })
+              if (this.item.author.level > 0) {
+                ForumLevelBadge({ level: this.item.author.level, levelName: this.item.author.levelName })
+                  .flexShrink(0).accessibilityText(`吧内等级 ${this.item.author.level} ${this.item.author.levelName}`)
+              }
+              if (this.isThreadAuthor) {
+                ThreadAuthorBadge();
+              }
+              if (this.item.author.isBawu) {
+                this.Badge('吧务', false);
+              }
+            }
+            .layoutWeight(1)
+
+            if (this.item.floor > 0) {
+              Text(`${this.item.floor}楼`)
+                .fontSize(12)
+                .fontFeature('"tnum" 1')
+                .fontColor(DetailTheme.COMMENT_META)
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          CommentMetadata({ timeText: this.item.timeText, ipLocation: this.item.author.ipLocation })
+            .margin({ top: 2 })
+
+          Column() {
+            this.bodyBuilder();
+          }
+          .width('100%')
+          .margin({ top: 8 })
+
+          ReplyMetaBar({
+            detailLayout: true,
+            agreeState: this.agreeState,
+            onToggleLike: this.onToggleLike,
+            onReply: this.onReply
+          })
+            .margin({ top: 6 })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Top)
+      .padding({ left: 16, right: 16, top: 14, bottom: 8 })
     }
-    .width('100%')
-    .alignItems(VerticalAlign.Top)
-    .padding({ left: 16, right: 16, top: 14, bottom: 8 })
   }
 }

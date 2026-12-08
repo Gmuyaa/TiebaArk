@@ -17,8 +17,7 @@ import { readEmojiEditor, restoreEmojiEditor, updateEmojiEditorTextColor } from 
 import { VisualThemeStore, visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { ThemeModeStore, themeModeStore } from '../common/appearance/ThemeModeStore';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionDuration } from '../common/appearance/MotionPolicy';
+import { motionConfig } from '../common/appearance/MotionPolicy';
 import { ComposeOptionSheet } from '../components/ComposeOptionSheet';
 import { CloseIcon } from '../components/CloseIcon';
 import { ForumAvatarImage, forumAvatarRadius } from '../components/ForumAvatarImage';
@@ -38,7 +37,6 @@ import { COMPOSE_TYPES, TITLE_MIN_LENGTH, TITLE_MAX_LENGTH, ComposeDraft, Compos
 
 const TOP_BAR_HEIGHT: number = 40;
 const MEDIA_PREVIEW_SIZE: number = 96;
-const EMOJI_TRANSITION_MS: number = 220;
 
 @ComponentV2
 export struct ComposePage {
@@ -276,8 +274,7 @@ export struct ComposePage {
 
   /** 仅由表情开关引起的布局变化补间；系统键盘高度回调直接跟随系统。 */
   private animateEmojiLayout(action: () => void): void {
-    this.getUIContext().animateTo({ duration: motionDuration(EMOJI_TRANSITION_MS, MotionEffect.MOVE),
-      curve: Curve.EaseOut }, action);
+    motionConfig.animate(this.getUIContext(), motionConfig.standardParam(), action);
   }
 
   private collapseEmoji(): void {
@@ -871,7 +868,7 @@ export struct ComposePage {
     Column() {
       if (this.vm.type !== 2 || this.vm.draft.media.length > 0) {
         Row({ space: 8 }) {
-          Text(`标题 · ${TITLE_MIN_LENGTH}–${TITLE_MAX_LENGTH}个字`).fontSize(12).fontColor(AppTheme.TEXT_SUB)
+          Text(`标题  ${TITLE_MIN_LENGTH}–${TITLE_MAX_LENGTH}个字`).fontSize(12).fontColor(AppTheme.TEXT_SUB)
             .layoutWeight(1)
           if (this.titleShortage() > 0) {
             Text(`还差 ${this.titleShortage()} 字`).fontSize(12).fontColor(AppTheme.DANGER_TEXT)

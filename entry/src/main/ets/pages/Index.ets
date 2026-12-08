@@ -8,7 +8,7 @@ import { PaperLayout } from '../common/appearance/VisualTheme';
 
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
 import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
-import { AnimatorResult, curves, display, window } from '@kit.ArkUI';
+import { AnimatorResult, display, window } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { authSession, AuthSession } from '../auth/AuthSession';
 import { NotifyUnreadVM, notifyUnreadVM } from '../viewmodel/NotifyUnreadVM';
@@ -17,7 +17,7 @@ import { chatStore } from '../viewmodel/ChatStore';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { hdsEffect } from '@kit.UIDesignKit';
 
-import { HdsNavigation, HdsTabsController, BlurStrategy, ScrollEffectType } from '@kit.UIDesignKit';
+import { HdsNavigation, HdsTabsController } from '@kit.UIDesignKit';
 import { ThreadDetailPage } from './ThreadDetail';
 import { portraitUrl } from '../model/ThreadDetail';
 import { ForumPage } from './ForumPage';
@@ -33,25 +33,28 @@ import { WindowBreakpoint, windowBreakpoint } from '../common/appearance/WindowB
 import { MyListPage } from './MyListPage';
 import { HotTopicPage } from './HotTopicPage';
 import { UserPage } from './UserPage';
+import { ProfileEditPage } from './ProfileEditPage';
 import { DirectoryPage } from './DirectoryPage';
 import { ForumMemberPage } from './ForumMemberPage';
 import { NotifyListPage } from './NotifyListPage';
 import { ChatPage } from './ChatPage';
 import {
   AppRoute, ChatPageParams, ComposePageParams, ForumPageParams, HotTopicParams, MyListParams, NavigationService,
-  NotifyListParams, SearchResultParams, ThreadDetailParams, UserPageParams, DirectoryPageParams,
+  NotifyListParams, ProfileEditParams, SearchResultParams, ThreadDetailParams, UserPageParams, DirectoryPageParams,
   ForumMemberPageParams
 } from '../navigation/AppNavigation';
 import { materialManager } from '../common/material/MaterialManager';
-import { MotionEffect } from '../common/appearance/MotionConfig';
+import { materialAdapter } from '../common/material/MaterialAdapter';
 import { motionStore, MotionStore } from '../common/appearance/MotionStore';
-import { motionDuration, motionSwiperCurve } from '../common/appearance/MotionPolicy';
+import { motionConfig, motionDuration, motionSwiperCurve } from '../common/appearance/MotionPolicy';
 import { MaterialTabs } from '../components/MaterialTabs';
+import { BottomFadeScrim, BottomScrimSurface } from '../components/BottomFadeScrim';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { ForumListView } from '../components/ForumListView';
 
 import { HomeTopNav } from '../components/HomeTopNav';
 import { HomeDualRowTopBar } from '../components/HomeDualRowTopBar';
+import { SplashAnimationStyle, splashAnimationStore } from '../common/appearance/SplashAnimationStore';
 import { homeTopNavStore, HomeTopNavStore } from '../common/appearance/HomeTopNavStore';
 import {
   HomeTopNavStyle, homeTopNavRowHeight
@@ -102,13 +105,20 @@ const BAR_HIDDEN_SCALE: number = 0.25;
 /** 收缩过程中栏体额外下沉的距离（vp）：终点从安全区上沿再往下挪这么多，贴近手势条上方。 */
 const BAR_HIDDEN_DROP: number = 28;
 
+/** 仅冷启动触发一次的无缝衔接遮罩标志 */
+let coldStartSplashConsumed: boolean = false;
+
 @Entry
 @ComponentV2
 struct Index {
+  @Local private splashOverlayActive: boolean = false;
+  @Local private splashRevealed: boolean = false;
+  private splashStartTimer: number = -1;
+  private splashTimer: number = -1;
 
   @Local slots: TabSlot[] = [
     { icon: $r('sys.symbol.house'), iconFill: $r('sys.symbol.house_fill'), label: '首页' },
-    { icon: $r('sys.symbol.heart'), iconFill: $r('sys.symbol.heart_fill'), label: '进吧' },
+    { icon: $r('sys.symbol.discover'), iconFill: $r('sys.symbol.discover_fill'), label: '进吧' },
     { icon: $r('sys.symbol.envelope'), iconFill: $r('sys.symbol.envelope_fill'), label: '消息' },
     { icon: $r('sys.symbol.person_crop_circle_fill'), iconFill: $r('sys.symbol.person_crop_circle_fill'), label: '我的' }
   ];
@@ -118,6 +128,12 @@ struct Index {
   @Local private tabTransitioning: boolean = false;
   @Local private homeOverlayActiveInTransition: boolean = false;
   @Local private homeTabSlideOffsetX: number = 0;
+  @Local private tabPageOffsetX: number[] = [0, 0, 0, 0];
+  private tabTransitionToken: number = 0;
+  private activeTabTransitionProxy: TabContentTransitionProxy | undefined = undefined;
+  private dupTabTransitionProxies: TabContentTransitionProxy[] = [];
+  private activeTransitionFrom: number = -1;
+  private activeTransitionTo: number = -1;
   @Local private tabEffectTriggers: number[] = [0, 0, 0, 0];
   @Local pageVisible: boolean = true;
   @Local motionPreferences: MotionStore = motionStore;
@@ -176,7 +192,7 @@ struct Index {
   private bottomMotionVersion: number = 0;
   private bottomAnimator: AnimatorResult | undefined = undefined;
   @Local private bottomOffsetY: number = 0;
-  private bottomAlpha: number = 1;
+  @Local private bottomAlpha: number = 1;
   @Local homePillRevealReady: boolean = true;
   @Local homeSelectedChannel: string = '推荐';
   /** HDS builder 的显式响应桥：同时覆盖冷启动异步读偏好与设置页即时切换。 */
@@ -188,13 +204,11 @@ struct Index {
 
   @Monitor('topNavPreferences.style', 'visualPreferences.theme')
   private syncHomeTopNavStyle(): void {
-    this.homeTopNavStyle = visualThemeStore.isPaper ? HomeTopNavStyle.OFFICIAL_DUAL_ROW : this.topNavPreferences.style;
+    this.homeTopNavStyle = this.topNavPreferences.style;
   }
   @Local homeViewportWidth: number = 0;
   @Local homeViewportHeight: number = 0;
   @Local homeStatusBarH: number = 39;
-  /** HDS 会将超高的自定义内容居中；额外补 32vp 后频道行回到安全区下方。 */
-  private readonly homeTitleContentOffsetVp: number = 32;
   /**
    * 首页 NavBar 是否可见（Root 导航压入子页时为 false）。必须 `@Local`：顶栏玻璃浮层要按它即时隐藏
    * （进帖子详情时不能浮在上面）。
@@ -204,6 +218,17 @@ struct Index {
   private lastHomeTapMs: number = 0;
   private pendingTabClickIndex: number = -1;
   private pendingTabClickTimer: number = -1;
+  private tabTouchActive: boolean = false;
+  private tabTouchDragged: boolean = false;
+  private tabTouchDownWindowX: number = 0;
+  private tabTouchDownWindowY: number = 0;
+  private tabTouchBarLeftWindowX: number = 0;
+  private tabTouchBarTopWindowY: number = 0;
+  private tabTouchSlotWidth: number = 0;
+  private tabTouchSlotHeight: number = 0;
+  private tabDragGuardTarget: number = -1;
+  private tabDragGuardExpireMs: number = 0;
+  private tabDragEnforceTimer: number = -1;
   private homeScrollToTop: () => void = (): void => {};
   private homeRefresh: () => void = (): void => {};
   private homeChangeChannel: (label: string) => void = (_label: string): void => {};
@@ -218,18 +243,16 @@ struct Index {
   private homeFollowScroller: ListScroller = new ListScroller();
   private homeHotScroller: ListScroller = new ListScroller();
 
-  @Monitor('motionPreferences.enabled', 'motionPreferences.arkuiEnabled', 'motionPreferences.selected',
-    'motionPreferences.systemReducedMotion')
+  @Monitor('motionPreferences.motionMode', 'motionPreferences.systemReducedMotion')
   private onMotionPreferenceChanged(): void {
-    const moveOn: boolean = motionStore.isOn(MotionEffect.MOVE);
-    this.appNavStack.disableAnimation(!moveOn);
-    if (!moveOn) {
+    this.appNavStack.disableAnimation(motionConfig.isOff);
+    if (motionConfig.isOff) {
       this.resetMainTabTransition();
     }
   }
 
   pageTransition() {
-    if (!motionStore.isOn(MotionEffect.MOVE)) {
+    if (motionConfig.isOff) {
       PageTransitionEnter({ duration: 0 })
       PageTransitionExit({ duration: 0 })
     }
@@ -256,9 +279,9 @@ struct Index {
     }
   }
   onPageShow(): void {
-    this.appNavStack.disableAnimation(!motionStore.isOn(MotionEffect.MOVE));
+    this.appNavStack.disableAnimation(motionConfig.isOff);
     // uiMaterial 的能力查询依赖当前 UI 容器，不能放在 Ability.onCreate 的偏好加载中。
-    this.getUIContext().runScopedTask((): void => { materialManager.refreshCapabilities(); });
+    this.getUIContext().runScopedTask((): void => { materialAdapter.refreshInUiScope(); });
     this.pageVisible = true;
     if (!this.disclaimer.accepted) {
       this.ensureDisclaimerDialog();
@@ -273,6 +296,14 @@ struct Index {
 
   aboutToAppear(): void {
     this.syncHomeTopNavStyle();
+    if (this.disclaimer.accepted && !coldStartSplashConsumed) {
+      coldStartSplashConsumed = true;
+      if (splashAnimationStore.style === SplashAnimationStyle.SEAMLESS_HANDOFF
+        && motionConfig.isFull) {
+        this.splashOverlayActive = true;
+        this.splashRevealed = false;
+      }
+    }
     NavigationService.setStack(this.appNavStack);
     const context: common.UIAbilityContext =
       this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -297,6 +328,15 @@ struct Index {
 
   aboutToDisappear(): void {
     this.clearPendingTabClick();
+    this.clearTabDragEnforceTimer();
+    if (this.splashStartTimer >= 0) {
+      clearTimeout(this.splashStartTimer);
+      this.splashStartTimer = -1;
+    }
+    if (this.splashTimer >= 0) {
+      clearTimeout(this.splashTimer);
+      this.splashTimer = -1;
+    }
     NavigationService.setForumPrefetcher(null, null);
     if (this.disclaimerDialogId) {
       this.closeDisclaimerDialog();
@@ -408,7 +448,7 @@ struct Index {
   }
 
   private mainTabAnimationDuration(): number {
-    return motionDuration(MAIN_TAB_SWITCH_MS, MotionEffect.MOVE);
+    return motionDuration(MAIN_TAB_SWITCH_MS);
   }
 
   private homeChromeVisible(): boolean {
@@ -416,10 +456,33 @@ struct Index {
       (this.currentIndex === 0 || (this.tabTransitioning && this.homeOverlayActiveInTransition));
   }
 
+  private finishActiveTabTransitionProxies(): void {
+    const proxy: TabContentTransitionProxy | undefined = this.activeTabTransitionProxy;
+    const dups: TabContentTransitionProxy[] = this.dupTabTransitionProxies;
+    this.activeTabTransitionProxy = undefined;
+    this.dupTabTransitionProxies = [];
+    this.activeTransitionFrom = -1;
+    this.activeTransitionTo = -1;
+    if (proxy) {
+      proxy.finishTransition();
+    }
+    for (let i: number = 0; i < dups.length; i++) {
+      dups[i].finishTransition();
+    }
+  }
+
   private resetMainTabTransition(): void {
+    this.finishActiveTabTransitionProxies();
     this.tabTransitioning = false;
     this.homeOverlayActiveInTransition = false;
-    this.homeTabSlideOffsetX = 0;
+    // 只保证当前页归零；非当前页保持在屏外，避免 finishTransition 同帧被重置回 x=0 闪现。
+    if (this.currentIndex >= 0 && this.currentIndex < this.tabPageOffsetX.length) {
+      this.tabPageOffsetX[this.currentIndex] = 0;
+    }
+    // 停在非首页时保持首页浮层在左侧屏外，避免 HomeComposeButton 卸载播放退出 transition 时
+    // 因 externalOffsetX 归零而闪回新页面再滑出消失。
+    this.homeTabSlideOffsetX = this.currentIndex === 0 ? 0 :
+      (this.homeViewportWidth > 0 ? -this.homeViewportWidth : 0);
   }
 
   private clearPendingTabClick(): void {
@@ -430,7 +493,223 @@ struct Index {
     this.pendingTabClickIndex = -1;
   }
 
+  private clearTabDragEnforceTimer(): void {
+    if (this.tabDragEnforceTimer !== -1) {
+      clearTimeout(this.tabDragEnforceTimer);
+      this.tabDragEnforceTimer = -1;
+    }
+  }
+
+  private isTabDragGuardActive(): boolean {
+    if (this.tabDragGuardTarget < 0) {
+      return false;
+    }
+    if (Date.now() > this.tabDragGuardExpireMs) {
+      this.tabDragGuardTarget = -1;
+      return false;
+    }
+    return true;
+  }
+
+  private isBlockedByTabDragGuard(index: number): boolean {
+    return this.isTabDragGuardActive() && index !== this.tabDragGuardTarget;
+  }
+
+  private readTouchPoint(event: TouchEvent): TouchObject | undefined {
+    if (event.changedTouches && event.changedTouches.length > 0) {
+      return event.changedTouches[0];
+    }
+    if (event.touches && event.touches.length > 0) {
+      return event.touches[0];
+    }
+    return undefined;
+  }
+
+  private handleTabSlotTouch(index: number, event: TouchEvent): void {
+    const touch: TouchObject | undefined = this.readTouchPoint(event);
+    if (!touch) {
+      return;
+    }
+    if (event.type === TouchType.Down) {
+      const measuredW: number = Number(event.target.area.width);
+      const measuredH: number = Number(event.target.area.height);
+      const scale: number = this.bottomBarScaleFactor();
+      const slotW: number = measuredW > 0 ? measuredW : this.barSideMargin * scale;
+      const slotH: number = measuredH > 0 ? measuredH : AppTheme.BAR_CONTENT_H * scale;
+      this.tabTouchActive = true;
+      this.tabTouchDragged = false;
+      this.tabTouchDownWindowX = touch.windowX;
+      this.tabTouchDownWindowY = touch.windowY;
+      this.tabTouchSlotWidth = slotW;
+      this.tabTouchSlotHeight = slotH;
+      this.tabTouchBarLeftWindowX = touch.windowX - (index * slotW + touch.x);
+      this.tabTouchBarTopWindowY = touch.windowY - touch.y;
+      return;
+    }
+    if (event.type === TouchType.Move || event.type === TouchType.Up) {
+      this.trackTabBarTouch(event.type, touch);
+    }
+  }
+
+  private handleTabBarContainerTouch(event: TouchEvent): void {
+    if (!this.tabTouchActive) {
+      return;
+    }
+    const touch: TouchObject | undefined = this.readTouchPoint(event);
+    if (!touch) {
+      return;
+    }
+    if (event.type === TouchType.Move || event.type === TouchType.Up) {
+      this.trackTabBarTouch(event.type, touch);
+    } else if (event.type === TouchType.Cancel) {
+      this.tabTouchActive = false;
+      this.tabTouchDragged = false;
+    }
+  }
+
+  private trackTabBarTouch(type: TouchType, touch: TouchObject): void {
+    if (!this.tabTouchActive) {
+      return;
+    }
+    if (!this.tabTouchDragged) {
+      const dx: number = touch.windowX - this.tabTouchDownWindowX;
+      const dy: number = touch.windowY - this.tabTouchDownWindowY;
+      if (dx * dx + dy * dy > 36) {
+        this.tabTouchDragged = true;
+      }
+    }
+    if (type === TouchType.Up) {
+      const wasDragged: boolean = this.tabTouchDragged;
+      this.tabTouchActive = false;
+      this.tabTouchDragged = false;
+      if (wasDragged) {
+        this.commitTabBarDragRelease(touch);
+      }
+    }
+  }
+
+  private commitTabBarDragRelease(touch: TouchObject): void {
+    const slotW: number = this.tabTouchSlotWidth;
+    const slotH: number = this.tabTouchSlotHeight;
+    const totalW: number = slotW * this.slots.length;
+    const barX: number = touch.windowX - this.tabTouchBarLeftWindowX;
+    const barY: number = touch.windowY - this.tabTouchBarTopWindowY;
+    let target: number = this.currentIndex;
+    if (slotW > 0 && slotH > 0 && barX >= 0 && barX < totalW && barY >= 0 && barY <= slotH) {
+      target = Math.min(this.slots.length - 1, Math.max(0, Math.floor(barX / slotW)));
+    }
+    this.clearPendingTabClick();
+    this.tabDragGuardTarget = target;
+    this.tabDragGuardExpireMs = Date.now() + 250;
+    if (target !== this.currentIndex) {
+      this.lastHomeTapMs = 0;
+      this.currentIndex = target;
+      this.tabEffectTriggers[target] = this.tabEffectTriggers[target] + 1;
+      if (target !== 0) {
+        this.setHomeScrollHidden(false);
+      }
+      this.changeTabIndex(target);
+    }
+    this.clearTabDragEnforceTimer();
+    this.tabDragEnforceTimer = setTimeout((): void => {
+      this.tabDragEnforceTimer = -1;
+      this.changeTabIndex(target);
+    }, 0);
+  }
+
+  private handleMainTabCustomTransition(from: number, to: number): TabContentAnimatedTransition | undefined {
+    const duration: number = this.mainTabAnimationDuration();
+    if (!materialManager.useArkUI || duration === 0 || from === to || this.homeViewportWidth <= 0) {
+      return undefined;
+    }
+    if (this.isBlockedByTabDragGuard(to)) {
+      this.changeTabIndex(this.tabDragGuardTarget);
+      return undefined;
+    }
+    // ArkUI barFloatingStyle 切回首页(to=0)时会在同毫秒补发第二次完全相同的 customContentTransition；
+    // 不能提前 finishTransition（否则会瞬间把 from 页卸载），而是挂起重复 proxy 等主动画结束一并收尾。
+    if (this.activeTabTransitionProxy !== undefined &&
+      this.activeTransitionFrom === from && this.activeTransitionTo === to) {
+      return {
+        timeout: duration + 150,
+        transition: (dupProxy: TabContentTransitionProxy): void => {
+          this.dupTabTransitionProxies.push(dupProxy);
+        }
+      };
+    }
+    this.clearPendingTabClick();
+    const involvesHome: boolean = from === 0 || to === 0;
+    const width: number = this.homeViewportWidth;
+    const direction: number = to > from ? 1 : -1;
+    // 在切换 currentIndex 与触发转场前同步落位起止状态，避免首帧被批处理合并或触发顶栏/浮层闪现。
+    this.tabTransitioning = true;
+    this.homeOverlayActiveInTransition = involvesHome;
+    this.tabPageOffsetX[from] = 0;
+    this.tabPageOffsetX[to] = direction * width;
+    if (from === 0) {
+      this.homeTabSlideOffsetX = 0;
+    } else if (to === 0) {
+      this.homeTabSlideOffsetX = -width;
+    }
+    if (this.currentIndex !== to) {
+      this.lastHomeTapMs = 0;
+      this.currentIndex = to;
+      this.tabEffectTriggers[to] = this.tabEffectTriggers[to] + 1;
+      if (to !== 0) {
+        this.setHomeScrollHidden(false);
+      }
+    }
+    return {
+      timeout: duration + 150,
+      transition: (proxy: TabContentTransitionProxy): void => {
+        if (this.activeTabTransitionProxy !== undefined && this.activeTabTransitionProxy !== proxy) {
+          this.finishActiveTabTransitionProxies();
+        }
+        this.activeTabTransitionProxy = proxy;
+        this.activeTransitionFrom = from;
+        this.activeTransitionTo = to;
+        const token: number = ++this.tabTransitionToken;
+        setTimeout((): void => {
+          if (token !== this.tabTransitionToken) {
+            if (this.activeTabTransitionProxy === proxy) {
+              this.finishActiveTabTransitionProxies();
+            } else {
+              proxy.finishTransition();
+            }
+            return;
+          }
+          this.getUIContext().animateTo({
+            duration: duration,
+            curve: motionSwiperCurve(),
+            onFinish: (): void => {
+              if (token === this.tabTransitionToken) {
+                this.resetMainTabTransition();
+              } else {
+                proxy.finishTransition();
+              }
+            }
+          }, (): void => {
+            this.tabPageOffsetX[from] = -direction * width;
+            this.tabPageOffsetX[to] = 0;
+            if (from === 0) {
+              this.homeTabSlideOffsetX = -width;
+            } else if (to === 0) {
+              this.homeTabSlideOffsetX = 0;
+            }
+          });
+        }, 0);
+      }
+    };
+  }
+
   private handleMainTabAnimationStart(from: number, to: number): void {
+    if (this.activeTabTransitionProxy !== undefined) {
+      return;
+    }
+    if (this.isBlockedByTabDragGuard(to)) {
+      this.changeTabIndex(this.tabDragGuardTarget);
+      return;
+    }
     this.clearPendingTabClick();
     // Tabs 原生 TabBar 接管点击时不会经过自定义 Column.onClick，必须在此第 0ms 同步底栏高亮与图标动效。
     if (this.currentIndex !== to) {
@@ -462,13 +741,17 @@ struct Index {
 
   private handleMainTabContentScroll(_selectedIndex: number, index: number, position: number,
     mainAxisLength: number): void {
-    if (!this.tabTransitioning || !this.homeOverlayActiveInTransition || index !== 0 || mainAxisLength <= 0) {
+    if (this.activeTabTransitionProxy !== undefined || !this.tabTransitioning ||
+      !this.homeOverlayActiveInTransition || index !== 0 || mainAxisLength <= 0) {
       return;
     }
     this.homeTabSlideOffsetX = position * mainAxisLength;
   }
 
   private handleMainTabAnimationEnd(_index: number): void {
+    if (this.activeTabTransitionProxy !== undefined) {
+      return;
+    }
     this.resetMainTabTransition();
   }
 
@@ -477,6 +760,9 @@ struct Index {
   private readonly tabNoEffect: SymbolEffect = new SymbolEffect();
 
   private handleMainTabBarClick(index: number): void {
+    if (this.isTabDragGuardActive()) {
+      return;
+    }
     // ArkUI barFloatingStyle 单次点击任意底栏项会在同帧先补发一次 index=0 再发真实目标，
     // 合并 16ms 内的末次回调，避免切去他页或切回首页时误触首页重按回顶。
     this.pendingTabClickIndex = index;
@@ -518,10 +804,10 @@ struct Index {
   }
 
   private tabSymbolEffect(): SymbolEffect {
-    if (!motionStore.isOn(MotionEffect.SCALE)) {
+    if (motionConfig.isOff) {
       return this.tabNoEffect;
     }
-    return motionStore.isOn(MotionEffect.SPRING)
+    return motionConfig.isFull
       ? this.tabBounceEffect
       : this.tabScaleEffect;
   }
@@ -539,8 +825,12 @@ struct Index {
     return this.homeScrollHidden && homeNavigationHideStore.hideBottomNavigation;
   }
 
+  private bottomScrimOpacity(): number {
+    return materialManager.useArkUI ? this.bottomAlpha : (this.bottomNavigationHidden() ? 0 : 1);
+  }
+
   private bottomBarScaleFactor(): number {
-    return materialManager.useArkUI && motionStore.isOn(MotionEffect.SCALE) ? this.homeBottomScale : 1;
+    return materialManager.useArkUI && !motionConfig.isOff ? this.homeBottomScale : 1;
   }
 
   /**
@@ -575,22 +865,27 @@ struct Index {
     // 动画一开始就要让前景内容可见：它绑定 `bottomBarCollapsed`，收起态下为 Hidden，
     // 不先放开的话展开全过程只有底板在长、图标文字要等 onFinish 才冒出来。
     this.bottomBarCollapsed = false;
+    if (motionConfig.isOff) {
+      this.homeBottomScale = hidden ? BAR_HIDDEN_SCALE : 1;
+      this.bottomBarCollapsed = hidden && this.bottomNavigationHidden();
+      this.bottomAlpha = hidden ? 0 : 1;
+      this.tabsController.setTabBarOpacity(hidden ? 0 : 1);
+      return;
+    }
     /*
-     * 尺寸交给 ArkUI 自带弹簧（`curves.springMotion`），透明度只能走控制器逐帧写：`animateTo` 管
-     * `homeBottomScale`（barHeight/barWidth/底部偏移都挂在它上面），`createAnimator` 只管透明度。
+     * 尺寸交给物理弹簧（`motionConfig.standardParam()`），打断顺滑无晃动；透明度走控制器逐帧同步，
+     * 与底栏缩放同节奏淡出/显现。
      */
-    context.animateTo({
-      duration: hidden ? 300 : 560,
-      curve: hidden ? curves.springMotion(0.42, 0.9) : curves.springMotion(0.38, 0.45),
-      onFinish: (): void => {
-        if (version !== this.bottomMotionVersion) { return; }
-        this.bottomBarCollapsed = hidden && this.bottomNavigationHidden();
-      }
-    }, (): void => {
+    const scaleParam: AnimateParam = motionConfig.standardParam();
+    scaleParam.onFinish = (): void => {
+      if (version !== this.bottomMotionVersion) { return; }
+      this.bottomBarCollapsed = hidden && this.bottomNavigationHidden();
+    };
+    context.animateTo(scaleParam, (): void => {
       this.homeBottomScale = hidden ? BAR_HIDDEN_SCALE : 1;
     });
     const alphaAnimator: AnimatorResult = context.createAnimator({
-      duration: hidden ? 260 : 560, easing: 'linear',
+      duration: motionDuration(hidden ? 260 : 340), easing: 'linear',
       delay: 0, fill: 'forwards', direction: 'normal', iterations: 1, begin: 0, end: 1 });
     this.bottomAnimator = alphaAnimator;
     alphaAnimator.onFrame = (progress: number): void => {
@@ -617,7 +912,7 @@ struct Index {
       if (version !== this.statusBarRequestVersion) {
         return;
       }
-      await win.setSpecificSystemBarEnabled('status', !hidden, motionStore.isOn(MotionEffect.MOVE));
+      await win.setSpecificSystemBarEnabled('status', !hidden, !motionConfig.isOff);
       if (!hidden) {
         let contentColor: string;
         try {
@@ -634,7 +929,7 @@ struct Index {
       }
       if (version !== this.statusBarRequestVersion) {
         const expectedHidden: boolean = this.homeNavVisible && this.statusBarHidden();
-        await win.setSpecificSystemBarEnabled('status', !expectedHidden, motionStore.isOn(MotionEffect.MOVE));
+        await win.setSpecificSystemBarEnabled('status', !expectedHidden, !motionConfig.isOff);
       }
     }).catch((e: Error) => {
       hilog.warn(0x0, 'TiebaTop', 'status bar visibility failed: %{public}s', e.message);
@@ -651,11 +946,7 @@ struct Index {
       return;
     }
     const version: number = ++this.statusBarRequestVersion;
-    this.getUIContext().animateTo({
-      duration: motionDuration(target ? 300 : 440),
-      curve: target || !motionStore.isOn(MotionEffect.MOVE) || !motionStore.isOn(MotionEffect.SPRING)
-        ? Curve.EaseIn : curves.springMotion(0.38, 0.64)
-    }, () => {
+    motionConfig.animate(this.getUIContext(), motionConfig.standardParam(), () => {
       this.homeScrollHidden = target;
       if (target) {
         this.homePillRevealReady = false;
@@ -688,6 +979,7 @@ struct Index {
       .width('100%')
       .height('100%')
       .backgroundColor(AppTheme.BG)
+      .animation(motionConfig.fadeParam(200, 100))
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM],
         [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     } else {
@@ -710,8 +1002,11 @@ struct Index {
       maskHeight: 0,
       animationDuration: this.mainTabAnimationDuration(),
       animationCurve: motionSwiperCurve(),
-      animationMode: motionStore.isOn(MotionEffect.MOVE)
+      animationMode: !motionConfig.isOff
         ? AnimationMode.CONTENT_FIRST_WITH_JUMP : AnimationMode.NO_ANIMATION,
+      customContentTransition: (from: number, to: number): TabContentAnimatedTransition | undefined => {
+        return this.handleMainTabCustomTransition(from, to);
+      },
       pages: (): void => { this.HomePages(); },
       onTabBarClick: (index: number): void => {
         this.handleMainTabBarClick(index);
@@ -726,6 +1021,10 @@ struct Index {
         this.handleMainTabContentScroll(selectedIndex, index, position, mainAxisLength);
       },
       onChange: (index: number): void => {
+        if (this.isBlockedByTabDragGuard(index)) {
+          this.changeTabIndex(this.tabDragGuardTarget);
+          return;
+        }
         this.clearPendingTabClick();
         if (this.currentIndex !== index) {
           this.currentIndex = index;
@@ -744,19 +1043,11 @@ struct Index {
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM],
       [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(AppTheme.BG)
-      // 看图时保留材质按钮，由上层 Viewer 覆盖；发帖按钮显隐读偏好，隐藏时必须真正卸载，
-      // 才能停掉握姿订阅与待换边定时器。切页滑出期间跟随首页横滑，落定后立即卸载。
-      if (this.homeChromeVisible() && this.homeNavVisible && this.smartReachPreferences.homeComposeVisible) {
-        // 不能在 HomeComposeButton 外直接挂 .translate：ArkUI 生成的 __Common__ 包裹层会按 BottomEnd 对齐，
-        // 把内部 .position(x, y) 整体推到视口右下角之外。
-        HomeComposeButton({ viewportWidth: this.homeViewportWidth, viewportHeight: this.homeViewportHeight,
-          topInset: this.homeStatusBarH + this.homeTopNavRowH,
-          active: this.pageVisible && this.viewerUrls.length === 0 &&
-            this.currentIndex === 0 && !this.tabTransitioning,
-          externalOffsetX: this.homeTabSlideOffsetX,
-          onCompose: (): void => { NavigationService.openCompose(); } })
-      }
+    .animation(motionConfig.fadeParam(200, 100))
       } // Stack
+      .onTouch((event: TouchEvent): void => {
+        this.handleTabBarContainerTouch(event);
+      })
       .onAreaChange((_old: Area, area: Area): void => {
         this.homeViewportWidth = Number(area.width);
         this.homeViewportHeight = Number(area.height);
@@ -775,29 +1066,8 @@ struct Index {
       }
     })
 
-    .titleBar({
-      style: {
-
-        // 所有首页材质由 MaterialTabs 提供，导航标题栏不再叠加另一层 HDS 背景。
-        blurStrategy: BlurStrategy.DISABLE,
-        scrollEffectOpts: { enableScrollEffect: false,
-          scrollEffectType: ScrollEffectType.IMMERSIVE_GRADIENT_BLUR },
-        scrollEffectStyle: { backgroundStyle: { backgroundColor: Color.Transparent,
-          maskExtraHeight: 0, blurRadius: 0 } },
-        originalStyle: { backgroundStyle: { backgroundColor: Color.Transparent,
-          maskExtraHeight: 0, blurRadius: 0 } }
-
-      },
-      /*
-       * 顶栏内容结构对所有样式一致（`stackBuilder` 一个入口，内部按当前样式分叉）：运行时切换样式时 builder
-       * 重跑就能换内容，HDS 只在创建时固化 style 配置。官方沉浸（值 5）不在标题栏里画任何东西 ——
-       * 它的玻璃由页面根 Stack 的浮层承载（见 HomeDualRowOverlay），否则标题栏顶部系统固有标题区会把双排压低。
-       */
-      content: {
-        stackBuilder: (): void => { this.HomeTitleBarContent(); }
-      }
-    })
-    .hideTitleBar(!this.homeChromeVisible())
+    // 首页顶栏统一由外层 Stack 浮层承载，避免 HdsNavigation 原生 titleBar 在非首页拦截顶部触摸或切页重排。
+    .hideTitleBar(true)
     .bindToScrollable([this.homeRecommendScroller, this.homeFollowScroller, this.homeHotScroller])
     .systemBarStyle(
       { statusBarContentColor: this.viewerUrls.length > 0 || themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B' },
@@ -807,9 +1077,48 @@ struct Index {
     .navBarWidth('42%')
     .navBarWidthRange({ minWidth: 340, maxWidth: 480 })
     .minContentWidth(360)
+    .scale(this.splashOverlayActive && !this.splashRevealed ? { x: 0.96, y: 0.96 } : { x: 1, y: 1 })
+    .opacity(this.splashOverlayActive && !this.splashRevealed ? 0.85 : 1)
 
-      if (this.homeTopNavStyle === HomeTopNavStyle.OFFICIAL_DUAL_ROW && this.viewerUrls.length === 0) {
-        this.HomeDualRowOverlay()
+      if (this.viewerUrls.length === 0) {
+        if (this.homeTopNavStyle === HomeTopNavStyle.OFFICIAL_DUAL_ROW) {
+          this.HomeDualRowOverlay()
+        } else {
+          this.HomeTitleBarContent()
+        }
+      }
+      if (this.splashOverlayActive) {
+        Stack({ alignContent: Alignment.Center }) {
+          Image($r('app.media.start_window_icon'))
+            .width(96)
+            .height(96)
+            .objectFit(ImageFit.Contain)
+            .syncLoad(true)
+            .scale(this.splashRevealed ? { x: 1.45, y: 1.45 } : { x: 1, y: 1 })
+            .opacity(this.splashRevealed ? 0 : 1)
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(AppTheme.BG)
+        .opacity(this.splashRevealed ? 0 : 1)
+        .hitTestBehavior(HitTestMode.None)
+        .zIndex(200)
+        .onAppear((): void => {
+          if (this.splashStartTimer >= 0) { clearTimeout(this.splashStartTimer); }
+          if (this.splashTimer >= 0) { clearTimeout(this.splashTimer); }
+          // 系统启动窗仅保留无图标主题底色，此处作为唯一一次品牌图标出场，首帧落地后立即穿透揭幕。
+          this.splashStartTimer = setTimeout((): void => {
+            this.splashStartTimer = -1;
+            if (!this.splashOverlayActive) { return; }
+            motionConfig.animate(this.getUIContext(), motionConfig.standardParam(), (): void => {
+              this.splashRevealed = true;
+            });
+            this.splashTimer = setTimeout((): void => {
+              this.splashTimer = -1;
+              this.splashOverlayActive = false;
+            }, 420);
+          }, 32);
+        })
       }
       if (this.viewerUrls.length > 0) {
         ImageViewer({ imageUrls: this.viewerUrls, images: this.viewerItems, initialIndex: this.viewerIndex,
@@ -819,6 +1128,8 @@ struct Index {
       }
     }
     .width('100%').height('100%')
+    .backgroundColor(AppTheme.BG)
+    .animation(motionConfig.fadeParam(200, 100))
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM],
       [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     }
@@ -827,57 +1138,111 @@ struct Index {
   @Builder
   HomePages() {
       TabContent() {
-        ForumListView({
-          // 发帖按钮按压时用点光源照亮帖子卡片外边缘（受光端挂 illuminatedType，光源在按钮上）。
-          // 用 BORDER（细边）而不是 DEFAULT_FEATHERING_BORDER（羽化）：羽化在近光侧会过曝并大范围外溢，
-          // 远处边被压到看不见；细边只靠亮度随距离衰减，整圈都还在。
-          cardLitType: hdsEffect.PointLightIlluminatedType.BORDER,
-          onOpenImages: (urls: string[], index: number, images?: ViewerImage[]): void => {
-            this.viewerIndex = index;
-            this.viewerUrls = urls;
-            this.viewerItems = images ?? [];
-          },
-          recommendScroller: this.homeRecommendScroller,
-          followScroller: this.homeFollowScroller,
-          hotScroller: this.homeHotScroller,
+        Stack({ alignContent: Alignment.Bottom }) {
+          ForumListView({
+            // 发帖按钮按压时用点光源照亮帖子卡片外边缘（受光端挂 illuminatedType，光源在按钮上）。
+            // 用 BORDER（细边）而不是 DEFAULT_FEATHERING_BORDER（羽化）：羽化在近光侧会过曝并大范围外溢，
+            // 远处边被压到看不见；细边只靠亮度随距离衰减，整圈都还在。
+            cardLitType: materialAdapter.ambientLightEnabled()
+              ? hdsEffect.PointLightIlluminatedType.BORDER
+              : hdsEffect.PointLightIlluminatedType.NONE,
+            onOpenImages: (urls: string[], index: number, images?: ViewerImage[]): void => {
+              this.viewerIndex = index;
+              this.viewerUrls = urls;
+              this.viewerItems = images ?? [];
+            },
+            recommendScroller: this.homeRecommendScroller,
+            followScroller: this.homeFollowScroller,
+            hotScroller: this.homeHotScroller,
 
-          topNavigationRowHeight: this.homeTopNavStyle === HomeTopNavStyle.OFFICIAL_DUAL_ROW
-            ? homeTopNavRowHeight(this.homeTopNavStyle, fontSizeScaleOf(fontScaleStore.pref,
-              fontScaleStore.systemScale, fontScaleStore.customSize)) +
-              (visualThemeStore.isPaper ? PaperLayout.BRAND_HEIGHT : 0) : this.homeTopNavRowH,
-          topNavigationHidden: this.topNavigationHidden(),
-          scrollNavigationHidden: this.homeScrollHidden,
-          onScrollNavigationHiddenChange: (hidden: boolean): void => {
-            this.setHomeScrollHidden(hidden);
-          },
-          onHomeActionsReady: (scrollTop: () => void, refresh: () => void): void => {
-            this.homeScrollToTop = scrollTop;
-            this.homeRefresh = refresh;
-          },
-          onChannelActionsReady: (change: (label: string) => void): void => {
-            this.homeChangeChannel = change;
-          },
-          onChannelChanged: (label: string): void => { this.homeSelectedChannel = label; }
-        })
+            topNavigationRowHeight: this.homeTopNavStyle === HomeTopNavStyle.OFFICIAL_DUAL_ROW
+              ? homeTopNavRowHeight(this.homeTopNavStyle, fontSizeScaleOf(fontScaleStore.pref,
+                fontScaleStore.systemScale, fontScaleStore.customSize)) +
+                (visualThemeStore.isPaper ? PaperLayout.BRAND_HEIGHT : 0) : this.homeTopNavRowH,
+            topNavigationHidden: this.topNavigationHidden(),
+            scrollNavigationHidden: this.homeScrollHidden,
+            onScrollNavigationHiddenChange: (hidden: boolean): void => {
+              this.setHomeScrollHidden(hidden);
+            },
+            onHomeActionsReady: (scrollTop: () => void, refresh: () => void): void => {
+              this.homeScrollToTop = scrollTop;
+              this.homeRefresh = refresh;
+            },
+            onChannelActionsReady: (change: (label: string) => void): void => {
+              this.homeChangeChannel = change;
+            },
+            onChannelChanged: (label: string): void => { this.homeSelectedChannel = label; }
+          })
+          BottomFadeScrim({
+            scrimHeight: 84,
+            scrimOpacity: this.bottomScrimOpacity(),
+            surfaceMode: BottomScrimSurface.PAGE
+          })
+          // 仅在首页「推荐」频道展示并挂在首页 TabContent 内，物理隔离其他底栏页；
+          // 离开推荐页或切走底栏时卸载以停掉握姿订阅与待换边定时器。
+          if (this.currentIndex === 0 && this.homeSelectedChannel === '推荐' &&
+            this.viewerUrls.length === 0 && this.homeNavVisible &&
+            this.smartReachPreferences.homeComposeVisible) {
+            HomeComposeButton({
+              viewportWidth: this.homeViewportWidth,
+              viewportHeight: this.homeViewportHeight,
+              topInset: this.homeStatusBarH + this.homeTopNavRowH,
+              active: this.pageVisible && this.viewerUrls.length === 0 &&
+                this.currentIndex === 0 && this.homeSelectedChannel === '推荐' && !this.tabTransitioning,
+              onCompose: (): void => { NavigationService.openCompose(); }
+            })
+          }
+        }
+        .width('100%')
+        .height('100%')
+        .translate({ x: this.tabPageOffsetX[0] })
       }
       .tabBar(this.tabBuilder('首页', 0, this.slots[0]))
 
       TabContent() {
-
-        FollowView({ bottomBarOcclusion: AppTheme.BAR_TOTAL_H,
-          active: this.pageVisible && this.homeNavVisible && this.currentIndex === 1 })
+        Stack({ alignContent: Alignment.Bottom }) {
+          FollowView({ bottomBarOcclusion: AppTheme.BAR_TOTAL_H,
+            active: this.pageVisible && this.homeNavVisible && this.currentIndex === 1 })
+          BottomFadeScrim({
+            scrimHeight: 84,
+            scrimOpacity: this.bottomScrimOpacity(),
+            surfaceMode: BottomScrimSurface.PAGE
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .translate({ x: this.tabPageOffsetX[1] })
       }
       .tabBar(this.tabBuilder('进吧', 1, this.slots[1]))
 
       TabContent() {
-
-        MessageView({ bottomBarOcclusion: AppTheme.BAR_TOTAL_H,
-          active: this.pageVisible && this.homeNavVisible && this.currentIndex === 2 })
+        Stack({ alignContent: Alignment.Bottom }) {
+          MessageView({ bottomBarOcclusion: AppTheme.BAR_TOTAL_H,
+            active: this.pageVisible && this.homeNavVisible && this.currentIndex === 2 })
+          BottomFadeScrim({
+            scrimHeight: 84,
+            scrimOpacity: this.bottomScrimOpacity(),
+            surfaceMode: BottomScrimSurface.PAGE
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .translate({ x: this.tabPageOffsetX[2] })
       }
       .tabBar(this.tabBuilder('消息', 2, this.slots[2]))
 
       TabContent() {
-        ProfileView()
+        Stack({ alignContent: Alignment.Bottom }) {
+          ProfileView()
+          BottomFadeScrim({
+            scrimHeight: 84,
+            scrimOpacity: this.bottomScrimOpacity(),
+            surfaceMode: BottomScrimSurface.PAGE
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .translate({ x: this.tabPageOffsetX[3] })
       }
       .tabBar(this.tabBuilder('我的', 3, this.slots[3]))
   }
@@ -931,39 +1296,42 @@ struct Index {
     return portraitUrl(authSession.snapshot.portrait, authSession.avatarRevision);
   }
 
-  /** 自定义顶栏内容由 HomeTopNav 承载，页面负责位置与滚动联动。 */
+  /** 自定义顶栏内容由 HomeTopNav 承载，作为外层浮层与双行顶栏统一管理位置、显隐与触摸穿透。 */
   @Builder
   HomeTitleBarContent() {
-    if (this.homeTopNavStyle !== HomeTopNavStyle.OFFICIAL_DUAL_ROW) {
-      Stack({ alignContent: Alignment.TopStart }) {
-        HomeTopNav({
-          style: this.homeTopNavStyle,
-          statusBarHeight: this.homeStatusBarH,
-          selectedChannel: this.homeSelectedChannel,
-          hidden: this.topNavigationHidden(),
-          onRowHeightChanged: (height: number): void => { this.homeTopNavRowH = height; },
-          onSelectChannel: (label: string): void => { this.homeChangeChannel(label); },
-          // 搜索继续走既有导航入口（NavigationService.openSearchPage）
-          onSearch: (): void => { NavigationService.openSearchPage(); }
-        })
-        /*
-         * ⚠️ 边距与状态栏避让必须由宿主下发：同样的 padding 写进 `HomeTopNav` 内部时，HDS 会把那一行压成
-         * 19px 高。写法与改动前的 `HomeChannelPills` 逐字一致 —— 同样的 `width('100%')` + 同样的 padding。
-         */
-        .width('100%')
-        .padding({ top: this.homeStatusBarH + 8 + this.homeTitleContentOffsetVp,
-          left: 16, right: 16 })
-      }
+    Stack({ alignContent: Alignment.TopStart }) {
+      HomeTopNav({
+        style: this.homeTopNavStyle,
+        statusBarHeight: this.homeStatusBarH,
+        selectedChannel: this.homeSelectedChannel,
+        hidden: this.topNavigationHidden(),
+        onRowHeightChanged: (height: number): void => { this.homeTopNavRowH = height; },
+        onSelectChannel: (label: string): void => { this.homeChangeChannel(label); },
+        // 搜索继续走既有导航入口（NavigationService.openSearchPage）
+        onSearch: (): void => { NavigationService.openSearchPage(); }
+      })
       .width('100%')
-      .height(this.homeStatusBarH + this.homeTopNavRowH + this.homeTitleContentOffsetVp)
-      .translate({ x: this.homeTabSlideOffsetX })
+      .padding({ top: this.homeStatusBarH + 8, left: 16, right: 16 })
     }
+    .width('100%')
+    .padding({ bottom: 48 })
+    .clip(this.tabTransitioning)
+    .position({ x: 0, y: 0 })
+    .translate({ x: this.homeTabSlideOffsetX })
+    .visibility(this.homeNavVisible && this.homeChromeVisible() ? Visibility.Visible : Visibility.Hidden)
+    .hitTestBehavior(this.homeNavVisible && this.currentIndex === 0 && Math.abs(this.homeTabSlideOffsetX) < 8
+      ? HitTestMode.Transparent : HitTestMode.None)
+    .zIndex(50)
   }
 
   @Builder
   PageMap(name: string, pageInfos: Object) {
     if (name === AppRoute.USER_PAGE) {
       UserPage({ routeParams: pageInfos as UserPageParams })
+    } else if (name === AppRoute.PROFILE_EDIT_PAGE) {
+      ProfileEditPage({
+        routeParams: pageInfos !== null && pageInfos !== undefined ? pageInfos as ProfileEditParams : undefined
+      })
     } else if (name === AppRoute.DIRECTORY_PAGE) {
       DirectoryPage({ routeParams: pageInfos as DirectoryPageParams })
     } else if (name === AppRoute.THREAD_DETAIL) {
@@ -1049,6 +1417,9 @@ struct Index {
       .accessibilitySelected(this.currentIndex === index)
       .visibility(this.bottomBarCollapsed ? Visibility.Hidden : Visibility.Visible)
       .hitTestBehavior(this.bottomNavigationHidden() ? HitTestMode.None : HitTestMode.Default)
+      .onTouch((event: TouchEvent): void => {
+        this.handleTabSlotTouch(index, event);
+      })
     } else {
       Column({ space: 2 * this.bottomBarScaleFactor() }) {
         this.TabSlotContent(label, index, slot)
@@ -1062,6 +1433,9 @@ struct Index {
       .accessibilitySelected(this.currentIndex === index)
       .visibility(this.bottomBarCollapsed ? Visibility.Hidden : Visibility.Visible)
       .hitTestBehavior(this.bottomNavigationHidden() ? HitTestMode.None : HitTestMode.Default)
+      .onTouch((event: TouchEvent): void => {
+        this.handleTabSlotTouch(index, event);
+      })
       .onClick(() => {
         this.switchTo(index);
       })

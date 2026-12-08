@@ -34,7 +34,7 @@ export function searchPlaceholder(forumName: string | undefined): string {
 /** 结果页顶部的范围标签；全站搜索返回空串（= 不显示这一行） */
 export function searchScopeLabel(forumName: string | undefined): string {
   const scope: string = searchScopeForum(forumName);
-  return scope.length === 0 ? '' : `吧内搜索 · ${scope}`;
+  return scope.length === 0 ? '' : `吧内搜索  ${scope}`;
 }
 
 /** 还没输入关键词时的提示 */

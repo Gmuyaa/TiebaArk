@@ -7,9 +7,7 @@ import {
   CredentialInputPreview, LoginGuideStep, cookieGuideSteps, inspectCredentialInput
 } from '../auth/LoginHelper';
 import { GlassBackButton } from '../components/GlassBackButton';
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionEdgeEffect } from '../common/appearance/MotionPolicy';
-import { motionStore } from '../common/appearance/MotionStore';
+import { motionConfig, motionEdgeEffect } from '../common/appearance/MotionPolicy';
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
 import { AppTheme } from '../theme/Theme';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
@@ -107,7 +105,7 @@ struct LoginPage {
   }
 
   pageTransition() {
-    if (!motionStore.isOn(MotionEffect.MOVE)) {
+    if (motionConfig.isOff) {
       PageTransitionEnter({ duration: 0, curve: Curve.Linear })
       PageTransitionExit({ duration: 0, curve: Curve.Linear })
     }

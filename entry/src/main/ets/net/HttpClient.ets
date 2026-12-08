@@ -7,6 +7,7 @@
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Gzip } from '../utils/Gzip';
+import { TiebaClientProfile } from './TiebaClientProfile';
 import {
   ReqOptsSnapshot, describeBody, describeHeader, logRequestOptions, shouldLog, summarizeHeaderNames
 } from './RequestOptionsTrace';
@@ -116,7 +117,7 @@ export class HttpClient {
   private readTimeout: number = DEFAULT_READ_TIMEOUT_MS;
 
   /** User-Agent。空 UA 会被风控直接 403，不能依赖系统默认值；客户端接口用 "bdtb for Android <版本>"，网页接口需浏览器 UA。 */
-  userAgent: string = 'bdtb for Android 12.64.1.1';
+  userAgent: string = TiebaClientProfile.USER_AGENT;
 
   /** 以 form 形式 POST。
    * 参数顺序必须与签名时一致，签名后不能再重排；`extraHeaders` 覆盖默认头。

@@ -5,13 +5,19 @@ import { CloseIcon } from '../components/CloseIcon';
 import { VisualThemeStore, visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { TaggedThreadText } from '../components/TaggedThreadText';
 import { PaperLayout } from '../common/appearance/VisualTheme';
+import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
+import { UiLayout } from '../common/appearance/UiLayout';
 import { PageState, ListFooter } from '../components/PageState';
 import { ThemeModeStore, themeModeStore } from '../common/appearance/ThemeModeStore';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
+import {
+  containerEffectiveListWidthVp, containerReadingMaxCapVp, containerReadingMaxWidth, resolveContainerWidthVp
+} from '../common/appearance/ContainerLayout';
 import { ForumLevelBadge } from '../components/ForumLevelBadge';
 import { forumLevelStore } from '../common/appearance/ForumLevelStore';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
 import { FollowButton } from '../components/FollowButton';
+import { PostLikeButton } from '../components/PostLikeButton';
 import { commentText, postCommentTarget, subCommentTarget } from '../model/CommentAction';
 /**
  * 帖子详情页：只负责展示与发起已有阅读动作，分页、楼中楼分页、排序筛选、跳层、回顶与图片查看器都交给
@@ -32,7 +38,7 @@ import { openContentPiece } from '../navigation/ContentNavigation';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
-import { FrameCallback, LengthMetrics, promptAction, UIUtils, window, display } from '@kit.ArkUI';
+import { ContainerReader, FrameCallback, LengthMetrics, Size, promptAction, UIUtils, window, display } from '@kit.ArkUI';
 
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
@@ -42,13 +48,15 @@ import {
   ThreadReplyPermission, ThreadReplyPermissionOption, THREAD_REPLY_PERMISSION_OPTIONS,
   REPLY_EMOTICON_CODES, collectPreviewImageUrls, collectViewerImages, emojiCodeFromReplyToken, emojiImageUrl,
   forumChipText, groupContentBlocks,
-  isReplySortSupported, resolveForumName, subPostsHaveThreadAuthor, unsupportedSortTip
+  isOnlyAuthorSort, isReverseReplySort, resolveForumName, subPostsHaveThreadAuthor
 } from '../model/ThreadDetail';
 import { ViewerImage, bodyTransitionKey, isGifBodyImage } from '../model/ImageLoadPolicy';
 import { formatTimeText } from '../model/TimeText';
 import { emojiSrc } from '../common/emoji/EmojiSrc';
-import { POST_BODY_SIZE, POST_NICKNAME_SIZE, POST_TITLE_SIZE,
-  COMMENT_BODY_SIZE, COMMENT_NICKNAME_SIZE, SUB_REPLY_BODY_SIZE, SUB_REPLY_LINE_HEIGHT } from '../common/appearance/PostTypography';
+import { POST_BODY_SIZE, POST_BODY_LINE_HEIGHT, POST_NICKNAME_SIZE, POST_TITLE_SIZE,
+  COMMENT_BODY_SIZE, COMMENT_BODY_LINE_HEIGHT, COMMENT_NICKNAME_SIZE,
+  SUB_REPLY_BODY_SIZE, SUB_REPLY_LINE_HEIGHT } from '../common/appearance/PostTypography';
+import { CARD_IMAGE_GAP, FULL_BLEED_IMAGE_GAP } from '../model/HomeFeedPresentation';
 import { MemePicItem } from '../model/MemeEmoji';
 import { FloorJumpResult, FloorJumpStatus, ThreadDetailVM } from '../viewmodel/ThreadDetailVM';
 import { AgreeState } from '../viewmodel/AgreeActionVM';
@@ -94,18 +102,22 @@ import { SubReplyDetailSheet } from '../components/SubReplyDetailSheet';
 import { AppTheme as BrandTheme, DetailTheme as AppTheme } from '../theme/Theme';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 import { materialManager } from '../common/material/MaterialManager';
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionStore } from '../common/appearance/MotionStore';
-import { motionDuration, motionTransition, motionContentCover, popupMotion } from '../common/appearance/MotionPolicy';
+import {
+  motionConfig, motionDuration, motionLikeBounceEffect, popupMotion
+} from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
+import { homeNavigationHideStore } from '../common/appearance/HomeNavigationHideStore';
 import { MaterialTabs } from '../components/MaterialTabs';
+import { BottomFadeScrim, BottomScrimSurface } from '../components/BottomFadeScrim';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 // 底部操作栏样式：设置页「鸿蒙特性设置」可切，`@Trace` 下一帧生效。
 import { ThreadActionBarStyle } from '../common/appearance/ThreadActionBarStyle';
 import { threadActionBarStore } from '../common/appearance/ThreadActionBarStore';
+import { threadDetailStyleStore } from '../common/appearance/ThreadDetailStyleStore';
 import { NavigationService, ThreadDetailParams } from '../navigation/AppNavigation';
 
 /**
- * 正文行内表情边长（vp）：正文字号 15、行高 24，21 与汉字等高略大又不撑高行
+ * 正文行内表情边长（vp）：正文字号 15、行高 23.25，21 与汉字等高略大又不撑高行
  * （撑高会让含表情的行与纯文字行行距一跳一跳）。
  */
 const BODY_EMOJI_SIZE: number = 21;
@@ -177,6 +189,9 @@ export struct ThreadDetailPage {
   private commentsFramePending: boolean = false;
   private commentsActive: boolean = false;
   @Local pullRefreshDragging: boolean = false;
+  private pullOverDragLatched: boolean = false;
+  @Local private mainLikeEffectTrigger: number = 0;
+  @Local private mainStoreEffectTrigger: number = 0;
 
   @Param routeParams: ThreadDetailParams | undefined = undefined;
 
@@ -198,12 +213,15 @@ export struct ThreadDetailPage {
   @Local subDetailTargetPid: number = 0;
   /** 回复详情面板是否可见。内容层关闭后要在 onDisappear 里同步回落 */
   @Local showSubSheet: boolean = false;
+  @Local private subSheetCloseTrigger: number = 0;
   private pendingUser: UserBrief | undefined = undefined;
   /**
    * 底部操作栏「弹出式」菜单可见性。`bindPopup` 的 `show` 是单向的（不是 `$$`），
    * 点外部 / 按系统 Back 关闭时系统不回写状态，必须用 `onStateChange` 自己同步，否则下次再点不再弹出。
    */
   @Local popupMenuShow: boolean = false;
+  @Local replyFilterMenuOpen: boolean = false;
+  private replyFilterMenuVisible: boolean = false;
   @Local popupViewportWidth: number = 0;
   @Local popupViewportHeight: number = 0;
   @Local pageVisible: boolean = true;
@@ -232,6 +250,8 @@ export struct ThreadDetailPage {
 
   @Local screenWvp: number = 0;
   @Local navPillSlotWidth: number = 0;
+  @Local private containerSize: Size = { width: 0, height: 0 };
+  @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
   /** 屏幕密度（px/vp），方阵瓦片按源图原始像素计算解码预算用 */
   private screenDensity: number = 1;
   /** 回复弹窗句柄；0 表示未打开。页面销毁时关闭弹窗，避免其生命周期超出页面。 */
@@ -262,6 +282,9 @@ export struct ThreadDetailPage {
   @Local replyImages: ReplyImagesVM = new ReplyImagesVM();
   private replyEditEpoch: number = 0;
   private replyDraftTimer: number = -1;
+  private replyReconcileTimer: number = -1;
+  @Local private threadScrollHidden: boolean = false;
+  private threadScrollAccumY: number = 0;
   private trackedFloor: number = 0;
   private trackedPid: number = 0;
   private progressSaveTimer: number = -1;
@@ -388,8 +411,8 @@ export struct ThreadDetailPage {
     this.showCommentPermission = true;
     if (this.commentPermissionDialogId !== 0) { return; }
     const seq: number = ++this.commentPermissionDialogSeq;
-    const width: number = this.screenWvp > 0
-      ? Math.min(Math.max(this.screenWvp - 48, 280), 328) : 312;
+    const width: number = this.rawContainerWidthVp() > 0
+      ? Math.min(Math.max(this.rawContainerWidthVp() - 48, 280), 328) : 312;
     this.getUIContext().getPromptAction().openCustomDialog({
       builder: (): void => { this.CommentPermissionSheet(); },
       alignment: DialogAlignment.Center,
@@ -658,10 +681,12 @@ export struct ThreadDetailPage {
 
   /** 滚动动画跟随设置里的「动画效果」。 */
   private scrollAnimate(): boolean {
-    return motionStore.isOn(MotionEffect.MOVE);
+    return !motionConfig.isOff;
   }
 
   private jumpToTop(): void {
+    this.setThreadScrollHidden(false);
+    this.threadScrollAccumY = 0;
     this.scroller.scrollToIndex(0, this.scrollAnimate(), ScrollAlign.START);
   }
 
@@ -693,6 +718,7 @@ export struct ThreadDetailPage {
     this.flushReadingProgress();
     this.clearResumeTimers();
     this.clearReplyDraftTimer();
+    this.clearReplyReconcileTimer();
     this.closeCommentPermissionDialog();
     // 离页后不再补页：探测回调哪怕排上了队也一并撤掉
     if (this.atEndProbeTimer >= 0) {
@@ -804,6 +830,8 @@ export struct ThreadDetailPage {
     if (this.refreshing) {
       return;
     }
+    this.setThreadScrollHidden(false);
+    this.threadScrollAccumY = 0;
     this.refreshing = true;
     try {
       await this.vm.refresh(this.hostContext());
@@ -849,9 +877,20 @@ export struct ThreadDetailPage {
       return;
     }
     const authorId: number = this.vm.detail.author.id;
-    this.subDetailPid = pid;
-    this.subDetailTargetPid = targetSubPid;
-    this.showSubSheet = true;
+    if (this.showSubSheet) {
+      this.showSubSheet = false;
+      this.subDetailPid = pid;
+      this.subDetailTargetPid = targetSubPid;
+      setTimeout((): void => {
+        if (this.commentsActive && this.subDetailPid === pid) {
+          this.showSubSheet = true;
+        }
+      }, 16);
+    } else {
+      this.subDetailPid = pid;
+      this.subDetailTargetPid = targetSubPid;
+      this.showSubSheet = true;
+    }
     const state = this.vm.subState(pid);
     if (!state.loadedOnce && !state.loading) {
       if (state.errorText.length > 0) {
@@ -868,7 +907,17 @@ export struct ThreadDetailPage {
 
   private closeSubSheet(): void {
     this.showSubSheet = false;
+    this.subDetailPid = 0;
     this.subDetailTargetPid = 0;
+    if (this.pendingUser !== undefined) {
+      setTimeout((): void => {
+        const user: UserBrief | undefined = this.pendingUser;
+        this.pendingUser = undefined;
+        if (user !== undefined) {
+          openUserByIdentity(user.id, user.portraitUrl, user.displayName, this.getUIContext());
+        }
+      }, 60);
+    }
   }
 
   /** 按 pid 找已加载的楼层，用作面板顶部的锚点回复；找不到返回空对象（与 `vm.postByPid` 同源，不再自己扫一遍） */
@@ -898,10 +947,16 @@ export struct ThreadDetailPage {
     });
   }
 
-  private toggleMainLike(): void {
+  private toggleMainLike(triggerFeedback: boolean = true): void {
     const main: PostItem | undefined = this.vm.mainPost();
     if (main === undefined) {
       return;
+    }
+    if (triggerFeedback) {
+      haptics.tapLight();
+      if (!this.vm.isLiked(main)) {
+        this.mainLikeEffectTrigger += 1;
+      }
     }
     this.toggleLike(main, AgreeObjType.THREAD);
   }
@@ -920,6 +975,9 @@ export struct ThreadDetailPage {
 
   private openReplyBox(pid: number, sub?: SubPostItem): void {
     if (this.vm.replyPending) { return; }
+    this.setThreadScrollHidden(false);
+    this.threadScrollAccumY = 0;
+    this.clearReplyReconcileTimer();
     this.replyEditEpoch++;
     const epoch: number = this.replyEditEpoch;
     this.replyImages.reset();
@@ -997,7 +1055,7 @@ export struct ThreadDetailPage {
       autoCancel: true,
 
       width: windowBreakpoint.dialogWidth(REPLY_SHEET_SIDE_MARGIN, 560,
-        this.screenWvp > 0 ? this.screenWvp - REPLY_SHEET_SIDE_MARGIN * 2 : 336),
+        this.rawContainerWidthVp() > 0 ? this.rawContainerWidthVp() - REPLY_SHEET_SIDE_MARGIN * 2 : 336),
       cornerRadius: REPLY_SHEET_RADIUS,
 
       systemMaterial: materialManager.officialOf(MaterialSlot.REPLY_SHEET),
@@ -1108,6 +1166,7 @@ export struct ThreadDetailPage {
   /** 关闭回复输入框。未发出的文字按回复目标持久化为草稿。 */
   private closeReplyBox(clearCurrentDraft: boolean = false): void {
     this.clearReplyDraftTimer();
+    this.clearReplyReconcileTimer();
     const targetPid: number = this.replyTargetPid;
     const targetSubPid: number = this.replyTargetSubPost !== undefined ? this.replyTargetSubPost.pid : 0;
     if (this.showReply && this.vm.tid > 0) {
@@ -1411,9 +1470,20 @@ export struct ThreadDetailPage {
     return this.vm.detail.forumMemberNum > 0 ? `${formatForumCount(this.vm.detail.forumMemberNum)} 关注` : '';
   }
 
+  private rawContainerWidthVp(): number {
+    return resolveContainerWidthVp(this.containerSize.width,
+      this.screenWvp > 0 ? this.screenWvp : windowBreakpoint.widthVp);
+  }
+
+  private effectiveDetailWidthVp(): number {
+    const w: number = this.rawContainerWidthVp();
+    return containerEffectiveListWidthVp(w, containerReadingMaxCapVp(w));
+  }
+
   private navPillMaxWidth(): number {
     if (this.navPillSlotWidth > 0) { return this.navPillSlotWidth; }
-    return this.screenWvp > 124 ? this.screenWvp - 124 : 236;
+    const containerW: number = this.rawContainerWidthVp();
+    return containerW > 124 ? containerW - 124 : 236;
   }
 
   private openForum(): void {
@@ -1439,7 +1509,7 @@ export struct ThreadDetailPage {
   }
 
   /**
-   * 作者行第二行的 `时间 · 地区 · 内容声明`：时间取 1 楼发布时间（同 `model/TimeText`），地区取作者 IP 归属地
+   * 作者行第二行的「时间 / 地区 / 内容声明」：时间取 1 楼发布时间（同 `model/TimeText`），地区取作者 IP 归属地
    * （`thread.author` 常缺，由 `mergeAuthorFallback` 从 `user_list` 补齐），声明取 `thread.content_statement`。
    * 三段都缺返回空串，界面据此整行不渲染。
    */
@@ -1458,7 +1528,7 @@ export struct ThreadDetailPage {
     if (statement.length > 0) {
       parts.push(statement);
     }
-    return parts.join(' · ');
+    return parts.join('  ');
   }
 
   /** 主帖（1 楼）的发布时间文案；详情还没回来时为空串 */
@@ -1490,6 +1560,89 @@ export struct ThreadDetailPage {
     if (this.replyDraftTimer >= 0) {
       clearTimeout(this.replyDraftTimer);
       this.replyDraftTimer = -1;
+    }
+  }
+
+  private clearReplyReconcileTimer(): void {
+    if (this.replyReconcileTimer >= 0) {
+      clearTimeout(this.replyReconcileTimer);
+      this.replyReconcileTimer = -1;
+    }
+  }
+
+  private reconcileReplyDialogAfterReturn(): void {
+    if (!this.showReply || this.replyImages.upload.selecting || this.replyCardSwitching) {
+      return;
+    }
+    if (this.replyDialogId !== 0 && this.replyEditorReady) {
+      return;
+    }
+    this.clearReplyReconcileTimer();
+    this.replyReconcileTimer = setTimeout((): void => {
+      this.replyReconcileTimer = -1;
+      if (this.showReply && !this.replyEditorReady && !this.replyImages.upload.selecting &&
+        !this.replyCardSwitching) {
+        this.closeReplyBox();
+      }
+    }, 160);
+  }
+
+  private setThreadScrollHidden(hidden: boolean): void {
+    if (this.threadScrollHidden === hidden) { return; }
+    this.threadScrollHidden = hidden;
+    if (hidden) {
+      this.showMore = false;
+      this.popupMenuShow = false;
+    }
+  }
+
+  private topBarHiddenByScroll(): boolean {
+    return this.threadScrollHidden && homeNavigationHideStore.hideTopNavigation &&
+      !this.videoMode && !this.viewerHidesTitleBar && !this.showReply;
+  }
+
+  private bottomBarHiddenByScroll(): boolean {
+    return this.threadScrollHidden && homeNavigationHideStore.hideBottomNavigation &&
+      !this.showReply;
+  }
+
+  private handlePostListDidScroll(scrollOffset: number, scrollState: ScrollState): void {
+    if (this.videoMode) {
+      this.setThreadScrollHidden(false);
+      this.threadScrollAccumY = 0;
+      return;
+    }
+    let yOffset: number = 0;
+    try {
+      yOffset = this.scroller.currentOffset().yOffset;
+    } catch (_) {
+      return;
+    }
+    if (yOffset <= 24) {
+      this.threadScrollAccumY = 0;
+      this.setThreadScrollHidden(false);
+      return;
+    }
+    if (this.showReply || this.showJump || this.showSubSheet || this.subDetailPid !== 0) {
+      return;
+    }
+    if (scrollState === ScrollState.Idle) {
+      this.threadScrollAccumY = 0;
+      return;
+    }
+    const dy: number = scrollOffset;
+    if (dy > 0 && yOffset > 64) {
+      this.threadScrollAccumY = this.threadScrollAccumY < 0 ? dy : this.threadScrollAccumY + dy;
+      if (this.threadScrollAccumY >= 36) {
+        this.setThreadScrollHidden(true);
+        this.threadScrollAccumY = 0;
+      }
+    } else if (dy < 0) {
+      this.threadScrollAccumY = this.threadScrollAccumY > 0 ? dy : this.threadScrollAccumY + dy;
+      if (this.threadScrollAccumY <= -18) {
+        this.setThreadScrollHidden(false);
+        this.threadScrollAccumY = 0;
+      }
     }
   }
 
@@ -1601,7 +1754,7 @@ export struct ThreadDetailPage {
         SymbolGlyph($r('sys.symbol.bookmark')).fontSize(14).maxFontScale(1).fontColor([AppTheme.ACCENT])
       }
       Text(this.resumingFloor ? `正在定位第 ${this.resumeFloor} 楼…` : `上次看到第 ${this.resumeFloor} 楼`)
-        .fontSize(13).fontColor(AppTheme.TEXT_MAIN).maxLines(1)
+        .fontSize(13).fontColor(AppTheme.TEXT_MAIN).fontFeature('"tnum" 1').maxLines(1)
       if (!this.resumingFloor) {
         Text('定位').fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppTheme.ACCENT)
         SymbolGlyph($r('sys.symbol.xmark')).fontSize(12).maxFontScale(1).fontColor([AppTheme.TEXT_MUTED])
@@ -1665,11 +1818,16 @@ export struct ThreadDetailPage {
   PullHeader() { PullRefreshHeader({ inset: this.titleBarH, active: this.refreshing || this.pullRefreshDragging }) }
 
   @Builder
-  VideoRailAction(icon: Resource, label: string, selected: boolean, tap: () => void) {
+  VideoRailAction(icon: Resource, label: string, selected: boolean, tap: () => void, bounceTrigger: number = -1) {
     Column({ space: 4 }) {
       SymbolGlyph(icon).fontSize(30).fontColor([selected ? BrandTheme.MEDIA_ACCENT : Color.White])
-      Text(label).fontSize(11).fontColor(Color.White).maxLines(1)
-    }.width(48).height(62).justifyContent(FlexAlign.Center).onClick(tap)
+        .symbolEffect(bounceTrigger >= 0 ? motionLikeBounceEffect() : new SymbolEffect(),
+          bounceTrigger >= 0 ? bounceTrigger : 0)
+      Text(label).fontSize(11).fontColor(Color.White).fontFeature('"tnum" 1').maxLines(1)
+        .contentTransition(motionConfig.numericTransition(label))
+    }.width(48).height(62).justifyContent(FlexAlign.Center)
+      .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
+      .onClick(tap)
   }
   @Builder
   VideoExperience() {
@@ -1721,11 +1879,11 @@ export struct ThreadDetailPage {
               }.layoutWeight(1).alignItems(HorizontalAlign.Start)
               Column({ space: 8 }) {
                 this.VideoRailAction(this.mainLiked() ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'),
-                  `${this.mainLikeCount()}`, this.mainLiked(), (): void => { this.toggleMainLike(); })
+                  `${this.mainLikeCount()}`, this.mainLiked(), (): void => { this.toggleMainLike(); }, this.mainLikeEffectTrigger)
                 this.VideoRailAction($r('sys.symbol.message'), `${this.displayedReplyCount()}`, false,
                   (): void => { this.videoComments = true; })
                 this.VideoRailAction(this.vm.collected ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'),
-                  this.vm.collected ? '已收藏' : '收藏', this.vm.collected, (): void => { this.toggleMainStore(); })
+                  this.vm.collected ? '已收藏' : '收藏', this.vm.collected, (): void => { this.toggleMainStore(); }, this.mainStoreEffectTrigger)
                 this.VideoRailAction($r('sys.symbol.share'), '分享', false, (): void => { this.shareThread(); })
               }.margin({ bottom: 24 })
             }.width('100%').alignItems(VerticalAlign.Bottom).padding({ left: 16, right: 12, bottom: 40 + this.safeBottomVp })
@@ -1741,7 +1899,7 @@ export struct ThreadDetailPage {
             }.width(44).height(44).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
               .accessibilityText('关闭回复').onClick(() => { this.videoComments = false; })
             Text(`${this.displayedReplyCount()}条回复`).fontSize(15).fontColor(AppTheme.TEXT_MAIN)
-              .layoutWeight(1).textAlign(TextAlign.Center)
+              .fontFeature('"tnum" 1').layoutWeight(1).textAlign(TextAlign.Center)
             Blank().width(44)
           }.width('100%').height(48)
           this.PostList()
@@ -1749,8 +1907,13 @@ export struct ThreadDetailPage {
             Text('发帖千百度 文明第一步').fontSize(14).fontColor(AppTheme.TEXT_SUB).layoutWeight(1)
               .padding(12).backgroundColor(AppTheme.CARD).borderRadius(24).onClick(() => { this.openReplyBox(0); })
             SymbolGlyph(this.vm.collected ? $r('sys.symbol.star_fill') : $r('sys.symbol.star')).fontSize(24)
-              .fontColor([this.vm.collected ? AppTheme.ACCENT : AppTheme.TEXT_MAIN]).onClick(() => { this.toggleMainStore(); })
-            SymbolGlyph($r('sys.symbol.share')).fontSize(24).fontColor([AppTheme.TEXT_MAIN]).onClick(() => { this.shareThread(); })
+              .fontColor([this.vm.collected ? AppTheme.ACCENT : AppTheme.TEXT_MAIN])
+              .symbolEffect(motionLikeBounceEffect(), this.mainStoreEffectTrigger)
+              .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
+              .onClick(() => { this.toggleMainStore(); })
+            SymbolGlyph($r('sys.symbol.share')).fontSize(24).fontColor([AppTheme.TEXT_MAIN])
+              .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
+              .onClick(() => { this.shareThread(); })
           }.width('100%').padding({ left: 12, right: 16, top: 8, bottom: 8 })
         }.width('100%').layoutWeight(1).backgroundColor(AppTheme.BG).borderRadius({ topLeft: 20, topRight: 20 }).clip(true)
       }
@@ -1761,9 +1924,17 @@ export struct ThreadDetailPage {
     return themeModeStore.isDark || this.videoMode || this.viewerUrl.length > 0 || this.viewerUrls.length > 0;
   }
 
+  private isCardLayout(): boolean {
+    return !visualThemeStore.isPaper && threadDetailStyleStore.isCard;
+  }
+
   build() {
     /** 详情页使用根共享导航栈，打开吧页与用户页时保持返回路径。 */
     HdsNavDestination() {
+      ContainerReader({
+        size: this.containerSize!!,
+        widthBreakpoint: this.containerWidthBp!!
+      }) {
         Stack({ alignContent: Alignment.Bottom }) {
           if (this.videoMode) {
             this.VideoExperience()
@@ -1781,17 +1952,28 @@ export struct ThreadDetailPage {
           .height(LayoutPolicy.matchParent)
           .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.BOTTOM])
           .clip(false)
-          .backgroundColor(AppTheme.BG)
+          .backgroundColor(this.isCardLayout() ? BrandTheme.BG : AppTheme.BG)
           .onTouch((event: TouchEvent): void => {
             if (event.type === TouchType.Down) { this.popupMenuShow = false; }
           })
           }
 
-          // 查看图片时保留底栏原生材质，仅暂停交互，避免关闭动画里重新创建悬浮面。
+          // 查看图片及回复输入时保留底栏原生材质，避免跨窗口/图库返回后悬浮面重建异常。
           // 底部操作栏 / 菜单 / 弹层 / 查看器：悬浮层语义不变（Stack 后声明者在上）
-          if (!this.videoMode && this.vm.posts.length > 0 && !this.showJump
-            && !this.showReply && this.subDetailPid === 0) {
-            if (this.resumeFloor >= 5 && this.viewerUrl.length === 0) {
+          if (!this.videoMode && this.vm.posts.length > 0 && !this.showJump) {
+            if (this.viewerUrl.length === 0
+              && (visualThemeStore.isPaper || threadActionBarStore.style === ThreadActionBarStyle.SPLIT_IMMERSIVE)) {
+              BottomFadeScrim({
+                scrimHeight: 84,
+                surfaceMode: this.isCardLayout() ? BottomScrimSurface.PAGE : BottomScrimSurface.DETAIL
+              })
+                .visibility(this.showReply || this.showSubSheet ? Visibility.Hidden : Visibility.Visible)
+                .opacity(this.bottomBarHiddenByScroll() ? 0 : 1)
+                .translate({ y: this.bottomBarHiddenByScroll() ? 96 : 0 })
+                .animation(motionConfig.standardParam())
+                .hitTestBehavior(HitTestMode.None)
+            }
+            if (this.resumeFloor >= 5 && this.viewerUrl.length === 0 && !this.showReply && !this.showSubSheet) {
               this.ResumeProgressPill();
             }
             this.BottomActionBar();
@@ -1810,22 +1992,23 @@ export struct ThreadDetailPage {
         .height(LayoutPolicy.matchParent)
         .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.BOTTOM])
         .clip(false)
-        .backgroundColor(AppTheme.BG)
+        .backgroundColor(this.isCardLayout() ? BrandTheme.BG : AppTheme.BG)
         .onAreaChange((_old: Area, area: Area): void => {
           this.popupViewportWidth = Number(area.width);
           this.popupViewportHeight = Number(area.height);
         })
         // 楼中楼内容需画到屏幕底部；bindSheet 的内容区仍会在手势区上沿截断。
         .bindContentCover(this.showSubSheet, this.SubReplySheet(), {
-          modalTransition: motionContentCover(),
+          modalTransition: ModalTransition.NONE,
           enableSafeArea: false,
-          backgroundColor: AppTheme.BG,
-          onWillDismiss: (action: DismissContentCoverAction): void => {
+          backgroundColor: Color.Transparent,
+          onWillDismiss: (_action: DismissContentCoverAction): void => {
             if (this.viewerUrl.length > 0 || this.viewerUrls.length > 0) {
               this.handleSystemBack();
               return;
             }
-            action.dismiss();
+            // 系统侧滑返回同样走弹层内部退出动画，播完后由 onClose 真正收起 showSubSheet。
+            this.subSheetCloseTrigger++;
           },
           // 点 X 或系统返回关闭时把状态收回来，
           // 否则开关停在 true 会让下一次"打开"变成无效操作
@@ -1841,9 +2024,13 @@ export struct ThreadDetailPage {
             }
           }
         })
+      }
+      .breakpointConfig({ width: [600, 840] })
+      .width('100%')
+      .height('100%')
       } // HdsNavDestination 内容
       .titleBar({
-        style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR)),
+        style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
         content: { stackBuilder: (): void => { this.HdsNavBar(); } }
       })
 
@@ -1854,7 +2041,10 @@ export struct ThreadDetailPage {
         { statusBarContentColor: this.lightStatusBar() ? '#F2F3F4' : '#1B1B1B' },
         { statusBarContentColor: this.lightStatusBar() ? '#F2F3F4' : '#1B1B1B' }
       )
-      .onShown((): void => { this.pageVisible = true; })
+      .onShown((): void => {
+        this.pageVisible = true;
+        this.reconcileReplyDialogAfterReturn();
+      })
       .onHidden((reason: VisibilityChangeReason): void => {
         this.pageVisible = false;
         this.flushReadingProgress();
@@ -1885,7 +2075,8 @@ export struct ThreadDetailPage {
     }
     .width('100%')
     .height(LayoutPolicy.matchParent)
-    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.BOTTOM])
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM],
+      this.isCardLayout() ? [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM] : [LayoutSafeAreaEdge.BOTTOM])
   }
 
   @Builder
@@ -1905,6 +2096,8 @@ export struct ThreadDetailPage {
     SubReplyDetailSheet({
       tid: this.vm.tid,
       threadTitle: this.vm.detail.title,
+      closeTrigger: this.subSheetCloseTrigger,
+      fullPageCard: this.isCardLayout(),
       onOpenUser: (user: UserBrief): void => {
         if (user.id <= 0 && user.portraitUrl.length === 0) {
           openUserByIdentity(user.id, user.portraitUrl, user.displayName, this.getUIContext());
@@ -1977,14 +2170,14 @@ export struct ThreadDetailPage {
   /** 面板顶部锚点回复的正文：与面板内楼中楼同一宽度口径，多图走方阵 */
   @Builder
   SheetAnchorBody() {
-    this.RichPieces(this.anchorPost(this.subDetailPid).contents, COMMENT_BODY_SIZE, 24,
+    this.RichPieces(this.anchorPost(this.subDetailPid).contents, COMMENT_BODY_SIZE, COMMENT_BODY_LINE_HEIGHT,
       AppTheme.COMMENT_BODY, 9, true, true, true, this.sheetImageWidth());
   }
 
   /** 面板里一条回复的正文：多图同样走方阵；宽度与面板内锚点卡一致 */
   @Builder
   SheetSubBody(sub: SubPostItem) {
-    this.RichPieces(this.subReplyPieces(sub), COMMENT_BODY_SIZE, 24, AppTheme.SUB_REPLY_BODY, 9, true, true,
+    this.RichPieces(this.subReplyPieces(sub), COMMENT_BODY_SIZE, COMMENT_BODY_LINE_HEIGHT, AppTheme.SUB_REPLY_BODY, 9, true, true,
       true, this.sheetImageWidth())
   }
 
@@ -2069,8 +2262,8 @@ export struct ThreadDetailPage {
             bgColor: AppTheme.SURFACE_MUTED
           })
           Text(this.forumTitleText())
-            .fontSize(16)
-            .fontWeight(FontWeight.Medium)
+            .fontSize(UiLayout.HEADER_TITLE)
+            .fontWeight(600)
             .fontColor(AppTheme.TEXT_MAIN)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2109,6 +2302,10 @@ export struct ThreadDetailPage {
     .padding({ left: 12, right: 12 })
     .alignItems(VerticalAlign.Center)
     .clip(false)
+    .translate({ y: this.topBarHiddenByScroll() ? -(52 + this.statusBarH) : 0 })
+    .opacity(this.topBarHiddenByScroll() ? 0 : 1)
+    .animation(motionConfig.standardParam())
+    .hitTestBehavior(this.topBarHiddenByScroll() ? HitTestMode.None : HitTestMode.Default)
   }
 
   @Builder
@@ -2128,8 +2325,10 @@ export struct ThreadDetailPage {
       canDeleteThread: this.vm.canDeleteThread(),
       deletePending: this.vm.deletePending,
       onToggleOnlyAuthor: (): void => {
-        const target: ReplySortType = this.vm.sortType === ReplySortType.ONLY_AUTHOR
-          ? ReplySortType.ASC : ReplySortType.ONLY_AUTHOR;
+        const reverse: boolean = isReverseReplySort(this.vm.sortType);
+        const target: ReplySortType = isOnlyAuthorSort(this.vm.sortType)
+          ? (reverse ? ReplySortType.DESC : ReplySortType.ASC)
+          : (reverse ? ReplySortType.ONLY_AUTHOR_DESC : ReplySortType.ONLY_AUTHOR);
         this.vm.switchReplySort(this.hostContext(), target);
         this.showMore = false;
       },
@@ -2199,6 +2398,7 @@ export struct ThreadDetailPage {
         Text(`${this.replyText.length}/${REPLY_MAX_LENGTH}`)
           .fontSize(12)
           .fontColor(AppTheme.TEXT_MUTED)
+          .fontFeature('"tnum" 1')
       }
       .width('100%')
 
@@ -2253,8 +2453,8 @@ export struct ThreadDetailPage {
                 } else {
                   SymbolGlyph($r('sys.symbol.picture')).fontSize(20).fontColor([AppTheme.ICON])
                 }
-                Text(`图片 ${index + 1} · ${image.width} × ${image.height}`)
-                  .fontSize(12).fontColor(AppTheme.TEXT_MAIN).layoutWeight(1)
+                Text(`图片 ${index + 1}  ${image.width} × ${image.height}`)
+                  .fontSize(12).fontColor(AppTheme.TEXT_MAIN).fontFeature('"tnum" 1').layoutWeight(1)
                 Text('移除').fontSize(12).fontColor(AppTheme.ACCENT)
                   .onClick(() => { if (!this.vm.replyPending) { this.replyImages.remove(index); } })
               }.width('100%')
@@ -2269,7 +2469,7 @@ export struct ThreadDetailPage {
           Text(this.replyImages.upload.selecting ? '正在选择和准备图片…' :
             `正在上传图片 ${Math.floor(this.replyImages.upload.uploadedBytes * 100 /
               Math.max(1, this.replyImages.upload.totalBytes))}%`)
-            .fontSize(12).fontColor(AppTheme.TEXT_MUTED).layoutWeight(1)
+            .fontSize(12).fontColor(AppTheme.TEXT_MUTED).fontFeature('"tnum" 1').layoutWeight(1)
           Text('停止').fontSize(12).fontColor(AppTheme.ACCENT)
             .onClick(() => { this.replyImages.cancel(); })
         }.width('100%')
@@ -2306,7 +2506,9 @@ export struct ThreadDetailPage {
         .justifyContent(FlexAlign.Center)
         .onClick(() => {
           if (this.vm.replyPending) { return; }
-          this.setEmojiPanel(false, true);
+          if (this.showEmojiPanel) {
+            this.setEmojiPanel(false, true);
+          }
           void this.pickReplyImage();
         })
         Text('@')
@@ -2412,24 +2614,28 @@ export struct ThreadDetailPage {
     const original: string = this.replyText;
     const caret: number = this.richCtl.getCaretOffset();
     const editEpoch: number = this.replyEditEpoch;
-    const image: UploadedPostImage | undefined = await this.replyImages.pick(this.hostContext(),
-      resolveForumName(this.vm.detail.forumName, this.vm.forumNameHint));
-    if (image === undefined || editEpoch !== this.replyEditEpoch || !this.showReply || this.vm.replyPending) { return; }
-    this.syncReplyMirror();
-    if (!this.replyImages.canInline(image) || this.vm.memeTokenTable().has(image.localPreview)) { return; }
-    const offset: number = original === this.replyText ? caret : this.richCtl.getCaretOffset();
-    if (!this.replyImages.moveInline(image)) { return; }
-    this.rebuildingReply = true;
     try {
-      const options: RichEditorImageSpanOptions = { imageStyle: { size: replyImageSize(image) } };
-      if (offset >= 0) { options.offset = offset; }
-      const inserted: number = this.richCtl.addImageSpan(image.localPreview, options);
-      if (inserted < 0) { this.replyImages.restoreAttachment(image); return; }
-    } catch (err) {
-      this.replyImages.restoreAttachment(image);
-      this.safeToast('图片未插入输入框，已保留为回复附件', 1800);
-    } finally { this.rebuildingReply = false; }
-    this.syncReplyMirror();
+      const image: UploadedPostImage | undefined = await this.replyImages.pick(this.hostContext(),
+        resolveForumName(this.vm.detail.forumName, this.vm.forumNameHint));
+      if (image === undefined || editEpoch !== this.replyEditEpoch || !this.showReply || this.vm.replyPending) { return; }
+      this.syncReplyMirror();
+      if (!this.replyImages.canInline(image) || this.vm.memeTokenTable().has(image.localPreview)) { return; }
+      const offset: number = original === this.replyText ? caret : this.richCtl.getCaretOffset();
+      if (!this.replyImages.moveInline(image)) { return; }
+      this.rebuildingReply = true;
+      try {
+        const options: RichEditorImageSpanOptions = { imageStyle: { size: replyImageSize(image) } };
+        if (offset >= 0) { options.offset = offset; }
+        const inserted: number = this.richCtl.addImageSpan(image.localPreview, options);
+        if (inserted < 0) { this.replyImages.restoreAttachment(image); return; }
+      } catch (err) {
+        this.replyImages.restoreAttachment(image);
+        this.safeToast('图片未插入输入框，已保留为回复附件', 1800);
+      } finally { this.rebuildingReply = false; }
+      this.syncReplyMirror();
+    } finally {
+      this.reconcileReplyDialogAfterReturn();
+    }
   }
 
   /** IME/删除/粘贴/插入后提取实际span，更新正文及行内图片引用。 */
@@ -2508,11 +2714,13 @@ export struct ThreadDetailPage {
   @Builder
   PostList() {
     Refresh({ refreshing: this.refreshing, builder: (): void => { this.PullHeader(); } }) {
-      List({ space: 0, scroller: this.scroller }) {
+      List({ space: this.isCardLayout() ? ThreadCardLayout.LIST_GAP : 0, scroller: this.scroller }) {
         if (this.vm.visiblePosts.length > 0) {
           ListItem() {
             this.ThreadIntro(this.vm.visiblePosts[0])
           }
+          .padding(this.isCardLayout() ? { left: ThreadCardLayout.CARD_OUTER_MARGIN,
+            right: ThreadCardLayout.CARD_OUTER_MARGIN, top: 6 } : {})
           .backgroundColor(Color.Transparent)
         }
 
@@ -2547,6 +2755,7 @@ export struct ThreadDetailPage {
                     subLoading: this.vm.subState(row.pid).loading,
                     subErrorText: this.vm.subState(row.pid).errorText,
                     hasAuthorReply: this.hasAuthorReply(row),
+                    cardStyle: this.isCardLayout(),
                     bodyBuilder: (): void => {
                       this.RichBody(row, true);
                     },
@@ -2568,7 +2777,11 @@ export struct ThreadDetailPage {
                   })
                 }
               }
+              .padding(this.isCardLayout() ? { left: ThreadCardLayout.CARD_OUTER_MARGIN,
+                right: ThreadCardLayout.CARD_OUTER_MARGIN } : {})
               .backgroundColor(Color.Transparent)
+              .opacity(this.vm.isSwitchingSort ? 0.52 : 1)
+              .animation(motionConfig.fadeParam(160, 100))
             }, (row: PostItem): string => `${row.pid}`)
 
           if (this.vm.visiblePosts.length <= 1 && !this.vm.loading && !this.vm.isSwitchingSort) {
@@ -2584,7 +2797,7 @@ export struct ThreadDetailPage {
           .backgroundColor(Color.Transparent)
       }
       .width('100%')
-      .constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
+      .constraintSize({ maxWidth: containerReadingMaxWidth(this.rawContainerWidthVp()) })
       .alignSelf(ItemAlign.Center)
       .layoutWeight(1)
       .padding({ top: this.videoMode ? 0 : this.titleBarH })
@@ -2601,6 +2814,9 @@ export struct ThreadDetailPage {
       })
 
        .scrollBar(BarState.Off)
+       .onDidScroll((scrollOffset: number, scrollState: ScrollState): void => {
+         this.handlePostListDidScroll(scrollOffset, scrollState);
+       })
        .onScrollIndex((start: number, end: number): void => {
          this.onPostScrollIndex(start, end);
        })
@@ -2616,6 +2832,14 @@ export struct ThreadDetailPage {
     }.refreshOffset(PULL_REFRESH_OFFSET)
         .onStateChange((state: RefreshStatus) => {
           this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+          if (state === RefreshStatus.OverDrag) {
+            if (!this.pullOverDragLatched) {
+              this.pullOverDragLatched = true;
+              haptics.refreshThreshold();
+            }
+          } else {
+            this.pullOverDragLatched = false;
+          }
         })
     .onRefreshing(() => {
       this.handleRefresh();
@@ -2627,8 +2851,8 @@ export struct ThreadDetailPage {
   MainThreadTitle(title: string) {
     TaggedThreadText({ text: title, labels: this.vm.detail.isHelp ? ['求助'] : [],
       textSize: visualThemeStore.isPaper ? PaperLayout.READING_TITLE : POST_TITLE_SIZE,
-      lineSize: visualThemeStore.isPaper ? 34 : 26,
-      weight: visualThemeStore.isPaper ? FontWeight.Bold : FontWeight.Medium,
+      lineSize: visualThemeStore.isPaper ? 34 : 25,
+      weight: visualThemeStore.isPaper ? FontWeight.Bold : 600,
       textColor: AppTheme.TEXT_MAIN, lines: Number.MAX_SAFE_INTEGER })
   }
 
@@ -2665,7 +2889,7 @@ export struct ThreadDetailPage {
         // 按评论口径会把长截图压成细条，这里不能传 true。
         this.RichPieces(this.videoMode ? item.contents.filter((piece: ContentPiece): boolean =>
           !(piece.kind === ContentKind.LINK && (piece.link === this.vm.detail.video?.url || /^https?:\/\/tb-video\.bdstatic\.com\//.test(piece.link)))) : item.contents, visualThemeStore.isPaper ? PaperLayout.READING_BODY : POST_BODY_SIZE,
-          visualThemeStore.isPaper ? PaperLayout.READING_LINE : 24, AppTheme.TEXT_MAIN,
+          visualThemeStore.isPaper ? PaperLayout.READING_LINE : POST_BODY_LINE_HEIGHT, AppTheme.TEXT_MAIN,
           visualThemeStore.isPaper ? PaperLayout.READING_BLOCK_GAP : 9, true, false, true,
           this.mainImageWidth(), true)
       }
@@ -2696,62 +2920,157 @@ export struct ThreadDetailPage {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
-    .padding({ left: 16, right: 16, top: 18 })
-    .backgroundColor(Color.Transparent)
+    .padding(this.isCardLayout()
+      ? { left: ThreadCardLayout.SIDE_PADDING, right: ThreadCardLayout.SIDE_PADDING, top: 15, bottom: 16 }
+      : { left: ThreadCardLayout.FULL_BLEED_SIDE_PADDING, right: ThreadCardLayout.FULL_BLEED_SIDE_PADDING, top: 18 })
+    .borderRadius(this.isCardLayout() ? ThreadCardLayout.RADIUS : 0)
+    .backgroundColor(this.isCardLayout() ? BrandTheme.CARD : Color.Transparent)
   }
 
-  /** 回复区标题；数量来自详情模型 */
+  /** 回复区标题与筛选/排序条；左侧下拉切换「全部回复 / 只看楼主」，右侧切换「正序 / 倒序」（只看楼主同样支持正/倒序）。 */
   @Builder
   ReplySummary() {
     Row() {
-      Text(`共 ${this.displayedReplyCount()} 回复`)
-        .fontSize(15)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(AppTheme.TEXT_MAIN)
+      Row({ space: 5 }) {
+        Text(isOnlyAuthorSort(this.vm.sortType)
+          ? `只看楼主 ${this.displayedReplyCount()}`
+          : `全部回复 ${this.displayedReplyCount()}`)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(AppTheme.TEXT_MAIN)
+          .fontFeature('"tnum" 1')
+        SymbolGlyph($r('sys.symbol.satellite_map'))
+          .fontSize(15)
+          .fontColor([AppTheme.TEXT_SUB])
+      }
+      .height(34)
+      .padding({ right: 8 })
+      .alignItems(VerticalAlign.Center)
+      .accessibilityGroup(true)
+      .accessibilityText(isOnlyAuthorSort(this.vm.sortType)
+        ? '只看楼主，点击切换筛选' : '全部回复，点击切换筛选')
+      .id('thread-reply-filter-trigger')
+      .onClick((): void => {
+        this.replyFilterMenuOpen = !this.replyFilterMenuOpen;
+      })
+      .bindMenu(this.replyFilterMenuOpen, this.ReplyFilterMenu, {
+        placement: Placement.BottomLeft,
+        enableArrow: false,
+        mask: false,
+        borderRadius: 16,
+        targetSpace: LengthMetrics.vp(6),
+        systemMaterial: materialManager.officialOf(MaterialSlot.SHEET),
+        transition: popupMotion(),
+        onAppear: (): void => { this.replyFilterMenuVisible = true; },
+        onDisappear: (): void => {
+          const wasVisible: boolean = this.replyFilterMenuVisible;
+          this.replyFilterMenuVisible = false;
+          if (wasVisible && this.replyFilterMenuOpen) {
+            this.replyFilterMenuOpen = false;
+          }
+        }
+      })
+
       Blank()
         .layoutWeight(1)
-      Row() {
-        this.ReplySortSegment('热门', ReplySortType.HOT)
-        this.ReplySortSegment('正序', ReplySortType.ASC)
-        this.ReplySortSegment('倒序', ReplySortType.DESC)
-        this.ReplySortSegment('楼主', ReplySortType.ONLY_AUTHOR)
+
+      if (this.vm.isSwitchingSort) {
+        LoadingProgress()
+          .width(14)
+          .height(14)
+          .color(AppTheme.ACCENT)
+          .margin({ right: 6 })
       }
-      .padding(2)
-      .borderRadius(14)
-      .backgroundColor(AppTheme.SURFACE_MUTED)
+
+      Row({ space: 4 }) {
+        SymbolGlyph(isReverseReplySort(this.vm.sortType)
+          ? $r('sys.symbol.text_and_arrow_up')
+          : $r('sys.symbol.text_and_arrow_down'))
+          .fontSize(15)
+          .fontColor([AppTheme.TEXT_MAIN])
+        Text(isReverseReplySort(this.vm.sortType) ? '倒序' : '正序')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(AppTheme.TEXT_MAIN)
+      }
+      .height(34)
+      .padding({ left: 8, right: 2 })
+      .alignItems(VerticalAlign.Center)
+      .accessibilityGroup(true)
+      .accessibilityText(isReverseReplySort(this.vm.sortType)
+        ? '当前倒序，点击切换为正序' : '当前正序，点击切换为倒序')
+      .id('thread-reply-order-toggle')
+      .onClick((): void => {
+        const onlyAuthor: boolean = isOnlyAuthorSort(this.vm.sortType);
+        const reverse: boolean = isReverseReplySort(this.vm.sortType);
+        const nextSort: ReplySortType = onlyAuthor
+          ? (reverse ? ReplySortType.ONLY_AUTHOR : ReplySortType.ONLY_AUTHOR_DESC)
+          : (reverse ? ReplySortType.ASC : ReplySortType.DESC);
+        this.vm.switchReplySort(this.hostContext(), nextSort);
+      })
     }
     .width('100%')
     .id('thread-comments-summary')
-    .height(42)
+    .height(36)
     .alignItems(VerticalAlign.Center)
-    .margin({ top: 12, bottom: 12 })
+    .margin({ top: this.isCardLayout() ? 2 : 10, bottom: 2 })
     .padding({ left: 16, right: 16 })
-    .backgroundColor(AppTheme.BG)
+    .backgroundColor(this.isCardLayout() ? Color.Transparent : AppTheme.BG)
   }
 
-  /**
-   * 四项共用同一个胶囊容器，每项按文字和水平内边距自然撑开。
-   * 热门不受服务端支持（排序参数被静默忽略），点它只明确提示，不拿"按点赞数排当前页"伪造热门。
-   */
   @Builder
-  ReplySortSegment(label: string, type: ReplySortType) {
-    Text(label)
-      .fontSize(12)
-      .fontWeight(this.vm.sortType === type ? FontWeight.Medium : FontWeight.Normal)
-      .fontColor(this.vm.sortType === type ? AppTheme.TEXT_MAIN : AppTheme.TEXT_SUB)
-      .textAlign(TextAlign.Center)
-      .height(24)
-      .padding({ left: 9, right: 9 })
-      .borderRadius(12)
-      .backgroundColor(this.vm.sortType === type ? AppTheme.CARD : Color.Transparent)
-      .opacity(isReplySortSupported(type) ? 1 : 0.45)
-      .onClick(() => {
-        if (!isReplySortSupported(type)) {
-          this.getUIContext().getPromptAction().showToast({ message: unsupportedSortTip(type), duration: 2200 });
-          return;
-        }
-        this.vm.switchReplySort(this.hostContext(), type);
-      })
+  ReplyFilterMenu() {
+    Menu() {
+      MenuItem(this.ReplyFilterMenuRow('全部回复', !isOnlyAuthorSort(this.vm.sortType)))
+        .padding(0)
+        .onClick((): void => {
+          this.replyFilterMenuOpen = false;
+          if (isOnlyAuthorSort(this.vm.sortType)) {
+            const target: ReplySortType = isReverseReplySort(this.vm.sortType)
+              ? ReplySortType.DESC : ReplySortType.ASC;
+            this.vm.switchReplySort(this.hostContext(), target);
+          }
+        })
+      MenuItem(this.ReplyFilterMenuRow('只看楼主', isOnlyAuthorSort(this.vm.sortType)))
+        .padding(0)
+        .onClick((): void => {
+          this.replyFilterMenuOpen = false;
+          if (!isOnlyAuthorSort(this.vm.sortType)) {
+            const target: ReplySortType = isReverseReplySort(this.vm.sortType)
+              ? ReplySortType.ONLY_AUTHOR_DESC : ReplySortType.ONLY_AUTHOR;
+            this.vm.switchReplySort(this.hostContext(), target);
+          }
+        })
+    }
+    .width(156)
+    .radius(16)
+    .menuItemDivider({
+      strokeWidth: LengthMetrics.vp(0.5),
+      color: AppTheme.DIVIDER,
+      startMargin: LengthMetrics.vp(14),
+      endMargin: LengthMetrics.vp(14)
+    })
+  }
+
+  @Builder
+  ReplyFilterMenuRow(label: string, selected: boolean) {
+    Row() {
+      Text(label)
+        .fontSize(14.5)
+        .fontWeight(selected ? FontWeight.Medium : FontWeight.Regular)
+        .fontColor(selected ? AppTheme.ACCENT_DARK : AppTheme.TEXT_MAIN)
+        .layoutWeight(1)
+      if (selected) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(16)
+          .maxFontScale(1)
+          .fontColor([AppTheme.ACCENT])
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 16, right: 14, top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
   }
 
   /**
@@ -2760,18 +3079,26 @@ export struct ThreadDetailPage {
    */
   @Builder
   RichBody(item: PostItem, mainList: boolean = false, inCommentList: boolean = true) {
-    this.RichPieces(item.contents, COMMENT_BODY_SIZE, 24, AppTheme.COMMENT_BODY, 9, mainList, true,
+    this.RichPieces(item.contents, COMMENT_BODY_SIZE, COMMENT_BODY_LINE_HEIGHT, AppTheme.COMMENT_BODY, 9, mainList, true,
       inCommentList, inCommentList ? this.commentImageWidth() : 0)
   }
 
-  /** 主帖正文图片可用宽度：页面左右各 16vp */
-  private mainImageWidth(): number {
-    return this.screenWvp > 0 ? this.screenWvp - 32 : 0;
+  private cardHorizontalInset(): number {
+    return (ThreadCardLayout.CARD_OUTER_MARGIN + ThreadCardLayout.SIDE_PADDING) * 2;
   }
 
-  /** 评论正文图片可用宽度：左右各 16vp + 头像 36vp + 头像与正文间距 12vp */
+  /** 主帖正文图片可用宽度：通栏左右各 16vp；卡片外距 16 + 内距 14 */
+  private mainImageWidth(): number {
+    const w: number = this.effectiveDetailWidthVp();
+    return w > 0
+      ? Math.max(0, w - (this.isCardLayout() ? this.cardHorizontalInset() : ThreadCardLayout.FULL_BLEED_SIDE_PADDING * 2))
+      : 0;
+  }
+
+  /** 评论正文图片可用宽度：通栏扣头像列 80vp；卡片无正文左缩进，仅扣外距 16 + 内距 14 */
   private commentImageWidth(): number {
-    return this.screenWvp > 0 ? this.screenWvp - 80 : 0;
+    const w: number = this.effectiveDetailWidthVp();
+    return w > 0 ? Math.max(0, w - (this.isCardLayout() ? this.cardHorizontalInset() : 80)) : 0;
   }
 
   /**
@@ -2783,9 +3110,10 @@ export struct ThreadDetailPage {
     return this.commentImageWidth();
   }
 
-  /** 详情面板内图片可用宽度：面板左右各 14+16vp + 头像 32vp + 间距 10vp */
+  /** 详情面板内图片可用宽度：半屏抽屉扣头像列 86vp；全页卡片基于容器宽扣减卡片外内距 */
   private sheetImageWidth(): number {
-    return this.screenWvp > 0 ? this.screenWvp - 86 : 0;
+    const w: number = this.rawContainerWidthVp();
+    return w > 0 ? Math.max(0, w - (this.isCardLayout() ? this.cardHorizontalInset() : 86)) : 0;
   }
 
   /** 富文本片段渲染：文本块流式排布，图片块独占一行 */
@@ -2919,6 +3247,7 @@ export struct ThreadDetailPage {
             columns: this.gridColumns(block.images.length, true),
             contentWidth: this.gridContentWidth(widthHint),
             density: this.screenDensity,
+            imageGap: this.preferredGridGap(),
             transitionGallery: gallery,
             showTotalLabel: false,
             onOpen: (): void => {
@@ -2940,6 +3269,7 @@ export struct ThreadDetailPage {
             total: block.images.length,
             contentWidth: this.gridContentWidth(widthHint),
             density: this.screenDensity,
+            imageGap: this.preferredGridGap(),
             transitionGallery: gallery,
             onOpen: (): void => {
               const index: number = this.gridViewerIndex(pieces, block, i);
@@ -2953,9 +3283,14 @@ export struct ThreadDetailPage {
     }
   }
 
-  /** 图格间距：与首页卡片同一口径，按内容宽和列数收缩 */
+  private preferredGridGap(): number {
+    return this.isCardLayout() ? CARD_IMAGE_GAP : FULL_BLEED_IMAGE_GAP;
+  }
+
+  /** 图格间距：卡片 6vp、通栏 4vp，随内容宽和列数收缩 */
   private gridGap(widthHint: number, total: number, all: boolean): number {
-    return modernFeedGapForColumns(this.gridContentWidth(widthHint), this.gridColumns(total, all));
+    return modernFeedGapForColumns(this.gridContentWidth(widthHint), this.gridColumns(total, all),
+      this.preferredGridGap());
   }
 
   /** 方阵列数：全量模式看真实张数，收口模式看实际露出的张数 */
@@ -3050,6 +3385,7 @@ export struct ThreadDetailPage {
       Text(this.vm.subState(item.pid).expanded ? '收起回复' : `${item.subPostCount} 条回复`)
         .fontSize(13)
         .fontColor(AppTheme.ACCENT_DARK)
+        .fontFeature('"tnum" 1')
       Blank()
         .layoutWeight(1)
       Text(this.vm.subState(item.pid).expanded ? '⌃' : '⌄')
@@ -3093,6 +3429,7 @@ export struct ThreadDetailPage {
           Text(`查看 ${item.subPostCount} 条回复 ›`)
             .fontSize(14)
             .fontColor(AppTheme.ACCENT_DARK)
+            .fontFeature('"tnum" 1')
             .padding({ top: 5, bottom: 4 })
             .onClick(() => {
               this.openSubDetailByPid(item.pid);
@@ -3142,6 +3479,7 @@ export struct ThreadDetailPage {
             Text(sub.timeText)
               .fontSize(11)
               .fontColor(AppTheme.TEXT_SUB)
+              .fontFeature('"tnum" 1')
           }
         }
         .layoutWeight(1)
@@ -3261,13 +3599,13 @@ export struct ThreadDetailPage {
         : $r('sys.symbol.hand_thumbsup'), `${this.mainLikeCount()}`, 'like', '点赞', (): void => {
         this.popupMenuShow = false;
         this.toggleMainLike();
-      });
+      }, this.mainLikeEffectTrigger);
     } else if (index === 3) {
       this.PopupMenuItem(this.vm.collected ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'),
         this.popupCount(this.vm.detail.collectCount), 'collect', this.vm.collected ? '取消收藏，累计收藏' : '收藏，累计收藏', (): void => {
         this.popupMenuShow = false;
         this.toggleMainStore();
-      });
+      }, this.mainStoreEffectTrigger);
     } else if (index === 4) {
       this.PopupMenuItem($r('sys.symbol.share'), this.popupCount(this.vm.detail.shareCount), 'share', '分享', (): void => {
         this.popupMenuShow = false;
@@ -3279,13 +3617,14 @@ export struct ThreadDetailPage {
   private popupCount(count: number): string { return count >= 0 ? `${count}` : '—'; }
 
   @Builder
-  PopupMenuItem(icon: Resource, label: string, action: string, description: string, onTap: () => void) {
+  PopupMenuItem(icon: Resource, label: string, action: string, description: string, onTap: () => void,
+    bounceTrigger: number = -1) {
     Stack() {
       GlassCircleButton({
         diameter: THREAD_ACTION_BUTTON_SIZE,
         slot: MaterialSlot.BOTTOM_BAR,
         useCustomIcon: true,
-        customIcon: (): void => { this.PopupActionContent(icon, label); }
+        customIcon: (): void => { this.PopupActionContent(icon, label, bounceTrigger); }
       }).hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
     }
     .width(THREAD_ACTION_BUTTON_SIZE).height(THREAD_ACTION_BUTTON_SIZE)
@@ -3293,15 +3632,20 @@ export struct ThreadDetailPage {
     .id(`thread-popup-${action}`)
     .accessibilityGroup(true)
     .accessibilityText(action === 'reply' ? description : `${description} ${label}`)
+    .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
     .onClick((): void => { onTap(); })
   }
 
   @Builder
-  PopupActionContent(icon: Resource, label: string) {
+  PopupActionContent(icon: Resource, label: string, bounceTrigger: number = -1) {
     Column({ space: 1 }) {
       SymbolGlyph(icon).fontSize(21).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
+        .symbolEffect(bounceTrigger >= 0 ? motionLikeBounceEffect() : new SymbolEffect(),
+          bounceTrigger >= 0 ? bounceTrigger : 0)
       Text(label).fontSize(12).maxFontScale(1).fontColor(AppTheme.TEXT_MAIN)
+        .fontFeature('"tnum" 1')
         .width(44).maxLines(1).minFontSize(8).maxFontSize(12).textAlign(TextAlign.Center)
+        .contentTransition(motionConfig.numericTransition(label))
     }
     .justifyContent(FlexAlign.Center)
     .width(THREAD_ACTION_BUTTON_SIZE).height(THREAD_ACTION_BUTTON_SIZE)
@@ -3326,8 +3670,15 @@ export struct ThreadDetailPage {
     .width(Math.max(240, this.popupViewportWidth - 24)).height(56).borderRadius(28).clip(false)
     .margin({ bottom: BOTTOM_BAR_BOTTOM_MARGIN })
     .id('paper-thread-action-bar')
-    .hitTestBehavior(this.viewerUrl.length === 0 ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
-    .accessibilityLevel(this.viewerUrl.length === 0 ? 'auto' : 'no-hide-descendants')
+    .visibility(this.showReply || this.showSubSheet ? Visibility.Hidden : Visibility.Visible)
+    .opacity(this.bottomBarHiddenByScroll() ? 0 : 1)
+    .translate({ y: this.bottomBarHiddenByScroll() ? 96 : 0 })
+    .animation(motionConfig.standardParam())
+    .hitTestBehavior(this.showReply || this.showSubSheet || this.bottomBarHiddenByScroll()
+      ? HitTestMode.None
+      : (this.viewerUrl.length === 0 ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS))
+    .accessibilityLevel(this.showReply || this.showSubSheet || this.bottomBarHiddenByScroll() || this.viewerUrl.length > 0
+      ? 'no-hide-descendants' : 'auto')
   }
 
   @Builder
@@ -3384,18 +3735,27 @@ export struct ThreadDetailPage {
       right: BOTTOM_BAR_SIDE_MARGIN,
       bottom: BOTTOM_BAR_BOTTOM_MARGIN
     })
-    .hitTestBehavior(this.viewerUrl.length === 0 ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
-    .accessibilityLevel(this.viewerUrl.length === 0 ? 'auto' : 'no-hide-descendants')
+    .visibility(this.showReply || this.showSubSheet ? Visibility.Hidden : Visibility.Visible)
+    .opacity(this.bottomBarHiddenByScroll() ? 0 : 1)
+    .translate({ y: this.bottomBarHiddenByScroll() ? 96 : 0 })
+    .animation(motionConfig.standardParam())
+    .hitTestBehavior(this.showReply || this.showSubSheet || this.bottomBarHiddenByScroll()
+      ? HitTestMode.None
+      : (this.viewerUrl.length === 0 ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS))
+    .accessibilityLevel(this.showReply || this.showSubSheet || this.bottomBarHiddenByScroll() || this.viewerUrl.length > 0
+      ? 'no-hide-descendants' : 'auto')
   }
 
-  /** 弹出式按钮的位置、触摸与握姿由独立组件管理。 */
+  /** 弹出式按钮的位置、触摸与握姿由独立组件管理；不外挂通用属性，避免 ArkUI 生成的全屏 __Common__ 节点吞掉列表滑动。 */
   @Builder
   PopupActionBar() {
     ThreadPopupButton({
       viewportWidth: this.popupViewportWidth,
       viewportHeight: this.popupViewportHeight,
       topInset: this.titleBarH,
-      active: this.pageVisible && !this.showMore && !this.showCommentPermission && this.viewerUrl.length === 0,
+      active: this.pageVisible && !this.showMore && !this.showCommentPermission &&
+        this.viewerUrl.length === 0 && !this.showReply && !this.showSubSheet,
+      hiddenByOverlay: this.showReply || this.showSubSheet,
       open: this.popupMenuShow,
       onOpenChange: (open: boolean): void => { this.popupMenuShow = open; },
       action: (index: number): void => { this.PopupActionAt(index); }
@@ -3408,23 +3768,25 @@ export struct ThreadDetailPage {
    */
   @Builder
   BottomLikeAction() {
-    Column({ space: 1 }) {
-      SymbolGlyph(this.mainLiked() ? $r('sys.symbol.hand_thumbsup_fill')
-        : $r('sys.symbol.hand_thumbsup'))
-        .fontSize(22)
-        .fontColor([visualThemeStore.isPaper ? (this.mainLiked() ? BrandTheme.EMPHASIS : AppTheme.FLOAT_BAR_FG) :
-          (this.mainLiked() ? AppTheme.ACCENT : AppTheme.TEXT_MAIN)])
-      Text(this.mainLikeCount() > 0 ? `${this.mainLikeCount()}` : '点赞')
-        .fontSize(10)
-        .fontColor(this.mainLiked() ? (visualThemeStore.isPaper ? BrandTheme.EMPHASIS : AppTheme.ACCENT)
-          : (visualThemeStore.isPaper ? AppTheme.FLOAT_BAR_FG : AppTheme.TEXT_SUB))
-    }
-    .layoutWeight(1)
-    .constraintSize({ minHeight: visualThemeStore.isPaper ? 44 : 0 })
-    .justifyContent(FlexAlign.Center)
-    .onClick(() => {
-      this.toggleMainLike();
+    PostLikeButton({
+      liked: this.mainLiked(),
+      count: this.mainLikeCount(),
+      resetKey: `${this.vm.detail.tid}`,
+      vertical: true,
+      itemGap: 1,
+      iconSize: 22,
+      textSize: 10,
+      zeroText: '点赞',
+      activeIconColor: visualThemeStore.isPaper ? BrandTheme.EMPHASIS : AppTheme.ACCENT,
+      inactiveIconColor: visualThemeStore.isPaper ? AppTheme.FLOAT_BAR_FG : AppTheme.TEXT_MAIN,
+      activeTextColor: visualThemeStore.isPaper ? BrandTheme.EMPHASIS : AppTheme.ACCENT,
+      inactiveTextColor: visualThemeStore.isPaper ? AppTheme.FLOAT_BAR_FG : AppTheme.TEXT_SUB,
+      minTapHeight: visualThemeStore.isPaper ? 44 : 0,
+      onToggle: (): void => {
+        this.toggleMainLike(false);
+      }
     })
+      .layoutWeight(1)
   }
 
   /** 底栏点赞态：主帖定位不到时按未点赞渲染（不猜） */
@@ -3449,6 +3811,7 @@ export struct ThreadDetailPage {
       SymbolGlyph(this.vm.collected ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'))
         .fontSize(22)
         .fontColor([visualThemeStore.isPaper ? (this.vm.collected ? BrandTheme.GOLD : AppTheme.FLOAT_BAR_FG) : (this.vm.collected ? AppTheme.ACCENT : AppTheme.TEXT_MAIN)])
+        .symbolEffect(motionLikeBounceEffect(), this.mainStoreEffectTrigger)
       Text(this.vm.collected ? '已收藏' : '收藏')
         .fontSize(10)
         .fontColor(visualThemeStore.isPaper ? (this.vm.collected ? BrandTheme.GOLD : AppTheme.FLOAT_BAR_FG) : AppTheme.COMMENT_ACTION)
@@ -3456,6 +3819,7 @@ export struct ThreadDetailPage {
     .layoutWeight(1)
     .constraintSize({ minHeight: visualThemeStore.isPaper ? 44 : 0 })
     .justifyContent(FlexAlign.Center)
+    .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
     .onClick(() => {
       this.toggleMainStore();
     })
@@ -3466,6 +3830,10 @@ export struct ThreadDetailPage {
    * 交互与 `toggleLike` 同构：VM 返回非空文案时 toast，成功保持静默（文案已变）。
    */
   private toggleMainStore(): void {
+    haptics.tapLight();
+    if (!this.vm.collected) {
+      this.mainStoreEffectTrigger += 1;
+    }
     this.vm.toggleStore(this.hostContext()).then((reason: string) => {
       if (reason.length > 0) {
         this.getUIContext().getPromptAction().showToast({ message: reason, duration: 1800 });
@@ -3482,11 +3850,14 @@ export struct ThreadDetailPage {
         .fontColor([visualThemeStore.isPaper ? AppTheme.FLOAT_BAR_FG : AppTheme.TEXT_MAIN])
       Text(`${this.displayedReplyCount()}`)
         .fontSize(10)
+        .fontFeature('"tnum" 1')
         .fontColor(visualThemeStore.isPaper ? AppTheme.FLOAT_BAR_FG : AppTheme.TEXT_SUB)
+        .contentTransition(motionConfig.numericTransition(`${this.displayedReplyCount()}`))
     }
     .layoutWeight(1)
     .constraintSize({ minHeight: visualThemeStore.isPaper ? 44 : 0 })
     .justifyContent(FlexAlign.Center)
+    .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
     .onClick(() => {
 
       this.jumpToReplies();
@@ -3506,6 +3877,7 @@ export struct ThreadDetailPage {
     .layoutWeight(1)
     .constraintSize({ minHeight: visualThemeStore.isPaper ? 44 : 0 })
     .justifyContent(FlexAlign.Center)
+    .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
     .onClick(() => {
       onTap();
     })

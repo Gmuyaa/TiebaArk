@@ -1,5 +1,4 @@
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionDuration, motionSpringCurve } from '../common/appearance/MotionPolicy';
+import { motionConfig, motionDuration } from '../common/appearance/MotionPolicy';
 /**
  * 首页与设置预览共用。四套样式：当前样式（委托 `HomeChannelPills`）/ 悬浮双岛 /
  * 一体玻璃 / 轻盈标签；后三套的几何与材质配方都集中在本文件顶部，模糊来自各自
@@ -15,6 +14,7 @@ import {
   DEFAULT_HOME_TOP_NAV_STYLE, HomeTopNavStyle, homeTopNavRowHeight, homeTopNavScrollTarget
 } from '../common/appearance/HomeTopNavStyle';
 import { HomeChannelPills } from './HomeChannelPills';
+import { GlassCircleButton } from './GlassCircleButton';
 
 const CHANNEL_LABELS: string[] = ['关注', '推荐', '热榜'];
 
@@ -50,8 +50,6 @@ const ISLAND_FILL_INSET: number = ISLAND_PAD;
 const ISLAND_SLOT_MIN: number = 48;
 /** 频道文字左右呼吸（槽位内，不是 Text 的 padding） */
 const ISLAND_SLOT_BREATH: number = 6;
-
-const ISLAND_ANIM_MS: number = 200;
 
 const ISLAND_SEARCH_ICON: number = 22;
 /**
@@ -306,7 +304,7 @@ export struct HomeTopNav {
         .backgroundColor(AppTheme.ACCENT_LIGHT)
         .margin({ top: (this.itemHeight() - ISLAND_INNER_H) / 2 })
         .translate({ x: this.islandFillX() })
-        .animation({ duration: motionDuration(ISLAND_ANIM_MS, MotionEffect.MOVE), curve: Curve.EaseInOut })
+        .animation(motionConfig.responsiveParam())
     } else {
       Row()
         .width(kind === FILL_LINE ? 14 : this.channelWidth(this.selectedIndex()))
@@ -319,7 +317,7 @@ export struct HomeTopNav {
           : (this.itemHeight() - SELECTED_H) / 2 })
         .translate({ x: this.selectedX() + (kind === FILL_LINE
           ? (this.channelWidth(this.selectedIndex()) - 14) / 2 : 0) })
-        .animation({ duration: motionDuration(200, MotionEffect.MOVE), curve: Curve.EaseInOut })
+        .animation(motionConfig.responsiveParam())
     }
   }
 
@@ -493,6 +491,193 @@ export struct HomeTopNav {
     this.SearchGlyph()
   }
 
+  private selectedChannelIndex(): number {
+    const idx: number = CHANNEL_LABELS.indexOf(this.selectedChannel);
+    return idx >= 0 ? idx : 1;
+  }
+
+  /** 1. 杂志大字号排版（Editorial）：当前频道放大为粗体大标题，右侧圆形搜索 */
+  @Builder
+  EditorialContent() {
+    Row() {
+      Row({ space: 18 }) {
+        ForEach(CHANNEL_LABELS, (label: string) => {
+          Text(label)
+            .fontSize(this.selectedChannel === label ? 26 : 16)
+            .fontWeight(this.selectedChannel === label ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.selectedChannel === label ? AppTheme.TEXT_MAIN : AppTheme.TEXT_MUTED)
+            .lineHeight(this.selectedChannel === label ? 32 : 24)
+            .animation(motionConfig.responsiveParam())
+            .accessibilityText(label)
+            .accessibilitySelected(this.selectedChannel === label)
+            .onClick((): void => { this.onSelectChannel(label); })
+        }, (label: string) => `ed-${label}`)
+      }
+      .alignItems(VerticalAlign.Bottom)
+
+      Blank()
+
+      GlassCircleButton({
+        symbol: $r('sys.symbol.magnifyingglass'),
+        diameter: 38,
+        iconSize: 18,
+        slot: MaterialSlot.BOTTOM_BAR,
+        accessibilityLabel: '搜索',
+        onTap: (): void => { this.onSearch(); }
+      })
+    }
+    .width('100%')
+    .height(this.rowHeight())
+    .alignItems(VerticalAlign.Center)
+  }
+
+  /** 流派 2 频道下拉菜单 */
+  @Builder
+  ChannelDropdownMenu() {
+    Menu() {
+      ForEach(CHANNEL_LABELS, (label: string) => {
+        MenuItem({
+          content: label,
+          symbolEndIcon: this.selectedChannel === label ? undefined : undefined
+        })
+          .selected(this.selectedChannel === label)
+          .onClick((): void => { this.onSelectChannel(label); })
+      }, (label: string) => `dd-${label}`)
+    }
+  }
+
+  /** 2. 大标题下拉切换（Hero Dropdown）：左上角大标题+箭头下拉切频道，右侧圆形搜索 */
+  @Builder
+  HeroDropdownContent() {
+    Row() {
+      Row({ space: 6 }) {
+        Text(this.selectedChannel)
+          .fontSize(26)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(AppTheme.TEXT_MAIN)
+          .lineHeight(32)
+        Row() {
+          SymbolGlyph($r('sys.symbol.chevron_down'))
+            .fontSize(12)
+            .maxFontScale(1)
+            .fontColor([AppTheme.TEXT_SUB])
+        }
+        .width(22)
+        .height(22)
+        .borderRadius(11)
+        .backgroundColor(AppTheme.SURFACE_MUTED)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+      }
+      .alignItems(VerticalAlign.Center)
+      .padding({ top: 4, bottom: 4, right: 6 })
+      .accessibilityGroup(true)
+      .accessibilityText(`切换频道，当前${this.selectedChannel}`)
+      .bindMenu(this.ChannelDropdownMenu())
+
+      Blank()
+
+      GlassCircleButton({
+        symbol: $r('sys.symbol.magnifyingglass'),
+        diameter: 38,
+        iconSize: 18,
+        slot: MaterialSlot.BOTTOM_BAR,
+        accessibilityLabel: '搜索',
+        onTap: (): void => { this.onSearch(); }
+      })
+    }
+    .width('100%')
+    .height(this.rowHeight())
+    .alignItems(VerticalAlign.Center)
+  }
+
+  /** 居中三段玻璃微胶囊（与底栏同款 BOTTOM_BAR 材质） */
+  @Builder
+  CompactSegmentPill(pillWidth: number) {
+    Stack({ alignContent: Alignment.Start }) {
+      MaterialTabs({ slot: MaterialSlot.BOTTOM_BAR, barHeight: 38, barWidth: pillWidth })
+        .width(pillWidth)
+        .height(38)
+        .borderRadius(19)
+        .hitTestBehavior(HitTestMode.None)
+
+      Stack({ alignContent: Alignment.Start }) {
+        Row()
+          .width((pillWidth - 8) / 3)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(AppTheme.ACCENT_LIGHT)
+          .translate({ x: this.selectedChannelIndex() * ((pillWidth - 8) / 3), y: 0 })
+          .animation(motionConfig.responsiveParam())
+          .hitTestBehavior(HitTestMode.None)
+
+        Row() {
+          ForEach(CHANNEL_LABELS, (label: string) => {
+            Row() {
+              Text(label)
+                .fontSize(13.5)
+                .fontWeight(this.selectedChannel === label ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(this.selectedChannel === label ? AppTheme.ACCENT : AppTheme.TEXT_SUB)
+            }
+            .layoutWeight(1)
+            .height(30)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .accessibilityGroup(true)
+            .accessibilityText(label)
+            .accessibilitySelected(this.selectedChannel === label)
+            .onClick((): void => { this.onSelectChannel(label); })
+          }, (label: string) => `seg-${label}`)
+        }
+        .width('100%')
+      }
+      .width(pillWidth)
+      .height(38)
+      .padding({ left: 4, right: 4 })
+    }
+    .width(pillWidth)
+    .height(38)
+    .borderRadius(19)
+  }
+
+  /** 3. 搜索下沉底栏 + 顶部纯居中微胶囊（iOS 26） */
+  @Builder
+  BottomSearchIslandContent() {
+    Row() {
+      this.CompactSegmentPill(204)
+    }
+    .width('100%')
+    .height(this.rowHeight())
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  /** 4. 居中玻璃微胶囊 + 右侧搜索球（无头像） */
+  @Builder
+  BalancedIslandContent() {
+    Stack({ alignContent: Alignment.Center }) {
+      this.CompactSegmentPill(194)
+
+      Row() {
+        Blank()
+        GlassCircleButton({
+          symbol: $r('sys.symbol.magnifyingglass'),
+          diameter: 38,
+          iconSize: 17,
+          slot: MaterialSlot.BOTTOM_BAR,
+          accessibilityLabel: '搜索',
+          onTap: (): void => { this.onSearch(); }
+        })
+      }
+      .width('100%')
+      .height(this.rowHeight())
+      .alignItems(VerticalAlign.Center)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+    .width('100%')
+    .height(this.rowHeight())
+  }
+
   build() {
     if (this.style === HomeTopNavStyle.UNDERLINE || this.style === HomeTopNavStyle.BG_HIGHLIGHT) {
       /*
@@ -518,6 +703,14 @@ export struct HomeTopNav {
               this.FloatingIslandsContent()
             } else if (this.style === HomeTopNavStyle.UNIFIED_GLASS) {
               this.UnifiedGlassContent()
+            } else if (this.style === HomeTopNavStyle.EDITORIAL) {
+              this.EditorialContent()
+            } else if (this.style === HomeTopNavStyle.HERO_DROPDOWN) {
+              this.HeroDropdownContent()
+            } else if (this.style === HomeTopNavStyle.BOTTOM_SEARCH_ISLAND) {
+              this.BottomSearchIslandContent()
+            } else if (this.style === HomeTopNavStyle.BALANCED_ISLAND) {
+              this.BalancedIslandContent()
             } else {
               this.LightLabelsContent()
             }
@@ -543,11 +736,9 @@ export struct HomeTopNav {
       .alignItems(VerticalAlign.Center)
       .scale({ x: this.hidden ? 0.04 : 1, y: this.hidden ? 0.04 : 1,
         centerX: '50%', centerY: 0 })
-      .animation({ duration: motionDuration(this.hidden ? 300 : 440, MotionEffect.SCALE), curve: motionSpringCurve(MotionEffect.SCALE) })
       .translate({ y: this.hidden ? -this.rowHeight() - 10 : 0 })
-      .animation({ duration: motionDuration(this.hidden ? 300 : 440, MotionEffect.MOVE), curve: motionSpringCurve() })
       .opacity(this.hidden ? 0 : 1)
-      .animation({ duration: motionDuration(this.hidden ? 300 : 440, MotionEffect.FADE), curve: motionSpringCurve(MotionEffect.FADE) })
+      .animation(motionConfig.standardParam())
       // 隐藏后不留可点击的透明区域：整行退出命中测试，手势落到下层内容
       .hitTestBehavior(this.hidden ? HitTestMode.None : HitTestMode.Default)
     }

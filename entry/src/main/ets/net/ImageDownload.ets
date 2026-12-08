@@ -2,7 +2,9 @@
 import { HttpClient, HttpResult } from './HttpClient';
 
 /** 贴吧图片 CDN 与主站同一套 UA 约定（空 UA 会被拦） */
-const IMAGE_UA: string = 'bdtb for Android 12.64.1.1';
+import { TiebaClientProfile } from './TiebaClientProfile';
+
+const IMAGE_UA: string = TiebaClientProfile.USER_AGENT;
 const MAX_IMAGE_BYTES: number = 24 * 1024 * 1024;
 
 export async function fetchImageBytes(url: string): Promise<Uint8Array> {

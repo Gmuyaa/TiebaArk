@@ -12,11 +12,11 @@ export struct TaggedThreadText {
   @Param labels: string[] = [];
   /** 吧内帖子所属的独立分区前缀（如「闲聊&求助」）；仅吧内卡片传入，展示为「分区 | 标题」。 */
   @Param prefix: string = '';
-  @Param textSize: number = 16;
-  @Param lineSize: number = 24;
-  @Param weight: FontWeight = FontWeight.Bold;
+  @Param textSize: number = 17;
+  @Param lineSize: number = 23;
+  @Param weight: number | FontWeight = 600;
   @Param textColor: ResourceColor | undefined = undefined;
-  @Param lines: number = 3;
+  @Param lines: number = 2;
   @Param fillPinned: boolean = true;
 
   private fontRatio(): number {

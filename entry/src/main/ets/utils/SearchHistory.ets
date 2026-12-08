@@ -9,6 +9,12 @@ const KEY_HISTORY: string = 'words';
 /** 历史上限。超出后从最旧的（尾部）开始淘汰 */
 export const SEARCH_HISTORY_MAX: number = 50;
 
+/** 搜索页与结果页共享当前输入草稿，避免返回时搜索栏状态割裂。 */
+export class SearchDraftState {
+  static text: string = '';
+  static dirty: boolean = false;
+}
+
 function sanitize(word: string): string {
   return word.trim();
 }
@@ -52,6 +58,20 @@ export async function addSearchHistory(context: common.UIAbilityContext, word: s
     await store.flush();
   } catch {
     // 写失败不影响搜索本身：本次会话内界面仍有 updated，下次启动历史可能少一条
+  }
+  return updated;
+}
+
+export async function removeSearchHistory(context: common.UIAbilityContext, word: string): Promise<string[]> {
+  const clean: string = sanitize(word);
+  const history: string[] = await loadSearchHistory(context);
+  const updated: string[] = history.filter((item: string): boolean => item !== clean);
+  try {
+    const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
+    await store.put(KEY_HISTORY, updated.length > 0 ? JSON.stringify(updated) : '');
+    await store.flush();
+  } catch {
+    // 写失败不影响本次会话更新
   }
   return updated;
 }

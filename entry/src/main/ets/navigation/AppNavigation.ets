@@ -3,7 +3,10 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DirectoryKind } from '../model/PageDirectory';
+import { getForumAvatar } from '../model/ForumAvatarStore';
 import { ForumTab } from '../model/ThreadList';
+import { UserProfileInfo } from '../model/UserProfile';
+import { addForumVisit } from '../utils/BrowseHistory';
 
 /** 路由名注册表。只登记真实有 Shared 消费者的页面；测试页继续用 debug 常量 */
 export class AppRoute {
@@ -16,6 +19,7 @@ export class AppRoute {
   static readonly MY_LIST_PAGE: string = 'MyListPage';
   static readonly HOT_TOPIC_PAGE: string = 'HotTopicPage';
   static readonly USER_PAGE: string = 'UserPage';
+  static readonly PROFILE_EDIT_PAGE: string = 'ProfileEditPage';
   static readonly DIRECTORY_PAGE: string = 'DirectoryPage';
   static readonly FORUM_MEMBER_PAGE: string = 'ForumMemberPage';
   static readonly NOTIFY_LIST_PAGE: string = 'NotifyListPage';
@@ -72,6 +76,10 @@ export interface UserPageParams {
   name?: string;
 }
 
+export interface ProfileEditParams {
+  profile?: UserProfileInfo;
+}
+
 /**
  * 通知列表页（F-01）的唯一路由参数。
  *
@@ -100,6 +108,7 @@ export interface DirectoryPageParams {
   id: number;
   title?: string;
   forumName?: string;
+  fromForum?: boolean;
 }
 
 /**
@@ -143,6 +152,13 @@ export class NavigationService {
     NavigationService.stack.pushPathByName(AppRoute.USER_PAGE, params);
   }
 
+  static openProfileEdit(params?: ProfileEditParams): void {
+    if (NavigationService.stack === null) {
+      hilog.error(0x0, TAG, 'openProfileEdit failed: stack not set'); return;
+    }
+    NavigationService.stack.pushPathByName(AppRoute.PROFILE_EDIT_PAGE, params ?? null);
+  }
+
   static openDirectory(params: DirectoryPageParams): void {
     if (NavigationService.stack === null) {
       hilog.error(0x0, TAG, 'openDirectory failed: stack not set'); return;
@@ -171,8 +187,13 @@ export class NavigationService {
       return;
     }
     const name: string = params.forumName !== undefined ? params.forumName.trim() : '';
-    if (name.length > 0 && NavigationService.hostContext !== null && NavigationService.forumPrefetcher !== null) {
-      NavigationService.forumPrefetcher(NavigationService.hostContext, name);
+    if (name.length > 0 && NavigationService.hostContext !== null) {
+      const context: common.UIAbilityContext = NavigationService.hostContext;
+      // 足迹以点击时刻为准（顺序=点击顺序），不依赖吧页生命周期；缺头像由足迹列表的补图通道自愈。
+      void addForumVisit(context, name, getForumAvatar(name));
+      if (NavigationService.forumPrefetcher !== null) {
+        NavigationService.forumPrefetcher(context, name);
+      }
     }
     stack.pushPathByName(AppRoute.FORUM_PAGE, params);
   }

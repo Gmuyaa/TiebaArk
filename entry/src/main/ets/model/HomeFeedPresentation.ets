@@ -95,10 +95,13 @@ export function previewRowHeight(boxHeights: number[]): number {
 export const PREVIEW_ROW_H: number = 200;
 export const PREVIEW_SINGLE_MAX_H: number = 280;
 export const PREVIEW_MULTI_MAX_W: number = 240;
-export const PREVIEW_GAP: number = 8;
+export const CARD_IMAGE_GAP: number = 6;
+export const FULL_BLEED_IMAGE_GAP: number = 4;
+export const PREVIEW_GAP: number = CARD_IMAGE_GAP;
 export const PREVIEW_RADIUS: number = 9;
-/** 长图判定：显式标记，或宽高比小于该值（沿用既有口径） */
-export const PREVIEW_LONG_RATIO: number = 0.4;
+/** 长图判定：显式标记，或高宽比大于 `PREVIEW_LONG_HEIGHT_RATIO`（宽高比小于 `PREVIEW_LONG_RATIO`） */
+export const PREVIEW_LONG_HEIGHT_RATIO: number = 2.7;
+export const PREVIEW_LONG_RATIO: number = 1 / PREVIEW_LONG_HEIGHT_RATIO;
 
 export const BODY_SINGLE_MAX_H: number = 460;
 export const BODY_RADIUS: number = 9;

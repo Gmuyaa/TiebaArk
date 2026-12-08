@@ -7,7 +7,6 @@ import { formatForumCount } from '../model/UserProfile';
 import { ForumHeaderVM } from '../viewmodel/ForumHeaderVM';
 import { cachedForumAvatar } from '../viewmodel/ForumReadCache';
 import { ForumAvatarImage, forumAvatarRadius } from './ForumAvatarImage';
-import { ForumActionButton } from './ForumActionButton';
 import { ForegroundRefresh, foregroundRefresh } from '../viewmodel/ForegroundRefresh';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
@@ -117,6 +116,67 @@ export struct ForumIdentity {
   private showIntroduction(): boolean {
     return this.vm.followKnown() && (!this.vm.follows() || this.vm.followPending());
   }
+
+  private heroActionIsMuted(): boolean {
+    return this.vm.buttonCompleted() || this.vm.buttonLabel().startsWith('重试');
+  }
+
+  private heroActionBg(): ResourceColor {
+    return this.heroActionIsMuted() ? '#33FFFFFF' : AppTheme.ACCENT;
+  }
+
+  private heroActionFg(): ResourceColor {
+    return this.heroActionIsMuted() ? '#E6FFFFFF' : '#FFFFFF';
+  }
+
+  @Builder
+  HeroActionButton() {
+    Column() {
+      Row({ space: 4 }) {
+        if (this.vm.buttonBusy()) {
+          LoadingProgress().width(12).height(12).color(this.heroActionFg()).accessibilityLevel('no')
+        } else {
+          SymbolGlyph(this.vm.buttonLabel().startsWith('重试')
+            ? $r('sys.symbol.arrow_clockwise')
+            : (this.vm.buttonCompleted()
+              ? $r('sys.symbol.checkmark')
+              : (this.vm.buttonIsSign() ? $r('sys.symbol.calendar') : $r('sys.symbol.plus'))))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor([this.heroActionFg()])
+            .accessibilityLevel('no')
+        }
+        Text(this.vm.buttonLabel())
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.heroActionFg())
+          .maxLines(1)
+      }
+      .constraintSize({ minWidth: 74 })
+      .height(FORUM_HERO_ACTION_LAYOUT_H)
+      .padding({ left: 10, right: 10 })
+      .borderRadius(FORUM_HERO_ACTION_LAYOUT_H / 2)
+      .backgroundColor(this.heroActionBg())
+      .border(this.heroActionIsMuted() ? { width: 0.5, color: '#4DFFFFFF' } : { width: 0, color: Color.Transparent })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+    }
+    .constraintSize({ minHeight: FORUM_HERO_ACTION_LAYOUT_H })
+    .justifyContent(FlexAlign.Center)
+    .flexShrink(0)
+    .responseRegion({ x: 0, y: (FORUM_HERO_ACTION_LAYOUT_H - 44) / 2, width: '100%', height: 44 })
+    .accessibilityGroup(true)
+    .accessibilityText(`${this.forumName}，${this.vm.buttonLabel()}`)
+    .accessibilityDescription(this.vm.buttonBusy() ? '正在处理' : ((this.forumId <= 0 || this.vm.buttonCompleted()) ? '不可操作' : ''))
+    .id('forum-identity-action')
+    .onClick((): void => {
+      if (!this.vm.buttonBusy() && this.forumId > 0 && !this.vm.buttonCompleted()) {
+        void this.activate();
+      }
+    })
+    .gesture(PanGesture({ fingers: 1, direction: PanDirection.All, distance: 3 })
+      .onActionStart((): void => {}))
+  }
   build() {
     // 非图上（头像跨界卡片）分支已清理，只保留吧头图上的形态。
     Column({ space: 0 }) {
@@ -151,15 +211,7 @@ export struct ForumIdentity {
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
               .id('forum-identity-name-line').onClick(() => { this.onOpenInformation(); })
 
-            ForumActionButton({ label: this.vm.buttonLabel(),
-              actionSymbol: this.vm.buttonIsSign() ? $r('sys.symbol.calendar') : $r('sys.symbol.plus'),
-              busy: this.vm.buttonBusy(), completed: this.vm.buttonCompleted(),
-              retry: this.vm.buttonLabel().startsWith('重试'),
-              disabled: this.forumId <= 0 || this.vm.buttonCompleted(),
-              accessibilityLabel: `${this.forumName}，${this.vm.buttonLabel()}`,
-              minTouchHeight: FORUM_HERO_ACTION_LAYOUT_H,
-              onTap: (): void => { void this.activate(); } })
-              .flexShrink(0).id('forum-identity-action')
+            this.HeroActionButton()
           }
           .width('100%').height(FORUM_HERO_ACTION_LAYOUT_H).alignItems(VerticalAlign.Center)
 

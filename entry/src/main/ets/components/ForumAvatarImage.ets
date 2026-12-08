@@ -1,5 +1,6 @@
 /** 吧头像组件：优先显示图片，加载失败时回退到文字头像。 */
 import { AppTheme } from '../theme/Theme';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 
 export function forumAvatarRadius(size: number): number {
   return size * 14 / 64;
@@ -80,6 +81,11 @@ export struct ForumAvatarImage {
     }
     .width(this.avatarSize)
     .height(this.avatarSize)
+    .borderRadius(this.radius)
+    .border({
+      width: 0.5,
+      color: this.onHero ? '#26FFFFFF' : (themeModeStore.isDark ? '#1AFFFFFF' : '#12000000')
+    })
     .flexShrink(0)
   }
 }

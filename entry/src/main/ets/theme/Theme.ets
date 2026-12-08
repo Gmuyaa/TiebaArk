@@ -1,3 +1,4 @@
+import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { ThemeColorRole, themeResource } from './ThemePalette';
 
 /** 应用配色入口与共享尺寸。新增六色只覆盖强调与交互，浅深中性色沿用经典资源。 */
@@ -322,6 +323,14 @@ export class DetailTheme {
   }
   static get CARD(): Resource {
     return themeResource($r('app.color.detail_content_background'), $r('app.color.paper_detail_content_background'), ThemeColorRole.CARD);
+  }
+  /** 楼中楼半屏抽屉底色：深色模式使用 #1C1C1E 高亮层级，与背后纯黑页面分层。 */
+  static get SHEET_BG(): Resource {
+    return themeResource($r('app.color.detail_sheet_background'), $r('app.color.paper_detail_content_background'), ThemeColorRole.CARD);
+  }
+  /** 楼中楼半屏抽屉顶边微高光：深色模式勾勒 24vp 圆角边界，浅色与纸境模式透明。 */
+  static get SHEET_TOP_RIM(): ResourceColor {
+    return visualThemeStore.isPaper ? Color.Transparent : $r('app.color.detail_sheet_top_rim');
   }
   static get SURFACE_MUTED(): Resource {
     return themeResource($r('app.color.detail_secondary_background'), $r('app.color.paper_detail_secondary_background'), ThemeColorRole.SURFACE_MUTED);

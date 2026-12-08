@@ -1,7 +1,11 @@
-import { motionStore } from '../common/appearance/MotionStore';
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionDuration, motionSpringCurve, motionSwiperCurve } from '../common/appearance/MotionPolicy';
+import { motionConfig, motionDuration, motionSwiperCurve } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
+import { materialAdapter } from '../common/material/MaterialAdapter';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { ForumLinearBlurParams, resolveLinearTopBarBlur } from '../common/appearance/TopBarBlurStyleBuilder';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
+import { FeedCardStyleStore, feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { PaperLayout } from '../common/appearance/VisualTheme';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { PageState, ListFooter } from './PageState';
@@ -10,9 +14,9 @@ import { FollowChanges, followChanges } from '../viewmodel/FollowActionVM';
 import { openUserByIdentity } from '../navigation/UserNavigation';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { promptAction, router } from '@kit.ArkUI';
+import { ContainerReader, Size, promptAction, router } from '@kit.ArkUI';
 import { ThreadPreviewCard } from './ThreadPreviewCard';
-import { ThreadCardActionState, ThreadCardActionsVM } from '../viewmodel/ThreadCardActionsVM';
+import { ThreadCardActionsVM } from '../viewmodel/ThreadCardActionsVM';
 import { buildThreadCardMenu } from './ThreadCardMenu';
 import { visibleThreads } from '../model/ThreadBlock';
 import { ThreadBlockStore, threadBlockStore } from '../utils/ThreadBlockStore';
@@ -27,6 +31,9 @@ import { HotTopicItem, hotDiscussLabel } from '../model/HotTopic';
 import { ViewerImage, viewerImagesForFeed } from '../model/ImageLoadPolicy';
 import { AppTheme } from '../theme/Theme';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
+import {
+  containerFeedContentWidthVp, containerReadingMaxCapVp, containerReadingMaxWidth, resolveContainerWidthVp
+} from '../common/appearance/ContainerLayout';
 import { NavigationService } from '../navigation/AppNavigation';
 import { LoginEmptyView } from './LoginEmptyView';
 import { RefreshSpinner, HOME_REFRESH_OFFSET } from './RefreshSpinner';
@@ -116,6 +123,22 @@ export struct ForumListView {
   @Local followVm: FollowFeedVM = new FollowFeedVM();
   @Local hotVm: HotTopicVM = new HotTopicVM();
   @Local blocks: ThreadBlockStore = threadBlockStore;
+  @Local feedCardPrefs: FeedCardStyleStore = feedCardStyleStore;
+  @Local private containerSize: Size = { width: 0, height: 0 };
+  @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
+
+  private fullBleedFeed(): boolean {
+    return visualThemeStore.isPaper || this.feedCardPrefs.isFullBleed;
+  }
+
+  private effectiveContainerWidth(): number {
+    return resolveContainerWidthVp(this.containerSize.width, windowBreakpoint.widthVp);
+  }
+
+  private feedContentWidth(): number {
+    const w: number = this.effectiveContainerWidth();
+    return containerFeedContentWidthVp(w, containerReadingMaxCapVp(w), this.fullBleedFeed(), visualThemeStore.isPaper);
+  }
   @Computed
   get visibleRecommendThreads(): ThreadBrief[] {
     return visibleThreads(this.vm.threads, this.blocks.rules());
@@ -191,6 +214,46 @@ export struct ForumListView {
   @Local statusBarH: number = 39;
   /** 玻璃头实测总高（含状态栏区），用作列表首位透明占位项的高度。0 = 尚未实测。 */
   @Local headerH: number = 0;
+  @Local private viewportHeight: number = 800;
+  @Local private recommendScrollY: number = 0;
+  @Local private followScrollY: number = 0;
+  @Local private hotScrollY: number = 0;
+
+  private activeChannelScrollY(): number {
+    if (this.selectedChannel === '关注') { return this.followScrollY; }
+    if (this.selectedChannel === '热榜') { return this.hotScrollY; }
+    return this.recommendScrollY;
+  }
+
+  private syncChannelScrollY(channel: string, scroller: ListScroller): void {
+    try {
+      const y: number = scroller.currentOffset().yOffset;
+      if (!Number.isFinite(y)) { return; }
+      const clamped: number = Math.max(0, y);
+      if (channel === '关注') {
+        this.followScrollY = clamped;
+      } else if (channel === '热榜') {
+        this.hotScrollY = clamped;
+      } else {
+        this.recommendScrollY = clamped;
+      }
+    } catch (_) {}
+  }
+
+  private topBarBlur(): ForumLinearBlurParams {
+    if (this.topNavigationHidden) {
+      return { radius: 0, stops: [[0, 0], [0, 1]] };
+    }
+    const toolbarH: number = Math.max(40, this.topNavigationRowHeight + 8);
+    return resolveLinearTopBarBlur(
+      topBarBlurStore.snapshot(),
+      true,
+      this.activeChannelScrollY(),
+      this.statusBarH,
+      toolbarH,
+      Math.max(400, this.viewportHeight)
+    );
+  }
 
   /** 普通 ThreadBrief 字段不单独触发更新；仅通知头像参数重读，不改变卡片身份。 */
   @Local avatarEpoch: number = 0;
@@ -351,7 +414,7 @@ export struct ForumListView {
   private changeChannel(channel: FeedChannel): void {
     const index: number = CHANNELS.indexOf(channel);
     if (index >= 0) {
-      this.channelSwiper.changeIndex(index, motionStore.isOn(MotionEffect.MOVE));
+      this.channelSwiper.changeIndex(index, !motionConfig.isOff);
     }
   }
 
@@ -391,6 +454,8 @@ export struct ForumListView {
 
   /** 推荐与热榜沿用 Refresh 自身状态判断手势来源。 */
   private sawDragSinceIdle: boolean = false;
+  private refreshOverDragLatched: boolean = false;
+  private followOverDragLatched: boolean = false;
   private touchDownAtMs: number = 0;
   private lastRecommendDoneMs: number = 0;
   private lastHotDoneMs: number = 0;
@@ -410,11 +475,30 @@ export struct ForumListView {
   }
 
   private handleRefreshState(state: RefreshStatus): void {
+    if (state === RefreshStatus.OverDrag) {
+      if (!this.refreshOverDragLatched) {
+        this.refreshOverDragLatched = true;
+        haptics.refreshThreshold();
+      }
+    } else {
+      this.refreshOverDragLatched = false;
+    }
     if (state === RefreshStatus.Drag || state === RefreshStatus.OverDrag) {
       this.sawDragSinceIdle = true;
       hilog.info(0x0000, 'ForumListView', 'refresh state Drag/OverDrag -> sawDrag=true');
     } else if (state === RefreshStatus.Inactive) {
       this.sawDragSinceIdle = false;
+    }
+  }
+
+  private handleFollowRefreshState(state: RefreshStatus): void {
+    if (state === RefreshStatus.OverDrag) {
+      if (!this.followOverDragLatched) {
+        this.followOverDragLatched = true;
+        haptics.refreshThreshold();
+      }
+    } else {
+      this.followOverDragLatched = false;
     }
   }
 
@@ -537,11 +621,11 @@ export struct ForumListView {
   /** 底栏「首页」单击只移动当前频道，保留关注／推荐／热榜各自的滚动位置。 */
   private scrollCurrentToTop(): void {
     if (this.selectedChannel === '关注') {
-      this.followScroller.scrollToIndex(0, motionStore.isOn(MotionEffect.MOVE), ScrollAlign.START);
+      this.followScroller.scrollToIndex(0, !motionConfig.isOff, ScrollAlign.START);
     } else if (this.selectedChannel === '热榜') {
-      this.hotScroller.scrollToIndex(0, motionStore.isOn(MotionEffect.MOVE), ScrollAlign.START);
+      this.hotScroller.scrollToIndex(0, !motionConfig.isOff, ScrollAlign.START);
     } else {
-      this.recommendScroller.scrollToIndex(0, motionStore.isOn(MotionEffect.MOVE), ScrollAlign.START);
+      this.recommendScroller.scrollToIndex(0, !motionConfig.isOff, ScrollAlign.START);
     }
   }
 
@@ -607,58 +691,75 @@ export struct ForumListView {
   }
 
   build() {
+    ContainerReader({
+      size: this.containerSize!!,
+      widthBreakpoint: this.containerWidthBp!!
+    }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        // 内容层：占满全高，非 feed 视图各自用 listSpacerH() 补回头部占位（见各视图注释）
+        Swiper(this.channelSwiper) {
+          Column() {
+            this.FollowChannelView()
+          }
+          .width('100%')
+          .height('100%')
 
-    Stack({ alignContent: Alignment.TopStart }) {
-      // 内容层：占满全高，非 feed 视图各自用 listSpacerH() 补回头部占位（见各视图注释）
-      Swiper(this.channelSwiper) {
-        Column() {
-          this.FollowChannelView()
+          Column() {
+            this.RecommendChannelView()
+          }
+          .width('100%')
+          .height('100%')
+
+          Column() {
+            this.HotChannelView()
+          }
+          .width('100%')
+          .height('100%')
         }
+        .indicator(false)
+        .loop(false)
+        .duration(motionDuration(400)).curve(motionSwiperCurve())
+        // 初始页落位（无动画）：`.index()` 不绑，见 channelSwiper 处的说明
+        .onAppear(() => {
+          const index: number = this.channelIndex();
+          if (index >= 0) {
+            this.channelSwiper.changeIndex(index, false);
+          }
+        })
+
+        .disableSwipe(this.selectedChannel.length === 0)
+
+        .onAnimationStart((_index: number, targetIndex: number) => {
+          this.syncChannelLabel(targetIndex);
+        })
+        .onChange((index: number) => {
+          this.selectChannel(CHANNELS[index]);
+        })
         .width('100%')
         .height('100%')
-
-        Column() {
-          this.RecommendChannelView()
-        }
-        .width('100%')
-        .height('100%')
-
-        Column() {
-          this.HotChannelView()
-        }
-        .width('100%')
-        .height('100%')
+        .backgroundColor(visualThemeStore.isPaper ? AppTheme.CARD : AppTheme.BG)
+        .linearGradientBlur(this.topBarBlur().radius, {
+          fractionStops: this.topBarBlur().stops,
+          direction: GradientDirection.Bottom
+        })
+        // 玻璃头：悬浮层，最后声明 → 在内容层之上
+        this.Header()
       }
-      .indicator(false)
-      .loop(false)
-      .duration(motionDuration(400)).curve(motionSwiperCurve())
-      // 初始页落位（无动画）：`.index()` 不绑，见 channelSwiper 处的说明
-      .onAppear(() => {
-        const index: number = this.channelIndex();
-        if (index >= 0) {
-          this.channelSwiper.changeIndex(index, false);
+      .width('100%')
+      .height(LayoutPolicy.matchParent)
+      /** 抵消 HdsTabs 的顶部内容预留，使页面内容与自定义顶栏对齐。 */
+      .onAreaChange((_old: Area, area: Area): void => {
+        const h: number = Number(area.height);
+        if (h > 100 && Math.abs(h - this.viewportHeight) > 0.5) {
+          this.viewportHeight = h;
         }
       })
-
-      .disableSwipe(this.selectedChannel.length === 0)
-
-      .onAnimationStart((_index: number, targetIndex: number) => {
-        this.syncChannelLabel(targetIndex);
-      })
-      .onChange((index: number) => {
-        this.selectChannel(CHANNELS[index]);
-      })
-      .width('100%')
-      .height('100%')
-      // 玻璃头：悬浮层，最后声明 → 在内容层之上
-      this.Header()
+      .clip(false)
+      .backgroundColor(visualThemeStore.isPaper ? AppTheme.CARD : AppTheme.BG)
     }
+    .breakpointConfig({ width: [600, 840] })
     .width('100%')
-    .height(LayoutPolicy.matchParent)
-    /** 抵消 HdsTabs 的顶部内容预留，使页面内容与自定义顶栏对齐。 */
-
-    .clip(false)
-    .backgroundColor(visualThemeStore.isPaper ? AppTheme.CARD : AppTheme.BG)
+    .height('100%')
   }
 
   /**
@@ -693,11 +794,9 @@ export struct ForumListView {
     .padding({ top: this.statusBarH + 8, left: 14, right: 14 })
     .scale({ x: this.topNavigationHidden ? 0.04 : 1, y: this.topNavigationHidden ? 0.04 : 1,
       centerX: '50%', centerY: 0 })
-    .animation({ duration: motionDuration(this.topNavigationHidden ? 300 : 440, MotionEffect.SCALE), curve: motionSpringCurve(MotionEffect.SCALE) })
     .translate({ y: this.topNavigationHidden ? -this.statusBarH - 8 : 0 })
-    .animation({ duration: motionDuration(this.topNavigationHidden ? 300 : 440, MotionEffect.MOVE), curve: motionSpringCurve() })
     .opacity(this.topNavigationHidden ? 0 : 1)
-    .animation({ duration: motionDuration(this.topNavigationHidden ? 300 : 440, MotionEffect.FADE), curve: motionSpringCurve(MotionEffect.FADE) })
+    .animation(motionConfig.standardParam())
     .onAreaChange((_oldArea: Area, newArea: Area) => {
       this.headerH = Number(newArea.height);
       hilog.info(0x0, 'TiebaTop', 'headerH=%{public}s gY=%{public}s gX=%{public}s',
@@ -729,7 +828,7 @@ export struct ForumListView {
 
   @Builder
   FeedList(channel: string) {
-    List({ space: visualThemeStore.isPaper ? 0 : ThreadCardLayout.LIST_GAP, scroller: channel === '关注' ? this.followScroller : this.recommendScroller }) {
+    List({ space: this.fullBleedFeed() ? 0 : ThreadCardLayout.LIST_GAP, scroller: channel === '关注' ? this.followScroller : this.recommendScroller }) {
 
       ListItem() {
         Row()
@@ -747,7 +846,8 @@ export struct ForumListView {
         ListItem() {
           this.ThreadCard(item)
         }
-        .padding({ left: visualThemeStore.isPaper ? 0 : 8, right: visualThemeStore.isPaper ? 0 : 8 })
+        .padding({ left: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+          right: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN })
 
         .onAppear(() => {
           this.maybeQueueAvatar(item);
@@ -759,8 +859,10 @@ export struct ForumListView {
       }
     }
     .width('100%')
-    .constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
+    .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
     .alignSelf(ItemAlign.Center)
+    .backgroundColor(!visualThemeStore.isPaper && this.feedCardPrefs.isFullBleed && !themeModeStore.isDark
+      ? AppTheme.CARD : Color.Transparent)
     .cachedCount(3)
     .scrollBar(BarState.Off)
 
@@ -775,9 +877,12 @@ export struct ForumListView {
       }
     })
     .onDidScroll((offset: number, state: ScrollState) => {
+      this.syncChannelScrollY(channel, channel === '关注' ? this.followScroller : this.recommendScroller);
       this.trackStatusBarScroll(channel, offset, state);
     })
     .onReachStart(() => {
+      if (channel === '关注') { this.followScrollY = 0; }
+      else { this.recommendScrollY = 0; }
       if (channel === this.selectedChannel) {
         this.restoreStatusBar();
       }
@@ -937,6 +1042,9 @@ export struct ForumListView {
       .onTouch((event: TouchEvent) => {
         this.handleFollowTouch(event);
       })
+      .onStateChange((state: RefreshStatus) => {
+        this.handleFollowRefreshState(state);
+      })
       .refreshOffset(REFRESH_OFFSET_VP)
       this.FeedRefreshOverlay('关注')
     }
@@ -1093,9 +1201,11 @@ export struct ForumListView {
       this.latchEndEdge();
     })
     .onDidScroll((offset: number, state: ScrollState) => {
+      this.syncChannelScrollY('热榜', this.hotScroller);
       this.trackStatusBarScroll('热榜', offset, state);
     })
     .onReachStart(() => {
+      this.hotScrollY = 0;
       if (this.selectedChannel === '热榜') {
         this.restoreStatusBar();
       }
@@ -1113,6 +1223,7 @@ export struct ForumListView {
       Text(`${index + 1}`)
         .fontSize(21)
         .fontWeight(FontWeight.Bold)
+        .fontFeature('"tnum" 1')
         .fontColor(index < 3 ? AppTheme.ACCENT : AppTheme.TEXT_MUTED)
         .width(28)
         .textAlign(TextAlign.Center)
@@ -1125,6 +1236,7 @@ export struct ForumListView {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(hotDiscussLabel(item.discussCount))
           .fontSize(12)
+          .fontFeature('"tnum" 1')
           .fontColor(AppTheme.TEXT_SUB)
       }
       .layoutWeight(1)
@@ -1158,22 +1270,26 @@ export struct ForumListView {
   @Builder
   ThreadCard(item: ThreadBrief) {
     ThreadPreviewCard({
+      tid: item.tid,
       useImageLayoutPreference: true,
+      contentWidthHint: this.feedContentWidth(),
       authorName: item.authorName, authorAvatar: item.authorAvatar,
       forumName: this.forumOf(item), forumAvatar: this.cardForumAvatar(item, this.avatarEpoch),
       forumAvatarRevision: this.cardForumAvatarRevision(item, this.avatarEpoch),
       postedTime: formatTimeText(item.postedMs, Date.now()),
       title: item.title, summary: item.summary,
       isHelp: item.isHelp,
-      litType: this.cardLitType,
+      litType: materialAdapter.ambientLightEnabled()
+        ? this.cardLitType
+        : hdsEffect.PointLightIlluminatedType.NONE,
       images: item.images.length > 0 ? item.images : (item.coverImage.length > 0 ? [item.coverImage] : []),
       isTop: this.vm.mode.length > 0 && item.isTop,
       isGood: this.vm.mode.length > 0 && item.isGood,
       agreeCount: item.agreeCount, replyCount: item.replyCount,
       shareCount: item.shareCount,
-      onToggleLike: (state: ThreadCardActionState): void => {
-        void this.cardActions.toggleLike(state, this.getUIContext().getHostContext() as common.UIAbilityContext,
-          item.tid, this.forumOf(item)).then((reason: string): void => {
+      onToggleLike: (): void => {
+        void this.cardActions.toggleLike(this.getUIContext().getHostContext() as common.UIAbilityContext,
+          item.tid, item.agreeCount).then((reason: string): void => {
             if (reason.length > 0) { this.getUIContext().getPromptAction().showToast({ message: reason }); }
           });
       },

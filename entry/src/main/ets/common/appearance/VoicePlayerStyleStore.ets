@@ -29,7 +29,7 @@ class PreferencesVoicePlayerStylePersistence implements VoicePlayerStylePersiste
   }
 }
 
-/** 本机阅读偏好；默认滑块条，退出登录与切换账号均不清除。 */
+/** 本机阅读偏好；默认进度条，退出登录与切换账号均不清除。 */
 @ObservedV2
 export class VoicePlayerStyleStore {
   @Trace style: VoicePlayerStyle = VoicePlayerStyle.SLIDER;
@@ -50,7 +50,7 @@ export class VoicePlayerStyleStore {
         const valid: boolean = raw === VoicePlayerStyle.SLIDER ||
           raw === VoicePlayerStyle.WAVEFORM || raw === VoicePlayerStyle.BUBBLE;
         this.style = normalizeVoicePlayerStyle(raw === undefined ? -1 : raw);
-        this.loadError = valid ? '' : '语音样式设置未识别，暂用滑块条，请重新选择';
+        this.loadError = valid ? '' : '语音样式设置未识别，暂用进度条，请重新选择';
         // 只有读到合法值才算"已加载"：非法值保留重读机会。
         if (valid) { this.gate.markLoaded(); }
       } catch (_) {

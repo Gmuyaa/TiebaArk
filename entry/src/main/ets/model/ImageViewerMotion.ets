@@ -6,14 +6,15 @@ export const VIEWER_HARD_MAX_SCALE: number = 40;
 export const VIEWER_DEFAULT_DOUBLE_TAP_SCALE: number = 2;
 /** 1× 下拟合宽度明显小于屏宽时，双击按屏宽放大；避免仅差几像素的图被微幅缩放。 */
 export const VIEWER_FIT_WIDTH_EPSILON: number = 1.05;
-/** 触发右侧长图缩略图定位条的最小高宽比（高 ≥ 2 × 宽）。 */
-export const VIEWER_LONG_MINIMAP_MIN_HEIGHT_RATIO: number = 2;
+/** 触发右侧长图缩略图定位条的最小高宽比阈值（高 > 2.7 × 宽，且大于 1.35 倍视口高宽比）。 */
+export const VIEWER_LONG_MINIMAP_MIN_HEIGHT_RATIO: number = 2.7;
+export const VIEWER_LONG_MIN_VIEWPORT_FACTOR: number = 1.35;
 
 export const VIEWER_MIN_FLING_VELOCITY: number = 120;
 export const VIEWER_STOP_FLING_VELOCITY: number = 18;
 export const VIEWER_MAX_FLING_VELOCITY: number = 12000;
-const FLING_DECEL: number = 3.2;
-const EDGE_SPRING_OMEGA: number = 15;
+const FLING_DECEL: number = 2.4;
+const EDGE_SPRING_OMEGA: number = 18;
 const EDGE_IMPACT_DAMPING: number = 0.35;
 const EDGE_RESISTANCE_FACTOR: number = 0.55;
 const EDGE_MAX_OVERSCROLL: number = 120;
@@ -143,6 +144,62 @@ export function zoomAroundPoint(
   return result;
 }
 
+/**
+ * 单指拖动是否应让位于外层 Swiper 横向切图：
+ * - 1× 未放大态：仅纵向明显主导（|dy| > |dx| * 1.2）才由内层 Pan 接管，其余横向/斜向交还 Swiper；
+ * - 放大态无横向溢出（如长图等宽放大）：横向明显主导时直接交还 Swiper 切图；
+ * - 放大态已贴近左/右边界且继续向外侧横向拖动时：交还 Swiper 顺滑切至相邻图。
+ */
+export function shouldYieldHorizontalSwipe(
+  zoomScale: number,
+  panX: number,
+  limitX: number,
+  offsetX: number,
+  offsetY: number,
+  velocityX: number,
+  velocityY: number
+): boolean {
+  const dx: number = finiteOrZero(offsetX);
+  const dy: number = finiteOrZero(offsetY);
+  const vx: number = finiteOrZero(velocityX);
+  const vy: number = finiteOrZero(velocityY);
+  const absX: number = Math.abs(dx);
+  const absY: number = Math.abs(dy);
+  const absVx: number = Math.abs(vx);
+  const absVy: number = Math.abs(vy);
+  const hasOffset: boolean = absX > 0.5 || absY > 0.5;
+  const hasVel: boolean = absVx > 1 || absVy > 1;
+
+  const safeScale: number = Number.isFinite(zoomScale) ? zoomScale : VIEWER_MIN_SCALE;
+  if (safeScale <= VIEWER_MIN_SCALE + 0.001) {
+    if (hasOffset) {
+      return absY <= absX * 1.2;
+    }
+    if (hasVel) {
+      return absVy <= absVx * 1.2;
+    }
+    return false;
+  }
+
+  const isHorizontal: boolean = hasOffset ? (absX > absY * 1.2) : (hasVel && absVx > absVy * 1.2);
+  if (!isHorizontal) {
+    return false;
+  }
+  const safeLimitX: number = Math.max(0, finiteOrZero(limitX));
+  if (safeLimitX <= 0.5) {
+    return true;
+  }
+  const safePanX: number = finiteOrZero(panX);
+  const dirX: number = absX > 0.5 ? dx : vx;
+  if (dirX > 0 && safePanX >= safeLimitX - 1) {
+    return true;
+  }
+  if (dirX < 0 && safePanX <= -safeLimitX + 1) {
+    return true;
+  }
+  return false;
+}
+
 /** 边界内 1:1 跟手，拖越边界后施加渐进橡皮筋阻尼。 */
 export function applyEdgeResistance(rawOffset: number, limit: number, viewportExtent: number): number {
   const offset: number = finiteOrZero(rawOffset);
@@ -240,14 +297,28 @@ export function stepFlingMotion(
   return next;
 }
 
-/** 是否按长图口径显示右侧缩略图定位条（显式长图标记，或高宽比 ≥ 2）。 */
-export function isLongImageForMinimap(sourceWidth: number, sourceHeight: number, explicitLong: boolean): boolean {
+/** 是否按长图口径显示右侧缩略图定位条（显式长图标记，或高宽比同时大于 2.7 与 1.35 倍视口高宽比）。 */
+export function isLongImageForMinimap(
+  sourceWidth: number,
+  sourceHeight: number,
+  explicitLong: boolean,
+  containerWidth: number = 0,
+  containerHeight: number = 0
+): boolean {
   if (explicitLong) { return true; }
   if (!Number.isFinite(sourceWidth) || !Number.isFinite(sourceHeight) ||
     sourceWidth <= 0 || sourceHeight <= 0) {
     return false;
   }
-  return sourceHeight / sourceWidth >= VIEWER_LONG_MINIMAP_MIN_HEIGHT_RATIO;
+  const imageAspect: number = sourceHeight / sourceWidth;
+  if (imageAspect <= VIEWER_LONG_MINIMAP_MIN_HEIGHT_RATIO) {
+    return false;
+  }
+  if (Number.isFinite(containerWidth) && Number.isFinite(containerHeight) &&
+    containerWidth > 0 && containerHeight > 0) {
+    return imageAspect > VIEWER_LONG_MIN_VIEWPORT_FACTOR * (containerHeight / containerWidth);
+  }
+  return true;
 }
 
 /** 计算右侧长图缩略图定位条及当前视口高亮框的几何位置（单位 vp）。 */
@@ -272,7 +343,7 @@ export function computeLongMinimap(
     !Number.isFinite(scale) || scale <= VIEWER_MIN_SCALE + 0.01) {
     return layout;
   }
-  if (!isLongImageForMinimap(sourceWidth, sourceHeight, explicitLong)) {
+  if (!isLongImageForMinimap(sourceWidth, sourceHeight, explicitLong, containerWidth, containerHeight)) {
     return layout;
   }
   const drawHeight: number = fitHeight * scale;

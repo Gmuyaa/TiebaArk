@@ -1,12 +1,12 @@
-/** 首次启动提示与免责声明的文案与版本真值源；供启动弹窗与设置「关于贴吧Ark」共用。 */
+/** 首次启动提示与免责声明的文案与版本真值源；供启动弹窗与设置「关于」共用。 */
 
 /** 声明版本号；仅当免责或数据边界有实质变化时递增，以重新向用户确认。 */
 export const DISCLAIMER_VERSION: number = 1;
 
 export const DISCLAIMER_TITLE: string = '使用提示与免责声明';
-export const DISCLAIMER_SUBTITLE: string = '贴吧Ark（TiebaArk）· 使用前请阅读';
+export const DISCLAIMER_SUBTITLE: string = '贴吧Ark（TiebaArk）  使用前请阅读';
 export const DISCLAIMER_FOOTER_HINT: string =
-  '后续可在「设置 → 关于贴吧Ark → 免责声明」与「屏蔽与隐私 → 数据使用说明」查看。';
+  '后续可在「设置 → 关于 → 免责声明」与「隐私 → 数据使用说明」查看。';
 
 export interface DisclaimerSection {
   title: string;

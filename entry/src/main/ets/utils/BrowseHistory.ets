@@ -1,4 +1,7 @@
-/** 浏览历史的账号隔离持久化；同一帖子合并已有字段，并按保留策略控制数量。 */
+/**
+ * 浏览历史与吧页足迹的账号隔离持久化：帖子按 tid 合并后限 200 条，吧页足迹按吧名去重后限 40 条。
+ * 两份数据分键存放、共用写入队列，清空浏览记录时一起清掉，并在进吧页「我的足迹」里合并展示。
+ */
 
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
@@ -9,6 +12,7 @@ const STORE_NAME: string = 'tieba_browse_history';
 const KEY_LEGACY_HISTORY: string = 'items';
 const KEY_BUCKET_INDEX: string = 'buckets_v1';
 const KEY_ACCOUNT_PREFIX: string = 'items_acct_';
+const KEY_FORUMS_PREFIX: string = 'forums_acct_';
 
 // 所有读改写共用队列，清空也必须排在已开始的写入之后。
 let historyWrite: Promise<void> = Promise.resolve();
@@ -20,6 +24,9 @@ function enqueueHistory<T>(write: () => Promise<T>): Promise<T> {
 
 /** 历史上限。超出后从最旧的（尾部）开始淘汰 */
 export const BROWSE_HISTORY_MAX: number = 200;
+
+/** 吧页足迹上限：只用来撑住「我的足迹」，取比展示上限（20）更宽的窗口 */
+export const RECENT_FORUM_VISITS_MAX: number = 40;
 
 function currentAccountKey(explicit?: string): string {
   if (explicit !== undefined) {
@@ -40,6 +47,10 @@ function currentAccountKey(explicit?: string): string {
 
 function storageKeyOf(account: string): string {
   return `${KEY_ACCOUNT_PREFIX}${account}`;
+}
+
+function forumsKeyOf(account: string): string {
+  return `${KEY_FORUMS_PREFIX}${account}`;
 }
 
 async function readBucketIndex(store: preferences.Preferences): Promise<string[]> {
@@ -63,6 +74,8 @@ async function touchAccountBucket(store: preferences.Preferences, account: strin
     if (evicted !== undefined && evicted.length > 0) {
       try {
         await store.put(storageKeyOf(evicted), '');
+        // 帖子历史与吧页足迹是同一账号桶里的两份数据，淘汰账号时一起清
+        await store.put(forumsKeyOf(evicted), '');
       } catch {
         // 清理旧桶失败不阻塞当前写入
       }
@@ -119,6 +132,19 @@ export class BrowseItem {
 export class BrowseProgress {
   floor: number = 0;
   pid: number = 0;
+}
+
+/** 一次「进入吧页」的直接足迹：不依赖是否点开过帖子 */
+export class ForumVisitItem {
+  forumName: string = '';
+  avatar: string = '';
+  timeMs: number = 0;
+}
+
+interface RawForumVisit {
+  forumName?: string;
+  avatar?: string;
+  timeMs?: number;
 }
 
 interface RawBrowseItem {
@@ -186,6 +212,99 @@ export function mergeBrowseEntry(existing: BrowseItem, incoming: BrowseItem): Br
   out.lastFloor = incoming.lastFloor > 0 ? incoming.lastFloor : existing.lastFloor;
   out.lastPid = incoming.lastFloor > 0 ? incoming.lastPid : existing.lastPid;
   return out;
+}
+
+/**
+ * 读取当前账号的吧页足迹（最近在前）。读不到/格式不对一律返回空数组，不让界面崩。
+ */
+export async function loadForumVisits(context: common.UIAbilityContext,
+  account?: string): Promise<ForumVisitItem[]> {
+  try {
+    const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
+    return await readForumVisitsNow(store, currentAccountKey(account));
+  } catch {
+    return [];
+  }
+}
+
+async function readForumVisitsNow(store: preferences.Preferences, account: string): Promise<ForumVisitItem[]> {
+  const raw: string = (await store.get(forumsKeyOf(account), '')) as string;
+  if (raw.length === 0) {
+    return [];
+  }
+  let parsed: RawForumVisit[] = [];
+  try {
+    parsed = JSON.parse(raw) as RawForumVisit[];
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+  const visits: ForumVisitItem[] = [];
+  for (const item of parsed) {
+    if (item === null || item === undefined) {
+      continue;
+    }
+    const name: string = (item.forumName ?? '').trim();
+    if (name.length === 0) {
+      continue;
+    }
+    const out: ForumVisitItem = new ForumVisitItem();
+    out.forumName = name;
+    out.avatar = item.avatar ?? '';
+    out.timeMs = typeof item.timeMs === 'number' && item.timeMs > 0 ? Math.floor(item.timeMs) : 0;
+    visits.push(out);
+  }
+  return visits;
+}
+
+/**
+ * 记录一次「进入吧页」：同吧去重置顶 + 上限淘汰，返回更新后的完整足迹。
+ * 头像只在有值时覆盖，避免进吧时缓存还没热就把已有的图擦成空。
+ */
+export async function addForumVisit(context: common.UIAbilityContext, forumName: string,
+  avatar: string = '', account?: string): Promise<ForumVisitItem[]> {
+  const name: string = forumName.trim();
+  if (name.length === 0) {
+    return [];
+  }
+  const resolvedAccount: string = currentAccountKey(account);
+  return enqueueHistory((): Promise<ForumVisitItem[]> =>
+    addForumVisitNow(context, name, avatar.trim(), resolvedAccount));
+}
+
+async function addForumVisitNow(context: common.UIAbilityContext, forumName: string, avatar: string,
+  account: string): Promise<ForumVisitItem[]> {
+  const updated: ForumVisitItem[] = [];
+  try {
+    const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
+    const visits: ForumVisitItem[] = await readForumVisitsNow(store, account);
+    let knownAvatar: string = '';
+    for (const it of visits) {
+      if (it.forumName === forumName) {
+        knownAvatar = it.avatar;
+      } else {
+        updated.push(it);
+      }
+    }
+    const next: ForumVisitItem = new ForumVisitItem();
+    next.forumName = forumName;
+    next.avatar = avatar.length > 0 ? avatar : knownAvatar;
+    next.timeMs = Date.now();
+    // 刚进过的吧排到最前
+    updated.unshift(next);
+    while (updated.length > RECENT_FORUM_VISITS_MAX) {
+      updated.pop();
+    }
+    await store.put(forumsKeyOf(account), JSON.stringify(updated));
+    await touchAccountBucket(store, account);
+    await store.flush();
+    browseHistoryChanges.revision++;
+  } catch {
+    // 存储失败不影响进吧本身：返回本次已拼好的列表，下次启动可能少一条
+  }
+  return updated;
 }
 
 /**
@@ -325,6 +444,7 @@ async function clearBrowseHistoryNow(context: common.UIAbilityContext, account: 
   try {
     const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
     await store.put(storageKeyOf(account), '');
+    await store.put(forumsKeyOf(account), '');
     await store.flush();
     browseHistoryChanges.revision++;
   } catch {

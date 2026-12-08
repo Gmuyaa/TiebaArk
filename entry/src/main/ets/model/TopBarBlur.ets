@@ -169,17 +169,15 @@ export function topBarBlurTriggerOffsetVp(sensitivity: TopBarBlurSensitivity): n
   }
 }
 
-/** 滚动渐显受「操作与动效 → 滚动联动模糊」约束；始终常驻属于静态模糊，不受动效开关拦截。 */
-export function topBarBlurEffectiveEnabled(config: TopBarBlurConfig, scrollBlurAllowed: boolean): boolean {
+/** 顶栏模糊由本模块独立控制（不再受旧动效开关拦截）。 */
+export function topBarBlurEffectiveEnabled(config: TopBarBlurConfig, scrollBlurAllowed: boolean = true): boolean {
   if (config.style === TopBarBlurStyle.OFF) { return false; }
   if (config.trigger === TopBarBlurTrigger.ALWAYS) { return true; }
   return scrollBlurAllowed;
 }
 
-export function topBarBlurBlockedByMotion(config: TopBarBlurConfig, scrollBlurAllowed: boolean): boolean {
-  return config.style !== TopBarBlurStyle.OFF &&
-    config.trigger === TopBarBlurTrigger.ON_SCROLL &&
-    !scrollBlurAllowed;
+export function topBarBlurBlockedByMotion(_config: TopBarBlurConfig, _scrollBlurAllowed: boolean = true): boolean {
+  return false;
 }
 
 export function isDefaultTopBarBlur(config: TopBarBlurConfig): boolean {
@@ -190,12 +188,10 @@ export function isDefaultTopBarBlur(config: TopBarBlurConfig): boolean {
     config.sensitivity === DEFAULT_TOP_BAR_BLUR_SENSITIVITY;
 }
 
+/** 顶栏模糊行右侧仅显示状态词（如「沉浸渐变」），将具体半径数值藏进内部滑块调节。 */
 export function topBarBlurSummary(config: TopBarBlurConfig): string {
   const style: TopBarBlurStyle = normalizeTopBarBlurStyle(config.style as number);
-  if (style === TopBarBlurStyle.OFF || style === TopBarBlurStyle.UNIFORM) {
-    return topBarBlurStyleLabel(style);
-  }
-  return `${topBarBlurStyleLabel(style)} · ${normalizeTopBarBlurRadius(config.radius)}`;
+  return topBarBlurStyleLabel(style);
 }
 
 export function forumBaseBlurRadius(style: TopBarBlurStyle, radius: number): number {

@@ -444,7 +444,7 @@ struct PostFlowImage {
       } else {
         if (!this.isLoaded()) {
           Text(this.sourceUrl().length === 0 ? '图片地址不可用' :
-            this.failedUrl === this.sourceUrl() ? '图片加载失败 · 点按查看' : '图片加载中…')
+            this.failedUrl === this.sourceUrl() ? '图片加载失败  点按查看' : '图片加载中…')
             .fontSize(12).fontColor(AppTheme.TEXT_SUB)
             .width('100%').height(Math.min(this.frame().height, POST_IMAGE_PREVIEW_MAX_HEIGHT))
             .textAlign(TextAlign.Center)

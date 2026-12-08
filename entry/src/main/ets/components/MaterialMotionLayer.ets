@@ -1,16 +1,15 @@
 import { hdsEffect } from '@kit.UIDesignKit';
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionStore } from '../common/appearance/MotionStore';
+import { materialAdapter } from '../common/material/MaterialAdapter';
 import { AppTheme } from '../theme/Theme';
 
-/** 官方光场只承载背景；文字图标由宿主在整个材质控件上方绘制。 */
+/** 官方光场只承载背景；环境光感由「外观 → 沉浸材质 → 材质等级」统一联动。 */
 @ComponentV2
 export struct MaterialMotionLayer {
   @Param radius: number = 24;
   @Param pressed: boolean = false;
 
   private pointLight(): VisualEffect {
-    const enabled: boolean = motionStore.isOn(MotionEffect.HDS_POINT_LIGHT);
+    const enabled: boolean = materialAdapter.ambientLightEnabled();
     return new hdsEffect.HdsEffectBuilder().pointLight({
       sourceType: enabled && this.pressed ? hdsEffect.PointLightSourceType.SOFT : hdsEffect.PointLightSourceType.NONE,
       illuminatedType: enabled ? hdsEffect.PointLightIlluminatedType.BORDER_CONTENT : hdsEffect.PointLightIlluminatedType.NONE,
@@ -39,11 +38,9 @@ export struct MaterialMotionLayer {
   build() {
     Stack() {
       Row().width('100%').height('100%').visualEffect(this.pointLight()).hitTestBehavior(HitTestMode.None)
-      if (this.pressed && motionStore.isOn(MotionEffect.HDS_BACKGROUND_FLOW)) {
+      if (this.pressed && materialAdapter.flowLightEnabled()) {
         Row().width('100%').height('100%').visualEffect(this.backgroundLight())
           .opacity(0.18).hitTestBehavior(HitTestMode.None)
-      }
-      if (this.pressed && motionStore.isOn(MotionEffect.HDS_EDGE_FLOW)) {
         Row().width('100%').height('100%').visualEffect(this.edgeLight()).hitTestBehavior(HitTestMode.None)
       }
     }

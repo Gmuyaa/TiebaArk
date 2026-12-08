@@ -1,4 +1,4 @@
-/** 设置 → 外观与显示 → 沉浸光感与模糊 → 顶栏模糊：实时预览与四项参数调节。 */
+/** 设置 → 外观 → 沉浸材质 → 顶栏模糊：实时预览与参数滑块调节。 */
 import { common } from '@kit.AbilityKit';
 import {
   ALL_TOP_BAR_BLUR_SENSITIVITIES,
@@ -17,7 +17,6 @@ import {
   forumBaseBlurRadius,
   forumBlurStopsFor,
   isDefaultTopBarBlur,
-  topBarBlurBlockedByMotion,
   topBarBlurSensitivityLabel,
   topBarBlurStyleLabel,
   topBarBlurSupportsGradientParams,
@@ -26,9 +25,7 @@ import {
 import { buildOptions } from '../model/SettingsModel';
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
-import { MotionEffect } from '../common/appearance/MotionConfig';
 import { sliderMaterial } from '../common/appearance/MotionPolicy';
-import { motionStore } from '../common/appearance/MotionStore';
 import { AppTheme } from '../theme/Theme';
 import {
   SettingsActionRow,
@@ -65,13 +62,6 @@ export struct TopBarBlurPane {
 
   build() {
     Column() {
-      if (topBarBlurBlockedByMotion(topBarBlurStore.snapshot(), motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR))) {
-        SettingsStatusLine({
-          kind: SettingsStatusKind.EMPTY,
-          message: '滚动联动模糊已在「操作与动效」中关闭'
-        })
-      }
-
       this.PreviewCard()
 
       SettingsCard({

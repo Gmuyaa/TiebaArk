@@ -1,36 +1,48 @@
-
-
-import { homeChannelHeight, UiLayout } from '../common/appearance/UiLayout';
-import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
-import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
+import { UiLayout } from '../common/appearance/UiLayout';
+import { motionConfig } from '../common/appearance/MotionPolicy';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { ForumLinearBlurParams, resolveLinearTopBarBlur } from '../common/appearance/TopBarBlurStyleBuilder';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
+import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
+import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { PageState, ListFooter } from '../components/PageState';
 import { common } from '@kit.AbilityKit';
+import { ContainerReader, Size } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
-import { SearchPostItem, searchEmptyHint, searchNoResultText, searchPlaceholder, searchScopeForum,
-  searchScopeLabel } from '../model/SearchPost';
+import {
+  SearchPostItem, searchEmptyHint, searchNoResultText, searchPlaceholder, searchScopeForum
+} from '../model/SearchPost';
 import { ForumSearchItem } from '../model/ForumSearch';
 import { UserSearchItem } from '../model/UserSearch';
 import { ListDataSource } from '../model/ListDataSource';
 import { SearchPostMetrics } from '../viewmodel/SearchPostAvatarsVM';
 import { SearchResultVM } from '../viewmodel/SearchResultVM';
 import { AvatarComponent } from '../components/AvatarComponent';
-import { TopLabelItem } from '../components/TopLabelItem';
+import { UserGrowthBadge } from '../components/UserGrowthBadge';
 import { openUserByIdentity } from '../navigation/UserNavigation';
 import { formatTimeText } from '../model/TimeText';
 import { AppTheme } from '../theme/Theme';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
+import {
+  containerFeedContentWidthVp, containerReadingMaxCapVp, containerReadingMaxWidth, resolveContainerWidthVp
+} from '../common/appearance/ContainerLayout';
 import { SearchPageHeader } from '../components/SearchPageHeader';
 import { ForumAvatarImage, forumAvatarRadius } from '../components/ForumAvatarImage';
 import { ThreadPreviewCard } from '../components/ThreadPreviewCard';
-import { ThreadCardActionState, ThreadCardActionsVM } from '../viewmodel/ThreadCardActionsVM';
+import { ThreadCardActionsVM } from '../viewmodel/ThreadCardActionsVM';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
+import { formatSearchCount, HighlightSegment, splitHighlightSegments } from '../utils/SearchFormat';
+import { SearchDraftState } from '../utils/SearchHistory';
 import { NavigationService, SearchResultParams } from '../navigation/AppNavigation';
 
 /** 全站结果分类；吧内搜索固定为帖子。 */
 const TAB_FORUM: number = 0;
 const TAB_POST: number = 1;
 const TAB_USER: number = 2;
+const RESULT_TAB_LABELS: string[] = ['搜吧', '搜贴', '搜人'];
+const POST_FILTER_LABELS: string[] = ['全部', '主题帖', '评论'];
+const SORT_LABELS: string[] = ['相关', '最新'];
 
 @ComponentV2
 export struct SearchResultPage {
@@ -38,29 +50,95 @@ export struct SearchResultPage {
   /** PageMap 注入的路由参数，唯一定义见 navigation/AppNavigation.ets 的 SearchResultParams */
   @Param routeParams: SearchResultParams | undefined = undefined;
   @Local vm: SearchResultVM = new SearchResultVM();
-  @Local forumSource: ListDataSource<ForumSearchItem> = new ListDataSource<ForumSearchItem>();
-  @Local userSource: ListDataSource<UserSearchItem> = new ListDataSource<UserSearchItem>();
   @Local postSource: ListDataSource<SearchPostItem> = new ListDataSource<SearchPostItem>();
+  @Local private onlyComment: boolean = false;
 
-  @Monitor('vm.forumItems')
-  syncForumSource(): void {
-    this.forumSource.sync(this.vm.forumItems, (item: ForumSearchItem): string => `${item.forumId}-${item.forumName}`);
-  }
-
-  @Monitor('vm.users.items')
-  syncUserSource(): void {
-    this.userSource.sync(this.vm.users.items, (item: UserSearchItem): string => item.key());
-  }
-
-  @Monitor('vm.items')
+  @Monitor('vm.items', 'onlyComment')
   syncPostSource(): void {
-    this.postSource.sync(this.vm.items, (item: SearchPostItem): string => `${item.tid}-${item.pid}`);
+    const list: SearchPostItem[] = this.onlyComment
+      ? this.vm.items.filter((item: SearchPostItem): boolean => this.isReplyPost(item))
+      : this.vm.items;
+    this.postSource.sync(list, (item: SearchPostItem): string => `${item.tid}-${item.pid}`);
   }
+
   /** 状态栏高度（vp），见 SafeArea.ets */
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
-  @Local headerHeight: number = STATUS_BAR_FALLBACK_VP + 96;
+  @Local headerHeight: number = STATUS_BAR_FALLBACK_VP + 58;
+  @Local private scrollOffsetY: number = 0;
+  @Local private viewportHeight: number = 800;
+  @Local private tabTrackWidth: number = 0;
+  @Local private filterTrackWidth: number = 0;
+  @Local private sortTrackWidth: number = 0;
+  @Local private containerSize: Size = { width: 0, height: 0 };
+  @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
+
+  private effectiveContainerWidth(): number {
+    return resolveContainerWidthVp(this.containerSize.width, windowBreakpoint.widthVp);
+  }
+
+  private feedContentWidth(): number {
+    const w: number = this.effectiveContainerWidth();
+    return containerFeedContentWidthVp(w, containerReadingMaxCapVp(w), this.fullBleedFeed(), visualThemeStore.isPaper);
+  }
+
+  private topBarBlur(): ForumLinearBlurParams {
+    const contentH: number = Math.max(40, this.headerHeight - this.statusBarH);
+    return resolveLinearTopBarBlur(
+      topBarBlurStore.snapshot(),
+      true,
+      this.scrollOffsetY,
+      this.statusBarH,
+      contentH,
+      Math.max(400, this.viewportHeight)
+    );
+  }
+
+  private filterSlotWidth(): number {
+    return this.filterTrackWidth > 0 ? this.filterTrackWidth / POST_FILTER_LABELS.length : 0;
+  }
+
+  private activePostFilterIndex(): number {
+    if (this.vm.onlyThread) { return 1; }
+    if (this.onlyComment) { return 2; }
+    return 0;
+  }
+
+  private selectPostFilter(index: number): void {
+    if (index === 0) {
+      this.onlyComment = false;
+      if (this.vm.onlyThread) {
+        void this.vm.applyPostFilter(this.hostContext(), this.vm.sortMode, false);
+      }
+    } else if (index === 1) {
+      this.onlyComment = false;
+      if (!this.vm.onlyThread) {
+        void this.vm.applyPostFilter(this.hostContext(), this.vm.sortMode, true);
+      }
+    } else if (index === 2) {
+      this.onlyComment = true;
+      if (this.vm.onlyThread) {
+        void this.vm.applyPostFilter(this.hostContext(), this.vm.sortMode, false);
+      }
+    }
+  }
 
   private cardScroller: ListScroller = new ListScroller();
+  private forumScroller: ListScroller = new ListScroller();
+  private postScroller: ListScroller = new ListScroller();
+  private userScroller: ListScroller = new ListScroller();
+
+  private syncScrollOffset(scroller: ListScroller): void {
+    try {
+      const y: number = scroller.currentOffset().yOffset;
+      if (Number.isFinite(y)) {
+        this.scrollOffsetY = Math.max(0, y);
+      }
+    } catch (_) {}
+  }
+
+  private listTopSpacerHeight(listSpace: number): number {
+    return Math.max(0, this.headerHeight - listSpace + 2);
+  }
   /** 搜索框内容与 word 分开存，避免打字过程触发刷新 */
   @Local input: string = '';
   /** 当前结果分类；默认搜吧。 */
@@ -73,19 +151,20 @@ export struct SearchResultPage {
   aboutToDisappear(): void { this.vm.dispose(); }
 
   aboutToAppear(): void {
-
     let keyword: string = '';
     if (this.routeParams !== undefined && this.routeParams.word !== undefined) {
       keyword = this.routeParams.word.trim();
     }
     this.scopeForum = searchScopeForum(this.routeParams === undefined
       ? undefined : this.routeParams.forumName);
-    // 吧内搜索只有一个结果面（帖子），直接落在「搜帖子」上，不留一个点了也没用的「搜吧」tab
+    // 吧内搜索只有一个结果面（帖子），直接落在「搜帖子」上。
     if (this.scopeForum.length > 0) {
       this.resultTab = TAB_POST;
     }
     this.vm.word = keyword;
     this.input = this.vm.word;
+    SearchDraftState.text = this.input;
+    SearchDraftState.dirty = true;
     const context: common.UIAbilityContext =
       this.getUIContext().getHostContext() as common.UIAbilityContext;
     readStatusBarVp(context).then((vp: number) => {
@@ -94,7 +173,7 @@ export struct SearchResultPage {
       // 拿不到就保持兜底值
     });
     if (this.vm.word.length > 0) {
-      this.reload();
+      void this.reload();
     }
   }
 
@@ -112,12 +191,20 @@ export struct SearchResultPage {
     return this.scopeForum.length > 0;
   }
 
+  private clearScope(): void {
+    this.scopeForum = '';
+    this.resultTab = TAB_POST;
+    void this.reload();
+  }
+
   private resultTimeText(item: SearchPostItem): string {
     // 全站统一格式（今年 `MM-DD HH:mm` / 往年 `YYYY-MM-DD`），与首页同一函数
     return formatTimeText(item.timeMs, Date.now());
   }
 
   private goBack(): void {
+    SearchDraftState.text = this.input;
+    SearchDraftState.dirty = true;
     NavigationService.back();
   }
 
@@ -141,13 +228,21 @@ export struct SearchResultPage {
     if (item.tid <= 0) {
       return;
     }
-
     NavigationService.openThreadDetail({ tid: item.tid, forumName: item.forumName });
   }
 
   private selectResultTab(tab: number): void {
     this.resultTab = tab;
+    this.scrollOffsetY = 0;
     if (tab === TAB_USER) { void this.vm.users.load(); }
+  }
+
+  private fullBleedFeed(): boolean {
+    return visualThemeStore.isPaper || feedCardStyleStore.isFullBleed;
+  }
+
+  private showingPostList(): boolean {
+    return this.showingList() && (this.scoped() || this.resultTab === TAB_POST);
   }
 
   /** 列表自己含顶部透明占位；状态页则在顶栏以下占满剩余空间。 */
@@ -162,56 +257,136 @@ export struct SearchResultPage {
     return !this.vm.loading && this.vm.errorText.length === 0 && this.vm.items.length > 0;
   }
 
+  private tabSlotWidth(): number {
+    return this.tabTrackWidth > 0 ? this.tabTrackWidth / RESULT_TAB_LABELS.length : 0;
+  }
+
+  private sortSlotWidth(): number {
+    return this.sortTrackWidth > 0 ? this.sortTrackWidth / SORT_LABELS.length : 0;
+  }
+
+  private isReplyPost(item: SearchPostItem): boolean {
+    const raw: string = item.displayTitle();
+    return raw.startsWith('回复：') || raw.startsWith('回复:');
+  }
+
+  private cleanPostTitle(item: SearchPostItem): string {
+    const raw: string = item.displayTitle();
+    if (raw.startsWith('回复：') || raw.startsWith('回复:')) {
+      return raw.substring(3).trim();
+    }
+    return raw;
+  }
+
+  private forumDisplayTitle(item: ForumSearchItem): string {
+    const name: string = item.displayName();
+    return name.endsWith('吧') ? name : `${name}吧`;
+  }
+
+  private hasFeaturedForum(): boolean {
+    if (this.vm.forumItems.length === 0) {
+      return false;
+    }
+    const q: string = this.vm.word.trim().toLowerCase();
+    if (q.length === 0) {
+      return false;
+    }
+    const first: ForumSearchItem = this.vm.forumItems[0];
+    const name: string = first.forumName.toLowerCase();
+    const show: string = first.displayName().toLowerCase();
+    return name === q || show === q || name.includes(q) || show.includes(q);
+  }
+
+  private groupedForumItems(): ForumSearchItem[] {
+    return this.hasFeaturedForum() ? this.vm.forumItems.slice(1) : this.vm.forumItems;
+  }
+
+  private shortUserPortrait(portrait: string): string {
+    if (portrait.length <= 14) {
+      return portrait;
+    }
+    return `${portrait.substring(0, 14)}…`;
+  }
+
   build() {
     HdsNavDestination() {
-      Stack({ alignContent: Alignment.Top }) {
-        Column() {
-          if (this.vm.word.length === 0 && this.scoped()) {
-            // 从吧页搜索入口进来时还没输入关键词：给一句明确的提示，不发必然为空的请求
-            this.StatusView(searchEmptyHint(this.scopeForum))
-          } else if (!this.scoped() && this.resultTab === TAB_USER) {
-            if (this.vm.users.loading) {
-              PageState({ fillRemaining: true, message: '正在搜索…', loading: true }).layoutWeight(1)
-            } else if (this.vm.users.error.length > 0) {
-              PageState({ fillRemaining: true, title: '搜索失败', message: this.vm.users.error, actionLabel: '重试',
-                onAction: (): void => { void this.vm.users.load(true); } }).layoutWeight(1)
-            } else if (this.vm.users.items.length === 0) {
-              PageState({ fillRemaining: true, message: `没有找到与「${this.vm.word}」相关的用户` }).layoutWeight(1)
-            } else {
-              this.UserListTab()
-            }
-          } else if (!this.scoped() && this.resultTab === TAB_FORUM) {
-            // 搜吧 tab：关键词相关的吧列表（模糊搜索，精确匹配排最前）
-            if (this.vm.forumLoading) {
+      ContainerReader({
+        size: this.containerSize!!,
+        widthBreakpoint: this.containerWidthBp!!
+      }) {
+        Stack({ alignContent: Alignment.Top }) {
+          Column() {
+            if (this.vm.word.length === 0 && this.scoped()) {
+              // 从吧页搜索入口进来时还没输入关键词：给一句明确的提示，不发必然为空的请求
+              this.StatusView(searchEmptyHint(this.scopeForum))
+            } else if (!this.scoped() && this.resultTab === TAB_USER) {
+              if (this.vm.users.loading) {
+                PageState({ fillRemaining: true, message: '正在搜索…', loading: true })
+                  .padding({ top: this.headerHeight })
+                  .layoutWeight(1)
+              } else if (this.vm.users.error.length > 0) {
+                PageState({
+                  fillRemaining: true, title: '搜索失败', message: this.vm.users.error, actionLabel: '重试',
+                  onAction: (): void => { void this.vm.users.load(true); }
+                })
+                  .padding({ top: this.headerHeight })
+                  .layoutWeight(1)
+              } else if (this.vm.users.items.length === 0) {
+                PageState({ fillRemaining: true, message: `没有找到与「${this.vm.word}」相关的用户` })
+                  .padding({ top: this.headerHeight })
+                  .layoutWeight(1)
+              } else {
+                this.UserListTab()
+              }
+            } else if (!this.scoped() && this.resultTab === TAB_FORUM) {
+              // 搜吧 tab：关键词相关的吧列表（模糊搜索，精确匹配排最前）
+              if (this.vm.forumLoading) {
+                this.StatusView('正在搜索…')
+              } else if (this.vm.forumErrorText.length > 0) {
+                this.ForumErrorView()
+              } else if (this.vm.forumItems.length === 0) {
+                this.StatusView(`没有找到与「${this.vm.word}」相关的吧`)
+              } else {
+                this.ForumListTab()
+              }
+            } else if (this.vm.loading) {
               this.StatusView('正在搜索…')
-            } else if (this.vm.forumErrorText.length > 0) {
-              this.ForumErrorView()
-            } else if (this.vm.forumItems.length === 0) {
-              this.StatusView(`没有找到与「${this.vm.word}」相关的吧`)
+            } else if (this.vm.errorText.length > 0) {
+              this.ErrorView()
+            } else if (this.vm.items.length === 0) {
+              this.StatusView(searchNoResultText(this.scopeForum, this.vm.word))
             } else {
-              this.ForumListTab()
+              this.ResultList()
             }
-          } else if (this.vm.loading) {
-            this.StatusView('正在搜索…')
-          } else if (this.vm.errorText.length > 0) {
-            this.ErrorView()
-          } else if (this.vm.items.length === 0) {
-            this.StatusView(searchNoResultText(this.scopeForum, this.vm.word))
-          } else {
-            this.ResultList()
           }
+          .width('100%').height('100%')
+          .padding({
+            left: this.showingPostList() ? 0 : UiLayout.PAGE_GUTTER,
+            right: this.showingPostList() ? 0 : UiLayout.PAGE_GUTTER
+          })
+          .backgroundColor(AppTheme.BG)
+          .alignItems(HorizontalAlign.Start)
+          .id('search-results-body')
+          .onAreaChange((_old: Area, area: Area): void => {
+            const h: number = Number(area.height);
+            if (h > 100 && Math.abs(h - this.viewportHeight) > 0.5) {
+              this.viewportHeight = h;
+            }
+          })
+          .linearGradientBlur(this.topBarBlur().radius, {
+            fractionStops: this.topBarBlur().stops,
+            direction: GradientDirection.Bottom
+          })
+          this.TopBar()
         }
-        .width('100%').height('100%')
-        .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER,
-          top: this.showingList() ? 0 : this.headerHeight + UiLayout.SEARCH_CONTENT_GAP })
-        .alignItems(HorizontalAlign.Start)
-        .id('search-results-body')
-        this.TopBar()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(AppTheme.BG)
+        .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
       }
+      .breakpointConfig({ width: [600, 840] })
       .width('100%')
       .height('100%')
-      .backgroundColor(AppTheme.BG)
-      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     }
     // 顶栏固定，列表从整片 HDS 材质后方经过。
     .hideTitleBar(true)
@@ -219,237 +394,505 @@ export struct SearchResultPage {
     .onBackPressed((): boolean => { this.goBack(); return true; })
   }
 
-  /**
-   * 吧内搜索的范围标签，取代「搜吧／搜帖子」分段控件的位置 —— 吧内搜索只有一个结果面，留一个点了也没用的 tab
-   * 反而误导。文案来自 `model/SearchPost.ets#searchScopeLabel`（与请求参数同一处真值源）。
-   */
-  @Builder
-  ScopeLabel() {
-    Row({ space: 6 }) {
-      SymbolGlyph($r('sys.symbol.magnifyingglass'))
-        .fontSize(14)
-        .fontColor([AppTheme.ACCENT_DARK])
-      Text(searchScopeLabel(this.scopeForum))
-        .fontSize(13)
-        .fontColor(AppTheme.ACCENT_DARK)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-    }
-    .width('100%')
-    .height(36)
-    .padding({ left: 12, right: 12 })
-    .borderRadius(18)
-    .backgroundColor(AppTheme.ACCENT_LIGHT)
-    .margin({ bottom: 12 })
-    .alignItems(VerticalAlign.Center)
-  }
-
-  /**
-   * 结果分类放在连续材质内，保持切换即时、字号和点击高度一致。
-   */
+  /** 顶部滑动高亮胶囊：搜吧 / 搜贴 / 搜人，平滑切换且居中稳定，浅色模式下对比清晰。 */
   @Builder
   ResultTabs() {
-    Row({ space: 0 }) {
-      this.ResultTabItem('搜吧', TAB_FORUM)
-      this.ResultTabItem('搜贴', TAB_POST)
-      this.ResultTabItem('搜人', TAB_USER)
+    Row() {
+      Stack({ alignContent: Alignment.Start }) {
+        if (this.resultTab >= 0 && this.resultTab < RESULT_TAB_LABELS.length && this.tabSlotWidth() > 0) {
+          Row()
+            .width(this.tabSlotWidth())
+            .height(32)
+            .borderRadius(16)
+            .backgroundColor(AppTheme.CARD)
+            .shadow({
+              radius: 6,
+              color: themeModeStore.isDark ? '#38000000' : '#22000000',
+              offsetX: 0,
+              offsetY: 1
+            })
+            .translate({ x: this.resultTab * this.tabSlotWidth(), y: 0 })
+            .animation(motionConfig.responsiveParam())
+            .hitTestBehavior(HitTestMode.None)
+        }
+
+        Row({ space: 0 }) {
+          ForEach(RESULT_TAB_LABELS, (label: string, index: number) => {
+            Row() {
+              Text(label)
+                .fontSize(13.5)
+                .fontWeight(this.resultTab === index ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(this.resultTab === index ? AppTheme.ACCENT : AppTheme.TEXT_MAIN)
+                .opacity(this.resultTab === index ? 1 : 0.65)
+            }
+            .layoutWeight(1)
+            .height(32)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .backgroundColor(Color.Transparent)
+            .accessibilityGroup(true)
+            .accessibilityText(label)
+            .accessibilitySelected(this.resultTab === index)
+            .onClick((): void => { this.selectResultTab(index); })
+          }, (label: string, index: number) => `search-tab-${index}-${label}`)
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .onAreaChange((_old: Area, area: Area): void => {
+        const w: number = Number(area.width);
+        if (w > 0 && Math.abs(w - this.tabTrackWidth) > 0.5) {
+          this.tabTrackWidth = w;
+        }
+      })
     }
     .width('100%')
-    .height(homeChannelHeight(fontSizeScaleOf(
-      fontScaleStore.pref, fontScaleStore.systemScale, fontScaleStore.customSize)))
-    .margin({ bottom: 8 })
+    .padding(3)
+    .borderRadius(19)
+    .backgroundColor(themeModeStore.isDark ? '#1FFFFFFF' : '#14000000')
+    .border({ width: 0.5, color: themeModeStore.isDark ? '#24FFFFFF' : '#16000000' })
     .id('search-result-tabs')
   }
 
   @Builder
-  ResultTabItem(label: string, tabIndex: number) {
-    TopLabelItem({ label, selected: this.resultTab === tabIndex,
-      onTap: (): void => { this.selectResultTab(tabIndex); } })
-      .layoutWeight(1).height('100%')
+  HeaderSecondary() {
+    if (!this.scoped()) {
+      Column() {
+        this.ResultTabs()
+      }
+      .width('100%')
+      .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER, bottom: 8 })
+    }
+  }
+
+  @Builder
+  private HighlightedSingleLine(text: string, fontSize: number, weight: FontWeight) {
+    Text() {
+      ForEach(splitHighlightSegments(text, this.vm.word),
+        (seg: HighlightSegment, idx: number) => {
+          Span(seg.text).fontColor(seg.matched ? AppTheme.ACCENT : AppTheme.TEXT_MAIN)
+        }, (seg: HighlightSegment, idx: number) => `hl-${idx}-${seg.matched ? 1 : 0}-${seg.text}`)
+    }
+    .fontSize(fontSize)
+    .fontWeight(weight)
+    .fontColor(AppTheme.TEXT_MAIN)
+    .maxLines(1)
+    .textOverflow({ overflow: TextOverflow.Ellipsis })
+    .flexShrink(1)
+  }
+
+  /** App Store 风格首条精准/高匹配推荐卡片。 */
+  @Builder
+  private FeaturedForumCard(item: ForumSearchItem) {
+    Row({ space: 12 }) {
+      ForumAvatarImage({
+        url: item.avatar,
+        forumName: item.displayName(),
+        avatarSize: 52,
+        radius: forumAvatarRadius(52)
+      })
+
+      Column({ space: 4 }) {
+        Row({ space: 6 }) {
+          this.HighlightedSingleLine(this.forumDisplayTitle(item), 16, FontWeight.Bold)
+          if (item.isOfficial) {
+            Text('官方')
+              .fontSize(10)
+              .fontColor(AppTheme.ACCENT_DARK)
+              .backgroundColor(AppTheme.ACCENT_LIGHT)
+              .borderRadius(4)
+              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+              .flexShrink(0)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (item.slogan.length > 0) {
+          Text(item.slogan)
+            .fontSize(12)
+            .fontColor(AppTheme.TEXT_SUB)
+            .lineHeight(17)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+
+        Text(`关注 ${formatSearchCount(item.concernNum)}  帖子 ${formatSearchCount(item.postNum)}`)
+          .fontSize(11.5)
+          .fontColor(AppTheme.TEXT_MUTED)
+          .fontFeature('"tnum" 1')
+          .maxLines(1)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      Text('进吧')
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(AppTheme.ACCENT_DARK)
+        .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+        .borderRadius(15)
+        .backgroundColor(AppTheme.ACCENT_LIGHT)
+        .flexShrink(0)
+        .onClick((): void => { this.openForumPage(item.forumName); })
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 14, bottom: 14 })
+    .borderRadius(16)
+    .backgroundColor(AppTheme.CARD)
+    .alignItems(VerticalAlign.Center)
+    .id('search-featured-forum-card')
+    .onClick((): void => { this.openForumPage(item.forumName); })
+  }
+
+  /** 合并列表内的单行吧条目。 */
+  @Builder
+  private GroupedForumRow(item: ForumSearchItem) {
+    Row({ space: 12 }) {
+      ForumAvatarImage({
+        url: item.avatar,
+        forumName: item.displayName(),
+        avatarSize: 44,
+        radius: forumAvatarRadius(44)
+      })
+
+      Column({ space: 3 }) {
+        Row({ space: 6 }) {
+          this.HighlightedSingleLine(this.forumDisplayTitle(item), 15, FontWeight.Medium)
+          if (item.isOfficial) {
+            Text('官方')
+              .fontSize(10)
+              .fontColor(AppTheme.ACCENT_DARK)
+              .backgroundColor(AppTheme.ACCENT_LIGHT)
+              .borderRadius(4)
+              .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+              .flexShrink(0)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (item.slogan.length > 0) {
+          Text(item.slogan)
+            .fontSize(12)
+            .fontColor(AppTheme.TEXT_SUB)
+            .lineHeight(17)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+
+        Text(`关注 ${formatSearchCount(item.concernNum)}  帖子 ${formatSearchCount(item.postNum)}`)
+          .fontSize(11)
+          .fontColor(AppTheme.TEXT_MUTED)
+          .fontFeature('"tnum" 1')
+          .maxLines(1)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(14)
+        .fontColor([AppTheme.ICON])
+        .flexShrink(0)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+    .alignItems(VerticalAlign.Center)
+    .onClick((): void => { this.openForumPage(item.forumName); })
   }
 
   @Builder
   ForumListTab() {
-    List({ space: 10 }) {
-      // List 自带10vp项间距；其余占位保证材质下沿之外还有统一内容间距。
-      ListItem() { Row().width('100%').height(Math.max(0, this.headerHeight + UiLayout.SEARCH_CONTENT_GAP - 10)) }
-      LazyForEach(this.forumSource, (item: ForumSearchItem) => {
+    List({ space: 10, scroller: this.forumScroller }) {
+      ListItem() {
+        Row().width('100%').height(this.listTopSpacerHeight(10))
+      }
+      if (this.hasFeaturedForum()) {
         ListItem() {
-          Row({ space: 12 }) {
+          Text('最佳匹配')
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(AppTheme.TEXT_SUB)
+            .padding({ left: 2, top: 2 })
+        }
+        ListItem() {
+          this.FeaturedForumCard(this.vm.forumItems[0])
+        }
+      }
 
-            ForumAvatarImage({ url: item.avatar, forumName: item.displayName(),
-              avatarSize: 44, radius: forumAvatarRadius(44) })
-
-            Column({ space: 3 }) {
-              Row({ space: 6 }) {
-                Text(item.displayName().endsWith('吧') ? item.displayName() : `${item.displayName()}吧`)
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(AppTheme.TEXT_MAIN)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .layoutWeight(1)
-                if (item.isOfficial) {
-                  Text('官方')
-                    .fontSize(10)
-                    .fontColor(AppTheme.ACCENT_DARK)
-                    .backgroundColor(AppTheme.ACCENT_LIGHT)
-                    .borderRadius(4)
-                    .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                    .flexShrink(0)
-                }
+      if (this.groupedForumItems().length > 0) {
+        ListItem() {
+          Text('相关的吧')
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(AppTheme.TEXT_SUB)
+            .padding({ left: 2, top: this.hasFeaturedForum() ? 4 : 2 })
+        }
+        ListItem() {
+          Column() {
+            ForEach(this.groupedForumItems(), (item: ForumSearchItem, index: number) => {
+              if (index > 0) {
+                Divider()
+                  .strokeWidth(0.5)
+                  .color(AppTheme.DIVIDER)
+                  .margin({ left: 70 })
               }
-              .width('100%')
-
-              if (item.slogan.length > 0) {
-                Text(item.slogan)
-                  .fontSize(12)
-                  .fontColor(AppTheme.TEXT_SUB)
-                  .lineHeight(17)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .width('100%')
-              }
-
-              Text(`关注 ${item.concernNum} · 帖子 ${item.postNum}`)
-                .fontSize(11)
-                .fontColor(AppTheme.TEXT_MUTED)
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(14)
-              .fontColor([AppTheme.ICON])
+              this.GroupedForumRow(item)
+            }, (item: ForumSearchItem) => `${item.forumId}-${item.forumName}`)
           }
           .width('100%')
-          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-          .borderRadius(AppTheme.CARD_RADIUS)
+          .borderRadius(16)
+          .clip(true)
           .backgroundColor(AppTheme.CARD)
-          .onClick(() => {
-            this.openForumPage(item.forumName);
-          })
         }
-      }, (item: ForumSearchItem) => `${item.forumId}-${item.forumName}`)
+      }
 
+      ListItem() { Row().width('100%').height(24) }
     }
     .width('100%')
-    .constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
+    .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
     .alignSelf(ItemAlign.Center)
-    // 占满容器可滚到底；不加底部手势区留白。
     .layoutWeight(1)
     .cachedCount(3)
     .scrollBar(BarState.Off)
+    .onDidScroll((): void => {
+      this.syncScrollOffset(this.forumScroller);
+    })
+    .onReachStart((): void => { this.scrollOffsetY = 0; })
   }
 
   /** 搜吧 tab 的失败视图：与帖子 tab 的 ErrorView 同构，重试只重发吧搜索 */
   @Builder
   ForumErrorView() {
-    PageState({ fillRemaining: true, title: '搜索失败', message: this.vm.forumErrorText, actionLabel: '重试',
-      onAction: (): void => { void this.vm.retryForums(); } }).layoutWeight(1)
+    PageState({
+      fillRemaining: true, title: '搜索失败', message: this.vm.forumErrorText, actionLabel: '重试',
+      onAction: (): void => { void this.vm.retryForums(); }
+    })
+      .padding({ top: this.headerHeight })
+      .layoutWeight(1)
   }
 
-  /** 顶部：返回 + 搜索框（可改词重搜） */
+  /** 顶部：返回 + 搜索框 + 分类胶囊（支持吧内范围胶囊与改词重搜），浮在模糊内容层之上。 */
   @Builder
   TopBar() {
-    SearchPageHeader({ text: this.input, placeholder: searchPlaceholder(this.scopeForum),
+    SearchPageHeader({
+      text: this.input,
+      placeholder: this.scoped() ? '搜吧内帖子' : searchPlaceholder(''),
+      scopeForum: this.scopeForum,
+      flatBackground: true,
       statusBarHeight: this.statusBarH,
-      secondaryHeight: this.scoped() ? 48 : 38,
-      secondary: (): void => { this.ResultHeader(); },
+      secondaryHeight: this.scoped() ? 0 : 46,
+      secondary: (): void => { this.HeaderSecondary(); },
+      onClearScope: (): void => { this.clearScope(); },
       onHeightChange: (height: number): void => { this.headerHeight = height; },
-      onChange: (value: string): void => { this.input = value; },
-      onSubmit: (): void => { this.reload(); },
-      onBack: (): void => { this.goBack(); } })
-  }
-
-  @Builder
-  ResultHeader() {
-    Column() {
-      if (this.scoped()) { this.ScopeLabel() } else { this.ResultTabs() }
-    }
-    .width('100%')
-    .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER })
+      onChange: (value: string): void => {
+        this.input = value;
+        SearchDraftState.text = value;
+        SearchDraftState.dirty = true;
+      },
+      onSubmit: (): void => { void this.reload(); },
+      onBack: (): void => { this.goBack(); }
+    })
   }
 
   @Builder
   UserListTab() {
-    List({ space: 10 }) {
-      ListItem() { Row().width('100%').height(Math.max(0, this.headerHeight + UiLayout.SEARCH_CONTENT_GAP - 10)) }
-      LazyForEach(this.userSource, (item: UserSearchItem) => {
-        ListItem() {
-          Row({ space: 12 }) {
-            AvatarComponent({ url: item.avatar, avatarSize: 44, fallbackName: item.name })
-            Column({ space: 4 }) {
-              Text(item.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-              if (item.intro.length > 0) {
-                Text(item.intro).fontSize(12).fontColor(AppTheme.TEXT_SUB)
-                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-              }
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([AppTheme.ICON])
-          }
-          .width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
-          .alignItems(VerticalAlign.Center).borderRadius(AppTheme.CARD_RADIUS).backgroundColor(AppTheme.CARD)
-          .id('search-user-row')
-          .onClick(() => { openUserByIdentity(item.uid, item.portrait, item.name, this.getUIContext()); })
-        }
-      }, (item: UserSearchItem) => item.key())
+    List({ space: 12, scroller: this.userScroller }) {
       ListItem() {
-        ListFooter({ loading: this.vm.users.loadingMore, error: this.vm.users.pagingError.length > 0 ? '加载失败' : '',
-          hasMore: this.vm.users.hasMore, onRetry: (): void => { void this.vm.users.loadMore(true); } })
+        Row().width('100%').height(this.listTopSpacerHeight(12))
+      }
+      ListItem() {
+        Column() {
+          ForEach(this.vm.users.items, (item: UserSearchItem, index: number) => {
+            if (index > 0) {
+              Divider()
+                .strokeWidth(0.5)
+                .color(AppTheme.DIVIDER)
+                .margin({ left: 70 })
+            }
+            Row({ space: 12 }) {
+              AvatarComponent({ url: item.avatar, avatarSize: 44, fallbackName: item.name })
+              Column({ space: 3 }) {
+                Row({ space: 6 }) {
+                  this.HighlightedSingleLine(item.name, 15, FontWeight.Medium)
+                  UserGrowthBadge({ level: item.level })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+                if (item.intro.length > 0 || item.id.length > 0 || item.portrait.length > 0) {
+                  Row({ space: 8 }) {
+                    if (item.intro.length > 0) {
+                      Text(item.intro)
+                        .fontSize(12)
+                        .fontColor(AppTheme.TEXT_SUB)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .flexShrink(1)
+                    }
+                    if (item.id.length > 0) {
+                      Text(`贴吧 ID ${item.id}`)
+                        .fontSize(11.5)
+                        .fontColor(item.intro.length > 0 ? AppTheme.TEXT_MUTED : AppTheme.TEXT_SUB)
+                        .fontFeature('"tnum" 1')
+                        .maxLines(1)
+                        .flexShrink(0)
+                    } else if (item.intro.length === 0 && item.portrait.length > 0) {
+                      Text(`标识 ${this.shortUserPortrait(item.portrait)}`)
+                        .fontSize(11.5)
+                        .fontColor(AppTheme.TEXT_SUB)
+                        .maxLines(1)
+                        .flexShrink(0)
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                }
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(14)
+                .fontColor([AppTheme.ICON])
+                .flexShrink(0)
+            }
+            .width('100%')
+            .constraintSize({ minHeight: 60 })
+            .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+            .alignItems(VerticalAlign.Center)
+            .id('search-user-row')
+            .onClick((): void => { openUserByIdentity(item.uid, item.portrait, item.name, this.getUIContext()); })
+          }, (item: UserSearchItem) => item.key())
+        }
+        .width('100%')
+        .borderRadius(16)
+        .clip(true)
+        .backgroundColor(AppTheme.CARD)
+      }
+      ListItem() {
+        ListFooter({
+          loading: this.vm.users.loadingMore,
+          error: this.vm.users.pagingError.length > 0 ? '加载失败' : '',
+          hasMore: this.vm.users.hasMore,
+          onRetry: (): void => { void this.vm.users.loadMore(true); }
+        })
       }
     }
-    .width('100%').constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() }).alignSelf(ItemAlign.Center)
-    .layoutWeight(1).cachedCount(3).scrollBar(BarState.Off)
+    .width('100%')
+    .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
+    .alignSelf(ItemAlign.Center)
+    .layoutWeight(1)
+    .cachedCount(3)
+    .scrollBar(BarState.Off)
     .id('search-user-list')
+    .onDidScroll((): void => {
+      this.syncScrollOffset(this.userScroller);
+    })
+    .onReachStart((): void => { this.scrollOffsetY = 0; })
     .onReachEnd(() => { void this.vm.users.loadMore(); })
   }
 
   @Builder
   PostFilterBar() {
     Row({ space: 8 }) {
-      Row({ space: 4 }) {
-        Text('相关')
-          .fontSize(12)
-          .fontWeight(this.vm.sortMode === 0 ? FontWeight.Medium : FontWeight.Normal)
-          .fontColor(this.vm.sortMode === 0 ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .borderRadius(12)
-          .backgroundColor(this.vm.sortMode === 0 ? AppTheme.ACCENT_LIGHT : Color.Transparent)
-          .onClick((): void => { void this.vm.applyPostFilter(this.hostContext(), 0, this.vm.onlyThread); })
-        Text('最新')
-          .fontSize(12)
-          .fontWeight(this.vm.sortMode === 1 ? FontWeight.Medium : FontWeight.Normal)
-          .fontColor(this.vm.sortMode === 1 ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .borderRadius(12)
-          .backgroundColor(this.vm.sortMode === 1 ? AppTheme.ACCENT_LIGHT : Color.Transparent)
-          .onClick((): void => { void this.vm.applyPostFilter(this.hostContext(), 1, this.vm.onlyThread); })
+      Row() {
+        Stack({ alignContent: Alignment.Start }) {
+          if (this.filterSlotWidth() > 0) {
+            Row()
+              .width(this.filterSlotWidth())
+              .height(26)
+              .borderRadius(12)
+              .backgroundColor(AppTheme.CARD)
+              .shadow({
+                radius: 4,
+                color: themeModeStore.isDark ? '#30000000' : '#1C000000',
+                offsetX: 0,
+                offsetY: 1
+              })
+              .translate({ x: this.activePostFilterIndex() * this.filterSlotWidth(), y: 0 })
+              .animation(motionConfig.responsiveParam())
+              .hitTestBehavior(HitTestMode.None)
+          }
+
+          Row({ space: 0 }) {
+            ForEach(POST_FILTER_LABELS, (label: string, index: number) => {
+              Row() {
+                Text(label)
+                  .fontSize(12)
+                  .fontWeight(this.activePostFilterIndex() === index ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.activePostFilterIndex() === index ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
+              }
+              .width(50)
+              .height(26)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .accessibilityGroup(true)
+              .accessibilityText(label)
+              .accessibilitySelected(this.activePostFilterIndex() === index)
+              .onClick((): void => { this.selectPostFilter(index); })
+            }, (label: string, index: number) => `filter-${index}-${label}`)
+          }
+        }
+        .onAreaChange((_old: Area, area: Area): void => {
+          const w: number = Number(area.width);
+          if (w > 0 && Math.abs(w - this.filterTrackWidth) > 0.5) {
+            this.filterTrackWidth = w;
+          }
+        })
       }
       .padding(2)
       .borderRadius(14)
-      .backgroundColor(AppTheme.SURFACE_MUTED)
+      .backgroundColor(themeModeStore.isDark ? '#1FFFFFFF' : '#14000000')
 
       Blank()
 
-      Row({ space: 4 }) {
-        SymbolGlyph(this.vm.onlyThread ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.circle'))
-          .fontSize(14)
-          .maxFontScale(1)
-          .fontColor([this.vm.onlyThread ? AppTheme.ACCENT : AppTheme.TEXT_MUTED])
-        Text('只看主题帖')
-          .fontSize(12)
-          .fontWeight(this.vm.onlyThread ? FontWeight.Medium : FontWeight.Normal)
-          .fontColor(this.vm.onlyThread ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
+      Row() {
+        Stack({ alignContent: Alignment.Start }) {
+          if (this.sortSlotWidth() > 0) {
+            Row()
+              .width(this.sortSlotWidth())
+              .height(26)
+              .borderRadius(12)
+              .backgroundColor(AppTheme.CARD)
+              .shadow({
+                radius: 4,
+                color: themeModeStore.isDark ? '#30000000' : '#1C000000',
+                offsetX: 0,
+                offsetY: 1
+              })
+              .translate({ x: this.vm.sortMode * this.sortSlotWidth(), y: 0 })
+              .animation(motionConfig.responsiveParam())
+              .hitTestBehavior(HitTestMode.None)
+          }
+
+          Row({ space: 0 }) {
+            ForEach(SORT_LABELS, (label: string, index: number) => {
+              Row() {
+                Text(label)
+                  .fontSize(12)
+                  .fontWeight(this.vm.sortMode === index ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.vm.sortMode === index ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
+              }
+              .width(48)
+              .height(26)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .onClick((): void => { void this.vm.applyPostFilter(this.hostContext(), index, this.vm.onlyThread); })
+            }, (label: string, index: number) => `sort-${index}-${label}`)
+          }
+        }
+        .onAreaChange((_old: Area, area: Area): void => {
+          const w: number = Number(area.width);
+          if (w > 0 && Math.abs(w - this.sortTrackWidth) > 0.5) {
+            this.sortTrackWidth = w;
+          }
+        })
       }
-      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+      .padding(2)
       .borderRadius(14)
-      .backgroundColor(this.vm.onlyThread ? AppTheme.ACCENT_LIGHT : AppTheme.SURFACE_MUTED)
-      .accessibilityGroup(true)
-      .accessibilityText('只看主题帖')
-      .accessibilitySelected(this.vm.onlyThread)
-      .onClick((): void => { void this.vm.applyPostFilter(this.hostContext(), this.vm.sortMode, !this.vm.onlyThread); })
+      .backgroundColor(themeModeStore.isDark ? '#1FFFFFFF' : '#14000000')
     }
     .width('100%')
     .padding({ top: 2, bottom: 4 })
@@ -459,30 +902,39 @@ export struct SearchResultPage {
 
   @Builder
   ResultList() {
-    List({ space: ThreadCardLayout.LIST_GAP }) {
-      ListItem() { Row().width('100%').height(Math.max(0, this.headerHeight + UiLayout.SEARCH_CONTENT_GAP - ThreadCardLayout.LIST_GAP)) }
-      ListItem() { this.PostFilterBar() }
+    List({ space: this.fullBleedFeed() ? 0 : ThreadCardLayout.LIST_GAP, scroller: this.postScroller }) {
+      ListItem() {
+        Row().width('100%').height(this.listTopSpacerHeight(this.fullBleedFeed() ? 0 : ThreadCardLayout.LIST_GAP))
+      }
+      ListItem() {
+        this.PostFilterBar()
+      }
+      .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER, bottom: this.fullBleedFeed() ? 4 : 0 })
       LazyForEach(this.postSource, (item: SearchPostItem) => {
         ListItem() {
           ThreadPreviewCard({
+            tid: item.tid,
+            contentWidthHint: this.feedContentWidth(),
             authorName: item.authorName,
             authorAvatar: this.vm.postAvatars.urls.get(`author:${item.tid}:${item.pid}`) ?? '',
-            forumName: item.forumName,
-            forumAvatar: this.vm.postAvatars.urls.get(`forum:${item.forumName}`) ?? '',
+            forumName: this.scoped() ? '' : item.forumName,
+            forumAvatar: this.scoped() ? '' : (this.vm.postAvatars.urls.get(`forum:${item.forumName}`) ?? ''),
             postedTime: this.resultTimeText(item),
-            title: item.displayTitle(),
+            title: this.cleanPostTitle(item),
+            replyBadge: this.isReplyPost(item),
+            highlightQuery: this.vm.word,
             summary: item.snippet === item.displayTitle() ? '' : item.snippet,
             images: [],
             agreeCount: this.postMetric(item, 0),
             replyCount: this.postMetric(item, 1),
             shareCount: this.postMetric(item, 2),
             menu: [],
-            canOpenForum: item.forumName.length > 0,
+            canOpenForum: !this.scoped() && item.forumName.length > 0,
             onOpenForum: (): void => { this.openForumPage(item.forumName); },
             imageScroller: this.cardScroller,
-            onToggleLike: (state: ThreadCardActionState): void => {
-              void this.cardActions.toggleLike(state, this.getUIContext().getHostContext() as common.UIAbilityContext,
-                item.tid, item.forumName).then((reason: string): void => {
+            onToggleLike: (): void => {
+              void this.cardActions.toggleLike(this.getUIContext().getHostContext() as common.UIAbilityContext,
+                item.tid, this.postMetric(item, 0)).then((reason: string): void => {
                   if (reason.length > 0) { this.getUIContext().getPromptAction().showToast({ message: reason }); }
                 });
             },
@@ -502,6 +954,8 @@ export struct SearchResultPage {
             onOpenThread: (): void => { this.openThread(item); }
           })
         }
+        .padding({ left: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+          right: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN })
         .onAppear(() => {
           this.vm.requestAvatar(item);
         })
@@ -510,13 +964,18 @@ export struct SearchResultPage {
       ListItem() {
         this.PageFooter()
       }
+      .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER })
     }
     .width('100%')
-    .constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
+    .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
     .alignSelf(ItemAlign.Center)
     .layoutWeight(1)
     .cachedCount(3)
     .scrollBar(BarState.Off)
+    .onDidScroll((): void => {
+      this.syncScrollOffset(this.postScroller);
+    })
+    .onReachStart((): void => { this.scrollOffsetY = 0; })
     .onReachEnd(() => {
       void this.vm.loadMore(this.hostContext());
     })
@@ -524,18 +983,28 @@ export struct SearchResultPage {
 
   @Builder
   PageFooter() {
-    ListFooter({ loading: this.vm.loadingMore, error: this.vm.pagingError.length > 0 ? '加载失败' : '',
-      hasMore: this.vm.hasMore, onRetry: (): void => { void this.vm.loadMore(this.hostContext(), true); } })
+    ListFooter({
+      loading: this.vm.loadingMore,
+      error: this.vm.pagingError.length > 0 ? '加载失败' : '',
+      hasMore: this.vm.hasMore,
+      onRetry: (): void => { void this.vm.loadMore(this.hostContext(), true); }
+    })
   }
 
   @Builder
   StatusView(text: string) {
-    PageState({ fillRemaining: true, message: text, loading: this.vm.loading || this.vm.forumLoading }).layoutWeight(1)
+    PageState({ fillRemaining: true, message: text, loading: this.vm.loading || this.vm.forumLoading })
+      .padding({ top: this.headerHeight })
+      .layoutWeight(1)
   }
 
   @Builder
   ErrorView() {
-    PageState({ fillRemaining: true, title: '搜索失败', message: this.vm.errorText, actionLabel: '重试',
-      onAction: (): void => { this.reload(); } }).layoutWeight(1)
+    PageState({
+      fillRemaining: true, title: '搜索失败', message: this.vm.errorText, actionLabel: '重试',
+      onAction: (): void => { void this.reload(); }
+    })
+      .padding({ top: this.headerHeight })
+      .layoutWeight(1)
   }
 }

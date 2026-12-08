@@ -1,7 +1,7 @@
 /** 个人中心：账号资料、内容入口与设置入口。 */
 
 import { RootPageHeader } from './PageHeader';
-import { SettingsEntryRow } from './SettingsComponents';
+import { SettingsCard, SettingsEntryRow } from './SettingsComponents';
 import { router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { authSession } from '../auth/AuthSession';
@@ -14,6 +14,7 @@ import {
   accountSwitcherListMaxHeight
 } from './AccountSwitcherDialog';
 import { AvatarComponent } from './AvatarComponent';
+import { ForumActionButton } from './ForumActionButton';
 import { GlassCircleButton } from './GlassCircleButton';
 import { ThemeModeIcon } from './ThemeModeIcon';
 import { portraitUrl } from '../model/ThreadDetail';
@@ -25,44 +26,34 @@ import { nextThemeModePref, themeModeLabel } from '../common/appearance/ThemeMod
 // 页面边距 / 卡片圆角 / 行内距统一读设置页的同一份真值源，两页同宽同规格
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
 
-const HEADER_BUTTON: number = 44;
-const HEADER_ICON: number = 22;
-/** 两颗按钮之间、以及按钮与标题之间的最小间距（Blank 撑开剩余空间） */
-const STAT_MIN_HEIGHT: number = 48;
+const HEADER_BUTTON: number = 38;
+const HEADER_ICON: number = 20;
+/** 统计单元格最小高度 */
+const STAT_MIN_HEIGHT: number = 52;
 
-/** 内容入口描述。`kind` 保持原路由参数，不随展示文案变化。 */
 interface ProfileRow {
-  /**
-   * 官方 Symbol 图标。第一批已 Symbol 化的行（收藏 / 回复）走这里；
-   * 其余仍是内联 SVG，通过 `icon` 渲染。两者同尺寸同色，视觉上不分层。
-   */
-  symbol?: Resource;
-  /** 内联 SVG 图标：尚未 Symbol 化的行用它 */
+  symbol: Resource;
   icon?: Resource;
   label: string;
-
   kind: string;
+  iconColor: string;
+  showDivider: boolean;
 }
 
 @ComponentV2
 export struct ProfileView {
-  /** 四个内容入口按设计稿顺序排列。SVG 保留为未覆盖的 Symbol 回退。 */
   @Param rows: ProfileRow[] = [
     {
-      symbol: $r('sys.symbol.clock'), icon: $r('app.media.icon_history'), label: '浏览历史',
-      kind: 'history'
+      symbol: $r('sys.symbol.star_fill'), label: '我的收藏',
+      kind: 'fav', iconColor: '#F59E0B', showDivider: true
     },
     {
-      symbol: $r('sys.symbol.star'), icon: $r('app.media.icon_star'), label: '我的收藏',
-      kind: 'fav'
+      symbol: $r('sys.symbol.hand_thumbsup_fill'), label: '我的点赞',
+      kind: 'like', iconColor: '#E11D48', showDivider: true
     },
     {
-      symbol: $r('sys.symbol.doc_text'), icon: $r('app.media.icon_doc'),
-      label: '我的帖子', kind: 'thread'
-    },
-    {
-      symbol: $r('sys.symbol.message'), icon: $r('app.media.icon_message'), label: '我的回复',
-      kind: 'reply'
+      symbol: $r('sys.symbol.clock_fill'), label: '浏览记录',
+      kind: 'history', iconColor: '#8B5CF6', showDivider: false
     }
   ];
   /** 主标题按昵称、用户名、兜底文案依次选择。 */
@@ -87,21 +78,21 @@ export struct ProfileView {
     return portraitUrl(authSession.snapshot.portrait, authSession.avatarRevision);
   }
 
-  /**
-   * 账号标识行：按官方 App 口径显示「贴吧 ID」（tieba_uid），没设置时退回 uid。两者是两套编号，
-   * 官方「我的」页显示的是贴吧号，优先它才不会"我的 uid 和官方对不上"。
-   */
-  private accountIdLine(snapshot: AuthSnapshot): string {
-    const parts: string[] = [];
-    if (snapshot.tiebaUid.length > 0) {
-      parts.push(`贴吧 ID ${snapshot.tiebaUid}`);
-    } else if (snapshot.uid > 0) {
-      parts.push(`uid ${snapshot.uid}`);
+  private expValueText(snapshot: AuthSnapshot): string {
+    if (!snapshot.socialLoaded) { return '—'; }
+    if (snapshot.levelTargetScore > 0) {
+      return `${snapshot.levelScore}/${snapshot.levelTargetScore}`;
     }
-    if (snapshot.tbAge.length > 0) {
-      parts.push(`吧龄 ${snapshot.tbAge}`);
+    if (snapshot.levelScore > 0) {
+      return `经验 ${snapshot.levelScore}`;
     }
-    return parts.join(' · ');
+    return '—';
+  }
+
+  private expProgressPercent(snapshot: AuthSnapshot): number {
+    if (!snapshot.socialLoaded || snapshot.levelTargetScore <= 0) { return 0; }
+    const ratio: number = Math.min(1, Math.max(0, snapshot.levelScore / snapshot.levelTargetScore));
+    return Math.round(ratio * 100);
   }
 
   /** 未登录/失效时的一句话提示；已登录时返回空串（不占用渲染） */
@@ -115,25 +106,62 @@ export struct ProfileView {
     return '登录后可点赞并使用写操作';
   }
 
-  /** 关注/粉丝的显示值：没取到显示 `—`，取到了才显示数字 */
+  /** 关注/粉丝/发帖的显示值：没取到显示 `—`，取到了才显示数字 */
   private countText(snapshot: AuthSnapshot, value: number): string {
     return snapshot.socialLoaded ? formatCount(value) : '—';
-  }
-
-  private levelText(snapshot: AuthSnapshot): string {
-    if (!snapshot.socialLoaded) {
-      return '—';
-    }
-    return `Lv.${snapshot.levelId}`;
   }
 
   // 在子节点的更新回调内读取 @Trace，不能把首帧格式化字符串传进 Builder 后固定下来。
   private statValue(label: string): string {
     const snapshot: AuthSnapshot = authSession.snapshot;
-    if (label === '等级') { return this.levelText(snapshot); }
-    const value: number = label === '关注' ? snapshot.concernNum :
-      (label === '粉丝' ? snapshot.fansNum : snapshot.likeForumNum);
+    if (label === '发帖') { return this.countText(snapshot, snapshot.threadNum); }
+    if (label === '回帖') { return this.countText(snapshot, snapshot.postNum); }
+    const value: number = label === '关注' ? snapshot.concernNum : snapshot.fansNum;
     return this.countText(snapshot, value);
+  }
+
+  @Builder
+  ProfileExperienceBar(snapshot: AuthSnapshot) {
+    Column({ space: 5 }) {
+      Row({ space: 6 }) {
+        Text(snapshot.socialLoaded && snapshot.levelId > 0 ? `Lv.${snapshot.levelId}` : 'Lv.—')
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Bold)
+          .fontStyle(FontStyle.Italic)
+          .fontColor(AppTheme.ACCENT_DARK)
+          .fontFeature('"tnum" 1')
+          .flexShrink(0)
+        Blank().layoutWeight(1)
+        Text(this.expValueText(snapshot))
+          .fontSize(11)
+          .fontColor(AppTheme.TEXT_MUTED)
+          .fontFeature('"tnum" 1')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Stack({ alignContent: Alignment.Start }) {
+        Row()
+          .width('100%')
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor(AppTheme.SURFACE_MUTED)
+        if (this.expProgressPercent(snapshot) > 0) {
+          Row()
+            .width(`${this.expProgressPercent(snapshot)}%`)
+            .height(4)
+            .borderRadius(2)
+            .backgroundColor(AppTheme.ACCENT)
+        }
+      }
+      .width('100%')
+      .height(4)
+    }
+    .width('100%')
+    .margin({ top: 2 })
+    .alignItems(HorizontalAlign.Start)
   }
 
   /**
@@ -249,30 +277,25 @@ export struct ProfileView {
 
   @Builder
   HeaderActions() {
-          GlassCircleButton({
-            symbol: $r('sys.symbol.person_2'),
-            diameter: HEADER_BUTTON,
-            iconSize: HEADER_ICON,
-            onTap: (): void => { this.openAccountSwitcher(); }
-          })
-            .accessibilityText('切换账号')
+    Row({ space: 8 }) {
+      GlassCircleButton({
+        diameter: HEADER_BUTTON,
+        iconSize: HEADER_ICON,
+        useCustomIcon: true,
+        customIcon: (): void => { this.appearanceIcon() },
+        accessibilityLabel: '外观：' + themeModeLabel(themeModeStore.pref),
+        onTap: (): void => { this.cycleThemeMode(); }
+      })
 
-          GlassCircleButton({
-            diameter: HEADER_BUTTON,
-            iconSize: HEADER_ICON,
-            useCustomIcon: true,
-            customIcon: (): void => { this.appearanceIcon() },
-            onTap: (): void => { this.cycleThemeMode(); }
-          })
-            .accessibilityText('外观：' + themeModeLabel(themeModeStore.pref))
-
-          GlassCircleButton({
-            symbol: $r('sys.symbol.gearshape'),
-            diameter: HEADER_BUTTON,
-            iconSize: HEADER_ICON,
-            onTap: (): void => { void this.getUIContext().getRouter().pushUrl({ url: 'pages/Settings' }); }
-          })
-            .accessibilityText('设置')
+      GlassCircleButton({
+        symbol: $r('sys.symbol.gearshape'),
+        diameter: HEADER_BUTTON,
+        iconSize: HEADER_ICON,
+        iconWeight: FontWeight.Regular,
+        accessibilityLabel: '设置',
+        onTap: (): void => { void this.getUIContext().getRouter().pushUrl({ url: 'pages/Settings' }); }
+      })
+    }
   }
 
   build() {
@@ -281,100 +304,90 @@ export struct ProfileView {
         RootPageHeader({ title: '我的', gutter: 0,
           actions: (): void => { this.HeaderActions(); } })
 
-        Row({ space: 16 }) {
-          AvatarComponent({
-            url: this.avatarUrl(),
-            avatarSize: 72,
-            fallbackName: this.accountTitle(authSession.snapshot),
-            traceTag: 'self'
-          })
-          Column({ space: 7 }) {
-            Text(this.accountTitle(authSession.snapshot))
-              .fontSize(21)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(AppTheme.TEXT_MAIN)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            if (this.accountIdLine(authSession.snapshot).length > 0) {
-              Text(this.accountIdLine(authSession.snapshot))
-                .fontSize(SettingsLayout.SUB_SIZE)
-                .fontColor(AppTheme.TEXT_SUB)
-                .maxLines(2)
+        Row({ space: 12 }) {
+          Row({ space: 14 }) {
+            AvatarComponent({
+              url: this.avatarUrl(),
+              avatarSize: 64,
+              fallbackName: this.accountTitle(authSession.snapshot),
+              traceTag: 'self'
+            })
+            Column({ space: 5 }) {
+              Text(this.accountTitle(authSession.snapshot))
+                .fontSize(21)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(AppTheme.TEXT_MAIN)
+                .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (authSession.snapshot.isLoggedIn()) {
+                this.ProfileExperienceBar(authSession.snapshot)
+              } else if (this.noteLine(authSession.snapshot).length > 0) {
+                Text(this.noteLine(authSession.snapshot))
+                  .fontSize(12.5)
+                  .fontColor(AppTheme.TEXT_MUTED)
+                  .maxLines(2)
+              }
             }
-            if (this.noteLine(authSession.snapshot).length > 0) {
-              Text(this.noteLine(authSession.snapshot))
-                .fontSize(SettingsLayout.SUB_SIZE)
-                .fontColor(AppTheme.TEXT_SUB)
-                .maxLines(2)
-            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
           }
-          .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
+          .alignItems(VerticalAlign.Center)
+          .onClick((): void => {
+            if (authSession.snapshot.isLoggedIn()) {
+              NavigationService.openUser({ uid: authSession.snapshot.uid,
+                portrait: authSession.snapshot.portrait, name: this.accountTitle(authSession.snapshot) });
+            }
+          })
+
           if (!authSession.snapshot.isLoggedIn()) {
             Button('登录')
               .fontSize(SettingsLayout.VALUE_SIZE)
-              .constraintSize({ minWidth: 64, minHeight: 48 })
+              .constraintSize({ minWidth: 64, minHeight: 40 })
               .borderRadius(AppTheme.PILL_RADIUS)
               .backgroundColor(AppTheme.ACCENT)
               .fontColor(AppTheme.ON_ACCENT)
-              .onClick(() => { void this.getUIContext().getRouter().pushUrl({ url: 'pages/Login' }); })
+              .onClick((): void => { void this.getUIContext().getRouter().pushUrl({ url: 'pages/Login' }); })
           } else {
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(SettingsLayout.CHEVRON_SIZE).maxFontScale(1)
-              .fontColor([AppTheme.CHEVRON_TINT])
-              .margin({ right: SettingsLayout.CHEVRON_INSET })
+            ForumActionButton({
+              label: '切换账号',
+              actionSymbol: $r('sys.symbol.chevron_down'),
+              trailingSymbol: true,
+              pillWidth: 88,
+              minTouchHeight: 32,
+              useMaterial: true,
+              accessibilityLabel: '切换账号',
+              onTap: (): void => { this.openAccountSwitcher(); }
+            })
           }
         }
         .width('100%')
-        .constraintSize({ minHeight: 84 })
+        .constraintSize({ minHeight: 76 })
         .padding({ top: 6, bottom: 6 })
-        .borderRadius(SettingsLayout.CARD_RADIUS)
-        .margin({ top: 16 })
-        .onClick(() => {
-          if (authSession.snapshot.isLoggedIn()) {
-            NavigationService.openUser({ uid: authSession.snapshot.uid,
-              portrait: authSession.snapshot.portrait, name: this.accountTitle(authSession.snapshot) });
-          }
-        })
+        .margin({ top: 12 })
+        .alignItems(VerticalAlign.Center)
 
         if (authSession.snapshot.isLoggedIn()) {
           Row() {
+            this.StatCell('发帖')
+            this.StatCell('回帖')
             this.StatCell('关注')
-            Divider().vertical(true).height(30).color(AppTheme.DIVIDER)
             this.StatCell('粉丝')
-            Divider().vertical(true).height(30).color(AppTheme.DIVIDER)
-            this.StatCell('等级')
-            Divider().vertical(true).height(30).color(AppTheme.DIVIDER)
-            this.StatCell('关注吧')
           }
           .width('100%')
           .constraintSize({ minHeight: SettingsLayout.ROW_MIN_H })
-          .padding({ left: 6, right: 6, top: 8, bottom: 8 })
-          .borderRadius(SettingsLayout.CARD_RADIUS)
-          .backgroundColor(visualThemeStore.isPaper ? AppTheme.GOLD_LIGHT : AppTheme.CARD)
-          .margin({ top: 20 })
+          .padding({ left: 4, right: 4, top: 6, bottom: 6 })
+          .margin({ top: 10 })
         }
 
-        Column({ space: SettingsLayout.ROW_GAP }) {
-          SettingsEntryRow({ label: '发帖', icon: $r('sys.symbol.pencil_line'), showDivider: false,
-            onTap: (): void => { NavigationService.openCompose(); } })
-            .backgroundColor(AppTheme.CARD).borderRadius(SettingsLayout.CARD_RADIUS)
-            .clip(true)
-          this.FeatureRow(this.rows[0])
-          this.FeatureRow(this.rows[1])
-          this.FeatureRow(this.rows[2])
-          this.FeatureRow(this.rows[3])
-        }
-        .width('100%')
+        SettingsCard({
+          marginTop: SettingsLayout.GROUP_GAP,
+          content: (): void => {
+            this.ContentGroupRows();
+          }
+        })
 
-        .margin({ top: SettingsLayout.ROW_GAP })
-
-        SettingsEntryRow({ label: '设置', icon: $r('sys.symbol.gearshape'), showDivider: false,
-          onTap: (): void => { void this.getUIContext().getRouter().pushUrl({ url: 'pages/Settings' }); } })
-          .backgroundColor(AppTheme.CARD).borderRadius(SettingsLayout.CARD_RADIUS)
-          .clip(true)
-          .margin({ top: SettingsLayout.ROW_GAP })
+        Row().width('100%').height(AppTheme.BAR_TOTAL_H + 16)
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -401,13 +414,14 @@ export struct ProfileView {
     Column({ space: 4 }) {
       Text(this.statValue(label))
         .fontSize(19)
-        .fontWeight(FontWeight.Medium)
+        .fontWeight(FontWeight.Bold)
         .fontColor(visualThemeStore.isPaper ? AppTheme.GOLD : AppTheme.TEXT_MAIN)
+        .fontFeature('"tnum" 1')
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
       Text(label)
         .fontSize(SettingsLayout.SUB_SIZE)
-        .fontColor(AppTheme.TEXT_SUB)
+        .fontColor(AppTheme.TEXT_MUTED)
     }
     .layoutWeight(1)
     .constraintSize({ minHeight: STAT_MIN_HEIGHT })
@@ -418,24 +432,45 @@ export struct ProfileView {
     .alignItems(HorizontalAlign.Center)
     .onClick(() => {
       const uid: number = authSession.snapshot.uid;
-      if (label === '关注' || label === '粉丝') {
+      if (label === '发帖') {
+        NavigationService.openMyList({ kind: 'thread' });
+      } else if (label === '回帖') {
+        NavigationService.openMyList({ kind: 'reply' });
+      } else if (label === '关注' || label === '粉丝') {
         if (uid <= 0) {
           this.getUIContext().getPromptAction().showToast({ message: '用户资料尚未加载，请稍后重试' });
           return;
         }
         NavigationService.openDirectory({ kind: label === '关注' ? 'following' : 'fans', id: uid });
-      } else if (label === '关注吧') {
-        NavigationService.openUser({ uid, portrait: authSession.snapshot.portrait,
-          name: this.accountTitle(authSession.snapshot), tab: 2 });
       }
     })
   }
 
   @Builder
+  ContentGroupRows() {
+    SettingsEntryRow({
+      label: '发帖',
+      icon: $r('sys.symbol.doc_plaintext_and_pencil_fill'),
+      iconColor: '#0A84FF',
+      showDivider: true,
+      onTap: (): void => { NavigationService.openCompose(); }
+    })
+    this.FeatureRow(this.rows[0])
+    this.FeatureRow(this.rows[1])
+    this.FeatureRow(this.rows[2])
+  }
+
+  @Builder
   FeatureRow(row: ProfileRow) {
-    SettingsEntryRow({ label: row.label, icon: row.symbol, imageIcon: row.icon, showDivider: false,
-      onTap: (): void => { NavigationService.openMyList({ kind: row.kind }); } })
-      .backgroundColor(AppTheme.CARD).borderRadius(SettingsLayout.CARD_RADIUS)
-      .clip(true)
+    SettingsEntryRow({
+      label: row.label,
+      icon: row.symbol,
+      iconColor: row.iconColor,
+      imageIcon: row.icon,
+      showDivider: row.showDivider,
+      onTap: (): void => {
+        NavigationService.openMyList({ kind: row.kind });
+      }
+    })
   }
 }

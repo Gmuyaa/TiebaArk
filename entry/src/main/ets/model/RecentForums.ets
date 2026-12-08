@@ -1,4 +1,4 @@
-/** 从浏览历史提取最近浏览过的帖子所属吧，供进吧页「我的足迹」展示。 */
+/** 从帖子浏览历史与「直接进吧页」的足迹里提取最近逛过的吧，供进吧页「我的足迹」展示。 */
 
 export const RECENT_FORUMS_MAX: number = 20;
 
@@ -20,6 +20,22 @@ export class RecentForumItem {
     out.lastVisitMs = item.lastVisitMs;
     return out;
   }
+}
+
+/**
+ * 把「进吧页足迹」与帖子浏览历史合成同一个来源池：两边都算逛过这个吧，
+ * 由 `buildRecentForums` 统一按时间倒序去重（同吧以新记录的时间与字段为准）。
+ */
+export function mergeRecentSources(visits: RecentForumSource[],
+  history: RecentForumSource[]): RecentForumSource[] {
+  const merged: RecentForumSource[] = [];
+  for (const item of visits) {
+    merged.push(item);
+  }
+  for (const item of history) {
+    merged.push(item);
+  }
+  return merged;
 }
 
 export function displayForumName(forumName: string): string {

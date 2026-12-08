@@ -1,16 +1,23 @@
 import { motionEdgeEffect } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
 import { PageState, ListFooter } from '../components/PageState';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
 
 import { common } from '@kit.AbilityKit';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AvatarComponent } from '../components/AvatarComponent';
+import { FeedListCardShell } from '../components/FeedListCardShell';
+import { GlassCircleButton } from '../components/GlassCircleButton';
 import { PageHeader } from '../components/PageHeader';
 import { NotifyAuthor, NotifyItem, NotifyKind } from '../model/Notify';
+import { SettingsPane } from '../model/SettingsModel';
 import { ListDataSource } from '../model/ListDataSource';
 import { formatTimeText } from '../model/TimeText';
 import { NavigationService, NotifyListParams } from '../navigation/AppNavigation';
 import { AppTheme } from '../theme/Theme';
+import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
+import { visualThemeStore } from '../common/appearance/VisualThemeStore';
+import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 import { NotifyVM } from '../viewmodel/NotifyVM';
@@ -25,16 +32,20 @@ export function notifyPageTitle(kind: NotifyKind): string {
 @ComponentV2
 export struct NotifyListPage {
   @Local pullRefreshDragging: boolean = false;
+  private refreshHapticFired: boolean = false;
   @Param routeParams: NotifyListParams | undefined = undefined;
   /** kind 只在 aboutToAppear 解析一次（同 MyListPage 的 parseKind 约定） */
   @Local kind: NotifyKind = 'reply';
+  @Local isOfficial: boolean = false;
   @Local vm: NotifyVM = new NotifyVM('reply');
   @Local notifySource: ListDataSource<NotifyItem> = new ListDataSource<NotifyItem>();
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
   @Local refreshing: boolean = false;
   @Local auth: AuthSession = authSession;
   @Monitor('auth.snapshot')
-  onAccountChanged(): void { void this.reload(); }
+  onAccountChanged(): void {
+    if (!this.isOfficial) { void this.reload(); }
+  }
   @Monitor('vm.items')
   syncNotifySource(): void {
     this.notifySource.sync(this.vm.items, (item: NotifyItem): string => item.key());
@@ -47,18 +58,49 @@ export struct NotifyListPage {
 
   aboutToAppear(): void {
     const kind: string = this.routeParams?.kind ?? 'reply';
+    this.isOfficial = kind === 'official';
     this.kind = kind === 'at' ? 'at' : kind === 'agree' ? 'agree' : 'reply';
-    // kind 只解析一次，VM 与之同生（运行中不切换种类）
-    this.vm = new NotifyVM(this.kind);
     readStatusBarVp(this.context()).then((vp: number) => { this.statusBarH = vp; }).catch(() => {});
-    void this.vm.refresh(this.context());
+    if (!this.isOfficial) {
+      // kind 只解析一次，VM 与之同生（运行中不切换种类）
+      this.vm = new NotifyVM(this.kind);
+      void this.vm.refresh(this.context());
+    }
   }
 
   aboutToDisappear(): void { this.vm.dispose(); }
 
   private async reload(): Promise<void> {
+    if (this.isOfficial) {
+      this.refreshing = false;
+      return;
+    }
     await this.vm.refresh(this.context());
     this.refreshing = false;
+  }
+
+  private openOfficialSettings(): void {
+    try {
+      void this.getUIContext().getRouter().pushUrl({
+        url: 'pages/Settings',
+        params: { pane: SettingsPane.OFFICIAL_MESSAGES }
+      });
+    } catch (_) {}
+  }
+
+  @Builder
+  HeaderActions() {
+    if (this.isOfficial) {
+      GlassCircleButton({
+        symbol: $r('sys.symbol.gearshape'),
+        diameter: 40,
+        iconSize: 20,
+        iconWeight: FontWeight.Regular,
+        accessibilityLabel: '官方账号消息提醒设置',
+        onTap: (): void => { this.openOfficialSettings(); }
+      })
+        .id('notify-official-settings')
+    }
   }
 
   /** 点一条通知进帖子：带 targetPid（回复我=被回的那楼；赞我=被赞的楼，主题帖被赞则不带） */
@@ -96,7 +138,11 @@ export struct NotifyListPage {
     if (item.excerpt.length > 0) { parts.push(item.excerpt); }
     else if (item.quoteContent.length > 0) { parts.push(item.quoteContent); }
     if (item.forumName.length > 0) { parts.push(`来自 ${item.forumName}吧`); }
-    return parts.join(' · ');
+    return parts.join('  ');
+  }
+
+  private isFullBleed(): boolean {
+    return visualThemeStore.isPaper || feedCardStyleStore.isFullBleed;
   }
 
   @Builder
@@ -105,9 +151,21 @@ export struct NotifyListPage {
   build() {
     HdsNavDestination() {
       Column() {
-        PageHeader({ title: notifyPageTitle(this.kind), onBack: (): void => { NavigationService.back(); } })
+        PageHeader({
+          title: this.isOfficial ? '系统通知' : notifyPageTitle(this.kind),
+          onBack: (): void => { NavigationService.back(); },
+          actions: (): void => { this.HeaderActions(); }
+        })
+        if (this.isOfficial) {
+          PageState({
+            fillRemaining: true,
+            title: '暂无官方系统消息',
+            message: '官方系统消息历史拉取暂未接入，可点击右上角设置图标管理官方账号消息提醒'
+          })
+            .layoutWeight(1)
+        } else {
         Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
-          List({ space: 10, scroller: this.scroller }) {
+          List({ space: this.isFullBleed() ? 0 : ThreadCardLayout.LIST_GAP, scroller: this.scroller }) {
             if (this.vm.error.length > 0) {
               ListItem() {
                 PageState({ compact: true, title: '加载失败', message: this.vm.error, actionLabel: '重试',
@@ -129,7 +187,11 @@ export struct NotifyListPage {
            * 底部**不留**安全区留白（全站列表同口径，见 AGENTS.md）。
            */
           }.width('100%').height('100%').constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
-          .alignSelf(ItemAlign.Center).padding({ left: 12, right: 12, top: 8 })
+          .alignSelf(ItemAlign.Center).padding({
+            left: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+            right: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+            top: this.isFullBleed() ? 0 : 8
+          })
           .cachedCount(4)
           .edgeEffect(motionEdgeEffect())
           .scrollBar(BarState.Off)
@@ -139,9 +201,18 @@ export struct NotifyListPage {
         }.refreshOffset(PULL_REFRESH_OFFSET)
         .onStateChange((state: RefreshStatus) => {
           this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+          if (state === RefreshStatus.OverDrag) {
+            if (!this.refreshHapticFired) {
+              this.refreshHapticFired = true;
+              haptics.refreshThreshold();
+            }
+          } else {
+            this.refreshHapticFired = false;
+          }
         }).layoutWeight(1).onRefreshing(() => {
           void this.reload();
         })
+        }
       }.width('100%').height('100%').padding({ top: this.statusBarH }).backgroundColor(AppTheme.BG)
     }.hideTitleBar(true)
   }
@@ -169,6 +240,14 @@ export struct NotifyListPage {
 
   @Builder
   InteractionCard(item: NotifyItem) {
+    FeedListCardShell({
+      onTap: (): void => { this.openTarget(item); },
+      content: (): void => { this.InteractionCardBody(item); }
+    })
+  }
+
+  @Builder
+  InteractionCardBody(item: NotifyItem) {
     Column({ space: 14 }) {
       Row({ space: 10 }) {
         AvatarComponent({ url: item.avatar, avatarSize: 42, fallbackName: item.displayName() })
@@ -206,8 +285,7 @@ export struct NotifyListPage {
         Text(item.kind === 'reply' ? '原帖已删除' : '原内容已删除').fontSize(12).fontColor(AppTheme.TEXT_MUTED)
       }
       this.ThreadContext(item)
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
-    .borderRadius(AppTheme.CARD_RADIUS).backgroundColor(AppTheme.CARD)
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -239,6 +317,14 @@ export struct NotifyListPage {
 
   @Builder
   MentionRow(item: NotifyItem) {
+    FeedListCardShell({
+      onTap: (): void => { this.openTarget(item); },
+      content: (): void => { this.MentionRowBody(item); }
+    })
+  }
+
+  @Builder
+  MentionRowBody(item: NotifyItem) {
     Row({ space: 12 }) {
       AvatarComponent({ url: item.avatar, avatarSize: 42, fallbackName: item.displayName() })
         .onClick(() => { this.openUser(item); })
@@ -280,9 +366,8 @@ export struct NotifyListPage {
 
       SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([AppTheme.ARROW_ROW])
     }
-    .width('100%').padding(14)
-    .borderRadius(AppTheme.CARD_RADIUS).backgroundColor(AppTheme.CARD)
-    .onClick(() => { this.openTarget(item); })
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
   }
 
   /** 时间文案：与全站统一（`model/TimeText`），不再自带一份「当天只给时分」的实现。 */

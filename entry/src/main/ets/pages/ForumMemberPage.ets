@@ -1,7 +1,7 @@
 import { motionEdgeEffect } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
 import { PageState, ListFooter } from '../components/PageState';
 import { ForumLevelBadge } from '../components/ForumLevelBadge';
-import { forumLevelStore } from '../common/appearance/ForumLevelStore';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
 
 import { common } from '@kit.AbilityKit';
@@ -17,6 +17,7 @@ import { ForumMemberVM } from '../viewmodel/ForumMemberVM';
 @ComponentV2
 export struct ForumMemberPage {
   @Local pullRefreshDragging: boolean = false;
+  private refreshHapticFired: boolean = false;
   @Param routeParams: ForumMemberPageParams | undefined = undefined;
   @Local vm: ForumMemberVM = new ForumMemberVM();
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
@@ -52,7 +53,7 @@ export struct ForumMemberPage {
       parts.push(member.levelName.length > 0 ? `Lv.${member.userLevel} ${member.levelName}`
         : `Lv.${member.userLevel}`);
     }
-    return parts.join(' · ');
+    return parts.join('  ');
   }
 
   private openUser(member: ForumMemberItem): void {
@@ -96,6 +97,14 @@ export struct ForumMemberPage {
         }.refreshOffset(PULL_REFRESH_OFFSET)
         .onStateChange((state: RefreshStatus) => {
           this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+          if (state === RefreshStatus.OverDrag) {
+            if (!this.refreshHapticFired) {
+              this.refreshHapticFired = true;
+              haptics.refreshThreshold();
+            }
+          } else {
+            this.refreshHapticFired = false;
+          }
         }).layoutWeight(1).onRefreshing(async () => {
           await this.reload(); this.refreshing = false;
         })
@@ -121,7 +130,7 @@ export struct ForumMemberPage {
       Column({ space: 7 }) {
         Text(member.displayName()).fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (forumLevelStore.style === 1 && member.userLevel > 0) {
+        if (member.userLevel > 0) {
           Row({ space: 6 }) {
             if (roleLabel(member.roleName).length > 0) {
               Text(roleLabel(member.roleName)).fontSize(12).fontColor(AppTheme.TEXT_SUB)

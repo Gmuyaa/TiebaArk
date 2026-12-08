@@ -9,12 +9,15 @@ import { followLayoutStore } from '../common/appearance/FollowLayoutStore';
 import { signStrategyStore } from '../common/appearance/SignStrategyStore';
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { window } from '@kit.ArkUI';
-import { hdsMaterial } from '@kit.UIDesignKit';
+import { ColorMetrics, window } from '@kit.ArkUI';
+import { materialAdapter } from '../common/material/MaterialAdapter';
 import { materialManager } from '../common/material/MaterialManager';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
 import { threadActionBarStore } from '../common/appearance/ThreadActionBarStore';
+import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
+import { threadDetailStyleStore } from '../common/appearance/ThreadDetailStyleStore';
 import { homeTopNavStore } from '../common/appearance/HomeTopNavStore';
+import { splashAnimationStore } from '../common/appearance/SplashAnimationStore';
 import { homeNavigationHideStore } from '../common/appearance/HomeNavigationHideStore';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
@@ -83,21 +86,18 @@ export default class EntryAbility extends UIAbility {
     topBarBlurStore.load(this.context).catch(() => {});
 
     threadActionBarStore.load(this.context).catch(() => {});
+    feedCardStyleStore.load(this.context).catch(() => {});
+    threadDetailStyleStore.load(this.context).catch(() => {});
 
     // 首页顶部频道页签样式偏好：同上（异步、不 await、异常已吞）；`style` 是 `@Trace` 的。
     forumLevelStore.load(this.context).catch(() => {});
     followLayoutStore.load(this.context).catch(() => {});
     signStrategyStore.load(this.context).catch(() => {});
     homeTopNavStore.load(this.context).catch(() => {});
+    splashAnimationStore.load(this.context);
     homeNavigationHideStore.load(this.context).catch(() => {});
 
-    try {
-      const supported: number[] = hdsMaterial.getSystemMaterialTypes() as number[];
-      hilog.info(DOMAIN, 'TiebaMaterial', 'system material types: %{public}s',
-        JSON.stringify(supported));
-    } catch (e) {
-      hilog.warn(DOMAIN, 'TiebaMaterial', 'getSystemMaterialTypes failed: %{public}s', String(e));
-    }
+    materialAdapter.probeSystemMaterialTypes();
   }
 
   onDestroy(): void {
@@ -117,9 +117,13 @@ export default class EntryAbility extends UIAbility {
         return;
       }
       hilog.info(DOMAIN, 'TiebaArk', '%{public}s', 'Succeeded in loading the content.');
-      visualThemeStore.setThemeRefresher(applyNativeTheme);
-      themeModeStore.setPaletteRefresher(applyNativeTheme);
-      applyNativeTheme();
+      const refreshThemeAndStartWindow = (): void => {
+        applyNativeTheme();
+        this.syncStartWindowBackground();
+      };
+      visualThemeStore.setThemeRefresher(refreshThemeAndStartWindow);
+      themeModeStore.setPaletteRefresher(refreshThemeAndStartWindow);
+      refreshThemeAndStartWindow();
     });
 
     windowStage.getMainWindow().then((win: window.Window) => {
@@ -147,6 +151,23 @@ export default class EntryAbility extends UIAbility {
     hilog.info(DOMAIN, 'TiebaArk', '%{public}s', 'Ability onWindowStageDestroy');
   }
 
+  private syncStartWindowBackground(): void {
+    if (!canIUse('SystemCapability.Window.SessionManager')) {
+      return;
+    }
+    const argb: number = visualThemeStore.isPaper
+      ? (themeModeStore.isDark ? 0xFF202522 : 0xFFF3EEE4)
+      : (themeModeStore.isDark ? 0xFF000000 : 0xFFF2F2F7);
+    try {
+      window.setStartWindowBackgroundColor('entry', 'EntryAbility', ColorMetrics.numeric(argb))
+        .catch((e: Error) => {
+          hilog.warn(DOMAIN, 'TiebaArk', 'setStartWindowBackgroundColor failed: %{public}s', e.message);
+        });
+    } catch (e) {
+      hilog.warn(DOMAIN, 'TiebaArk', 'setStartWindowBackgroundColor threw: %{public}s', String(e));
+    }
+  }
+
   private applySystemBarContentColor(win: window.Window): void {
     let contentColor: string;
     try {
@@ -171,6 +192,7 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     motionStore.startSystemTracking();
     smartReachStore.foreground = true;
+    this.syncStartWindowBackground();
     if (launchDisclaimerStore.accepted) {
       foregroundRefresh.onForeground();
     }

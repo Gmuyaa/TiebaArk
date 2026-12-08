@@ -1,17 +1,21 @@
-import { motionEdgeEffect } from '../common/appearance/MotionPolicy';
+import { motionConfig } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
+import { UiLayout } from '../common/appearance/UiLayout';
 import { PageState, ListFooter } from '../components/PageState';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
 import { FollowButton } from '../components/FollowButton';
 import { ForumActionButton } from '../components/ForumActionButton';
+import { GlassBackButton } from '../components/GlassBackButton';
 import { UserGrowthBadge } from '../components/UserGrowthBadge';
 import { FollowChanges, followChanges } from '../viewmodel/FollowActionVM';
 /** 官方公开个人主页：资料、社交列表、帖子/回复/关注的吧，沿用鸿蒙共享导航。 */
 import { common } from '@kit.AbilityKit';
+import { ContainerReader, Size } from '@kit.ArkUI';
 import { authSession } from '../auth/AuthSession';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AvatarComponent } from '../components/AvatarComponent';
-import { PageHeader } from '../components/PageHeader';
-import { PostContentInline } from '../components/PostContentInline';
 import { ThreadPreviewCard } from '../components/ThreadPreviewCard';
 import {
   ImageQuality, ViewerImage, avatarSource, avatarVariantForQuality, viewerImagesForFeed
@@ -19,7 +23,7 @@ import {
 import { ImageLoadStore, imageLoadStore } from '../common/appearance/ImageLoadStore';
 import { ImageViewer } from '../components/ImageViewer';
 import { ImageTransitionSource, closeImageTransition, imageLayerRetentionTransition } from '../components/ImageTransition';
-import { ThreadCardActionsVM, ThreadCardActionState } from '../viewmodel/ThreadCardActionsVM';
+import { ThreadCardActionsVM } from '../viewmodel/ThreadCardActionsVM';
 import { formatTimeText } from '../model/TimeText';
 import { UserPostItem, userReplyKey } from '../model/MyContent';
 import { ListDataSource } from '../model/ListDataSource';
@@ -31,7 +35,14 @@ import { openContentPiece } from '../navigation/ContentNavigation';
 import { UserPageVM } from '../viewmodel/UserPageVM';
 import { contentDeletionRevision } from '../viewmodel/ContentDeletionRevision';
 import { AppTheme } from '../theme/Theme';
+import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
+import { visualThemeStore } from '../common/appearance/VisualThemeStore';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
+import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
+import {
+  containerFeedContentWidthVp, containerReadingMaxCapVp, containerReadingMaxWidth, resolveContainerWidthVp
+} from '../common/appearance/ContainerLayout';
 import { avatarTrace } from '../utils/AvatarTrace';
 import { ForegroundRefresh, foregroundRefresh } from '../viewmodel/ForegroundRefresh';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
@@ -39,12 +50,23 @@ import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 /** 卡片右上按钮在布局里只占视觉高度 32（触控由 `ForumActionButton` 的 responseRegion 补到 44）。
  *  用 44 占位会让视觉底边离行底 6vp，右排按钮与头像底边就对不齐。 */
 const PROFILE_ACTION_LAYOUT_H: number = 32;
+const USER_NAV_BAR_HEIGHT: number = 52;
 
 @ComponentV2
 export struct UserPage {
   @Local pageVisible: boolean = false;
   @Local foreground: ForegroundRefresh = foregroundRefresh;
   private foregroundRevision: number = foregroundRefresh.revision;
+  private outerScroller: Scroller = new Scroller();
+  private tabSwiperController: SwiperController = new SwiperController();
+  @Local tabBarInnerWidth: number = 0;
+  @Local private pageViewportH: number = 700;
+  @Local private pageViewportW: number = 360;
+  private initialSwiperIndex: number = 0;
+  @Local tabSwipeProgress: number = 0;
+  @Local isSwipingTab: boolean = false;
+  @Local private containerSize: Size = { width: 0, height: 0 };
+  @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
 
   @Monitor('foreground.revision', 'pageVisible')
   onForegroundRefresh(): void {
@@ -56,6 +78,7 @@ export struct UserPage {
     }
   }
   @Local pullRefreshDragging: boolean = false;
+  private refreshHapticFired: boolean = false;
   @Param routeParams: UserPageParams | undefined = undefined;
   @Local vm: UserPageVM = new UserPageVM();
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
@@ -83,7 +106,23 @@ export struct UserPage {
     this.relationshipRefreshPending = false;
     this.vm.refresh(this.context());
   }
-  private tabs: string[] = ['帖子', '回复', '关注的吧'];
+  private isFullBleed(): boolean {
+    return visualThemeStore.isPaper || feedCardStyleStore.isFullBleed;
+  }
+
+  private effectiveContainerWidth(): number {
+    return resolveContainerWidthVp(this.containerSize.width, windowBreakpoint.widthVp);
+  }
+
+  private feedContentWidth(): number {
+    const w: number = this.effectiveContainerWidth();
+    return containerFeedContentWidthVp(w, containerReadingMaxCapVp(w), this.isFullBleed(), visualThemeStore.isPaper);
+  }
+
+  private isForumTab(): boolean {
+    return this.vm.tab === 2;
+  }
+
   @Local itemSource: ListDataSource<UserPostItem> = new ListDataSource<UserPostItem>();
   @Local forumSource: ListDataSource<ProfileForum> = new ListDataSource<ProfileForum>();
 
@@ -124,10 +163,38 @@ export struct UserPage {
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
+  private headerHeight(): number {
+    return this.statusBarH + USER_NAV_BAR_HEIGHT;
+  }
+
+  private selectProfileTab(targetTab: number): void {
+    const targetIndex: number = targetTab === 2 ? 1 : 0;
+    this.isSwipingTab = false;
+    this.tabSwiperController.changeIndex(targetIndex, !motionConfig.isOff);
+    motionConfig.animate(this.getUIContext(), motionConfig.responsiveParam(), (): void => {
+      this.tabSwipeProgress = targetIndex;
+    });
+    if (this.vm.tab !== targetTab) {
+      void this.vm.selectTab(this.context(), targetTab);
+    }
+  }
+
+  @Monitor('vm.tab')
+  syncTabSwipeProgress(): void {
+    if (this.isSwipingTab) { return; }
+    const targetIndex: number = this.vm.tab === 2 ? 1 : 0;
+    if (this.tabSwipeProgress !== targetIndex) {
+      this.tabSwipeProgress = targetIndex;
+    }
+  }
+
   aboutToAppear(): void {
     readStatusBarVp(this.context()).then((vp: number) => { this.statusBarH = vp; }).catch(() => {});
+    const initialTab: number = this.routeParams?.tab === 2 ? 2 : 0;
+    this.initialSwiperIndex = initialTab === 2 ? 1 : 0;
+    this.tabSwipeProgress = this.initialSwiperIndex;
     this.vm.initialize(this.context(), this.routeParams?.uid ?? 0,
-      profilePortrait(this.routeParams?.portrait ?? ''), this.routeParams?.tab ?? 0);
+      profilePortrait(this.routeParams?.portrait ?? ''), initialTab);
   }
   private name(): string { return displayName(this.vm.profile, this.routeParams?.name || '贴吧用户'); }
 
@@ -147,7 +214,7 @@ export struct UserPage {
     else if (profile.uid > 0) { parts.push(`uid ${profile.uid}`); }
     if (profile.tbAge.length > 0) { parts.push(`吧龄 ${profile.tbAge}年`); }
     if (profile.ipAddress.length > 0) { parts.push(profile.ipAddress); }
-    return parts.join(' · ');
+    return parts.join('  ');
   }
 
   /** 成长等级只认服务端明确给的正值：pb 里 0 与「没读到」不可区分，不编「Lv.0」。 */
@@ -219,105 +286,349 @@ export struct UserPage {
   }
 
   @Builder
-  PullHeader() { PullRefreshHeader({ active: this.refreshing || this.pullRefreshDragging }) }
+  UserNavBar() {
+    Column() {
+      Row({ space: 10 }) {
+        GlassBackButton({ onTap: (): void => { NavigationService.back(); } })
+        Text('个人主页')
+          .fontSize(UiLayout.HEADER_TITLE)
+          .fontWeight(600)
+          .fontColor(AppTheme.TEXT_MAIN)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .height(USER_NAV_BAR_HEIGHT)
+      .margin({ top: this.statusBarH })
+      .padding({ left: 12, right: 12 })
+      .alignItems(VerticalAlign.Center)
+      .clip(false)
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+    .clip(false)
+    .transition(TransitionEffect.IDENTITY)
+  }
+
+  @Builder
+  CapsuleTabBar() {
+    Row() {
+      Row() {
+        Stack({ alignContent: Alignment.Start }) {
+          if (this.tabBarInnerWidth > 0) {
+            Row()
+              .width(this.tabBarInnerWidth / 2)
+              .height(32)
+              .borderRadius(16)
+              .backgroundColor(themeModeStore.isDark ? '#2B3548' : AppTheme.ACCENT_LIGHT)
+              .translate({ x: this.tabSwipeProgress * (this.tabBarInnerWidth / 2) })
+              .animation(this.isSwipingTab ? { duration: 0 } : motionConfig.responsiveParam())
+          }
+          Row() {
+            this.CapsuleTabItem('帖子', 0)
+            this.CapsuleTabItem('关注的吧', 2)
+          }
+          .width('100%')
+          .height(32)
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .height(32)
+        .onAreaChange((_old: Area, area: Area): void => {
+          const w: number = Number(area.width);
+          if (w > 0 && Math.abs(w - this.tabBarInnerWidth) > 0.5) {
+            this.tabBarInnerWidth = w;
+          }
+        })
+      }
+      .width('100%')
+      .height(40)
+      .padding(4)
+      .borderRadius(20)
+      .backgroundColor(themeModeStore.isDark ? '#18181B' : AppTheme.CARD)
+      .border({
+        width: 0.5,
+        color: themeModeStore.isDark ? '#24FFFFFF' : AppTheme.DIVIDER
+      })
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .padding({
+      left: ThreadCardLayout.CARD_OUTER_MARGIN,
+      right: ThreadCardLayout.CARD_OUTER_MARGIN,
+      top: 4,
+      bottom: this.isFullBleed() ? 6 : 12
+    })
+  }
+
+  private isTabLabelActive(targetTab: number): boolean {
+    return targetTab === 2 ? this.tabSwipeProgress >= 0.5 : this.tabSwipeProgress < 0.5;
+  }
+
+  @Builder
+  CapsuleTabItem(label: string, targetTab: number) {
+    Row() {
+      Text(label)
+        .fontSize(15)
+        .fontWeight(this.isTabLabelActive(targetTab) ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(this.isTabLabelActive(targetTab)
+          ? (themeModeStore.isDark ? '#60A5FA' : AppTheme.ACCENT_DARK)
+          : AppTheme.TEXT_SUB)
+        .maxLines(1)
+    }
+    .layoutWeight(1)
+    .height(32)
+    .borderRadius(16)
+    .backgroundColor(Color.Transparent)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .onClick((): void => { this.selectProfileTab(targetTab); })
+  }
+
+  @Builder
+  PullHeader() {
+    PullRefreshHeader({ inset: this.headerHeight(), active: this.refreshing || this.pullRefreshDragging })
+  }
 
   build() {
     HdsNavDestination() {
-      Stack() {
-      Column() {
-        PageHeader({ title: '个人主页', onBack: (): void => { NavigationService.back(); } })
-        Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
-          List({ space: 12 }) {
-            ListItem() { this.ProfileCard() }
-            if (this.vm.profileError.length > 0) {
-              ListItem() {
-                PageState({ compact: true, title: '读取失败', message: this.vm.profileError, actionLabel: '重试',
-                  onAction: (): void => { void this.vm.refresh(this.context()); } })
-              }
-            }
-            ListItem() {
-              Row() {
-                ForEach(this.tabs, (label: string, index: number) => {
-                  Text(label).fontSize(15).fontWeight(this.vm.tab === index ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.vm.tab === index ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
-                    .layoutWeight(1).textAlign(TextAlign.Center).padding({ top: 16, bottom: 16 })
-                    .onClick(() => { this.vm.selectTab(this.context(), index); })
-                }, (label: string) => label)
-              }.width('100%').backgroundColor(AppTheme.CARD).borderRadius(AppTheme.CARD_RADIUS)
-            }
-            if (this.vm.error.length > 0) {
-              ListItem() {
-                PageState({ compact: true, title: '读取失败', message: this.vm.error, actionLabel: '重试',
-                  onAction: (): void => { void this.vm.load(this.context()); } })
-              }
-            }
-            if (this.vm.tab === 2) {
-              LazyForEach(this.forumSource, (forum: ProfileForum) => {
-                ListItem() {
-                  Row({ space: 14 }) {
-                    AvatarComponent({ url: forum.avatar, avatarSize: 42, fallbackName: forum.name })
-                    Text(forum.name.endsWith('吧') ? forum.name : `${forum.name}吧`).fontSize(16).fontColor(AppTheme.TEXT_MAIN).layoutWeight(1)
-                    SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([AppTheme.ARROW_ROW])
-                  }.width('100%').padding(16).backgroundColor(AppTheme.CARD).borderRadius(AppTheme.CARD_RADIUS)
-                  .onClick(() => { NavigationService.openForum({ forumName: forum.name }); })
+      ContainerReader({
+        size: this.containerSize!!,
+        widthBreakpoint: this.containerWidthBp!!
+      }) {
+        Stack() {
+        Column() {
+          Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
+            Scroll(this.outerScroller) {
+              Column() {
+                Row()
+                  .width('100%')
+                  .height(this.headerHeight())
+                  .accessibilityLevel('no')
+                  .hitTestBehavior(HitTestMode.None)
+                this.ProfileCard()
+                if (this.vm.profileError.length > 0) {
+                  Row() {
+                    PageState({ compact: true, title: '读取失败', message: this.vm.profileError, actionLabel: '重试',
+                      onAction: (): void => { void this.vm.refresh(this.context()); } })
+                  }
+                  .width('100%')
+                  .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN, bottom: 10 })
                 }
-              }, (forum: ProfileForum) => `${forum.name}-${forum.avatar}`)
+                this.CapsuleTabBar()
+
+                Swiper(this.tabSwiperController) {
+                  List({ space: 0 }) {
+                    if (!this.isForumTab() && this.vm.error.length > 0) {
+                      ListItem() {
+                        PageState({ compact: true, title: '读取失败', message: this.vm.error, actionLabel: '重试',
+                          onAction: (): void => { void this.vm.load(this.context()); } })
+                      }
+                      .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN, bottom: 10 })
+                    }
+                    LazyForEach(this.itemSource, (item: UserPostItem) => {
+                      ListItem() {
+                        this.ThreadCard(item)
+                      }
+                      .padding({
+                        left: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+                        right: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+                        bottom: this.isFullBleed() ? 0 : ThreadCardLayout.LIST_GAP
+                      })
+                    }, (item: UserPostItem) => this.userItemKey(item))
+                    if (this.vm.items.length === 0) {
+                      ListItem() {
+                        if (this.isForumTab()) {
+                          PageState({ loading: true, message: '正在加载…' })
+                        } else if (this.vm.error.length === 0 && this.vm.profileError.length === 0) {
+                          PageState({ loading: this.vm.loading,
+                            message: this.vm.loading ? '正在加载…' : '暂无可见内容' })
+                        }
+                      }
+                    }
+                    ListItem() {
+                      if (this.vm.items.length > 0) {
+                        ListFooter({ loading: !this.isForumTab() && this.vm.loadingMore,
+                          error: !this.isForumTab() ? this.vm.pagingError : '',
+                          hasMore: !this.isForumTab() && this.vm.hasMore,
+                          endText: '已经到底了~', onRetry: (): void => { void this.vm.load(this.context(), true); } })
+                      }
+                    }
+                  }
+                  .width('100%')
+                  .height('100%')
+                  .cachedCount(3)
+                  .edgeEffect(motionConfig.edgeEffect())
+                  .nestedScroll({
+                    scrollForward: NestedScrollMode.PARENT_FIRST,
+                    scrollBackward: NestedScrollMode.SELF_FIRST
+                  })
+                  .onReachEnd((): void => {
+                    if (!this.isForumTab() && this.vm.pagingError.length === 0) {
+                      void this.vm.load(this.context(), true);
+                    }
+                  })
+
+                  List({ space: 0 }) {
+                    if (this.isForumTab() && this.vm.error.length > 0) {
+                      ListItem() {
+                        PageState({ compact: true, title: '读取失败', message: this.vm.error, actionLabel: '重试',
+                          onAction: (): void => { void this.vm.load(this.context()); } })
+                      }
+                      .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN, bottom: 10 })
+                    }
+                    LazyForEach(this.forumSource, (forum: ProfileForum) => {
+                      ListItem() {
+                        UserForumRow({
+                          forum: forum,
+                          onTap: (): void => { NavigationService.openForum({ forumName: forum.name }); }
+                        })
+                      }
+                      .padding({
+                        left: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+                        right: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+                        bottom: this.isFullBleed() ? 0 : ThreadCardLayout.LIST_GAP
+                      })
+                    }, (forum: ProfileForum) => `${forum.name}-${forum.avatar}`)
+                    if (this.vm.forums.length === 0) {
+                      ListItem() {
+                        if (!this.isForumTab()) {
+                          PageState({ loading: true, message: '正在加载…' })
+                        } else if (this.vm.error.length === 0 && this.vm.profileError.length === 0) {
+                          PageState({ loading: this.vm.loading,
+                            message: this.vm.loading ? '正在加载…' : '暂无可见内容' })
+                        }
+                      }
+                    }
+                    ListItem() {
+                      if (this.vm.forums.length > 0) {
+                        ListFooter({ loading: this.isForumTab() && this.vm.loadingMore,
+                          error: this.isForumTab() ? this.vm.pagingError : '',
+                          hasMore: this.isForumTab() && this.vm.hasMore,
+                          endText: '已经到底了~', onRetry: (): void => { void this.vm.load(this.context(), true); } })
+                      }
+                    }
+                  }
+                  .width('100%')
+                  .height('100%')
+                  .cachedCount(3)
+                  .edgeEffect(motionConfig.edgeEffect())
+                  .nestedScroll({
+                    scrollForward: NestedScrollMode.PARENT_FIRST,
+                    scrollBackward: NestedScrollMode.SELF_FIRST
+                  })
+                  .onReachEnd((): void => {
+                    if (this.isForumTab() && this.vm.pagingError.length === 0) {
+                      void this.vm.load(this.context(), true);
+                    }
+                  })
+                }
+                .index(this.initialSwiperIndex)
+                .width('100%')
+                .height(Math.max(360, this.pageViewportH - this.headerHeight() - 56))
+                .indicator(false)
+                .loop(false)
+                .duration(motionConfig.duration(280))
+                .curve(motionConfig.swiperCurve())
+                .onAreaChange((_old: Area, area: Area): void => {
+                  const w: number = Number(area.width);
+                  if (w > 0 && Math.abs(w - this.pageViewportW) > 0.5) {
+                    this.pageViewportW = w;
+                  }
+                })
+                .onGestureSwipe((index: number, extraInfo: SwiperAnimationEvent): void => {
+                  const w: number = Math.max(1, this.pageViewportW);
+                  const raw: number = index - (extraInfo.currentOffset / w);
+                  this.isSwipingTab = true;
+                  this.tabSwipeProgress = Math.max(0, Math.min(1, raw));
+                })
+                .onAnimationStart((_index: number, targetIndex: number): void => {
+                  this.isSwipingTab = false;
+                  motionConfig.animate(this.getUIContext(), motionConfig.responsiveParam(), (): void => {
+                    this.tabSwipeProgress = targetIndex;
+                  });
+                })
+                .onChange((index: number): void => {
+                  this.isSwipingTab = false;
+                  this.tabSwipeProgress = index;
+                  const targetTab: number = index === 1 ? 2 : 0;
+                  if (this.vm.tab !== targetTab) {
+                    void this.vm.selectTab(this.context(), targetTab);
+                  }
+                })
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .height('100%')
+            .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
+            .alignSelf(ItemAlign.Center)
+            .scrollBar(BarState.Off)
+            .edgeEffect(motionConfig.edgeEffect())
+          }.refreshOffset(PULL_REFRESH_OFFSET)
+          .onStateChange((state: RefreshStatus) => {
+            this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+            if (state === RefreshStatus.OverDrag) {
+              if (!this.refreshHapticFired) {
+                this.refreshHapticFired = true;
+                haptics.refreshThreshold();
+              }
             } else {
-              LazyForEach(this.itemSource, (item: UserPostItem) => {
-                ListItem() {
-                  if (this.vm.tab === 0) { this.ThreadCard(item) }
-                  else { this.PostCard(item) }
-                }
-              }, (item: UserPostItem) => this.userItemKey(item))
+              this.refreshHapticFired = false;
             }
-            if ((this.vm.tab === 2 ? this.vm.forums.length : this.vm.items.length) === 0) {
-              ListItem() {
-                if (this.vm.error.length === 0 && this.vm.profileError.length === 0) {
-                  PageState({ loading: this.vm.loading,
-                    message: this.vm.loading ? '正在加载…' : '暂无可见内容' })
-                }
+          }).layoutWeight(1).onRefreshing(async () => {
+            // 用户明确下拉重试：允许强制换一次图片缓存键。
+            try {
+              const tasks: Promise<void>[] = [this.vm.refresh(this.context(), true)];
+              if (this.isSelf()) {
+                tasks.push(authSession.refreshOwnAvatarOnEntry(this.context(), true));
               }
+              await Promise.all(tasks);
+            } finally {
+              this.refreshing = false;
             }
-            ListItem() {
-              if ((this.vm.tab === 2 ? this.vm.forums.length : this.vm.items.length) > 0) {
-                ListFooter({ loading: this.vm.loadingMore, error: this.vm.pagingError, hasMore: this.vm.hasMore,
-                  endText: '暂无更多可见内容', onRetry: (): void => { void this.vm.load(this.context(), true); } })
-              }
-            }
-          }.width('100%').height('100%').constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
-          .alignSelf(ItemAlign.Center).padding({ left: 12, right: 12, top: 8 })
-          .cachedCount(3)
-          .edgeEffect(motionEdgeEffect()).onReachEnd(() => {
-            if (this.vm.pagingError.length === 0) { this.vm.load(this.context(), true); }
           })
-        }.refreshOffset(PULL_REFRESH_OFFSET)
-        .onStateChange((state: RefreshStatus) => {
-          this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
-        }).layoutWeight(1).onRefreshing(async () => {
-          // 用户明确下拉重试：允许强制换一次图片缓存键。
-          try {
-            const tasks: Promise<void>[] = [this.vm.refresh(this.context(), true)];
-            if (this.isSelf()) {
-              tasks.push(authSession.refreshOwnAvatarOnEntry(this.context(), true));
-            }
-            await Promise.all(tasks);
-          } finally {
-            this.refreshing = false;
+        }.width('100%').height('100%').backgroundColor(AppTheme.BG)
+        .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP])
+        .onAreaChange((_old: Area, area: Area): void => {
+          const w: number = Number(area.width);
+          const h: number = Number(area.height);
+          if (w > 0 && Math.abs(w - this.pageViewportW) > 0.5) {
+            this.pageViewportW = w;
+          }
+          if (h > 0 && Math.abs(h - this.pageViewportH) > 0.5) {
+            this.pageViewportH = h;
           }
         })
-      }.width('100%').height('100%').padding({ top: this.statusBarH }).backgroundColor(AppTheme.BG)
-      // 只记"这一页真的出现在屏幕上"，用来区分状态已发布与用户已看到。
-      .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {
-        if (isVisible && ratio > 0) { avatarTrace('page-visible', 0, 'page=user'); }
-      })
-      if (this.viewerImages.length > 0) {
-        ImageViewer({ imageUrl: this.viewerImages[this.viewerIndex], imageUrls: this.viewerImages,
-          images: this.viewerItems, initialIndex: this.viewerIndex,
-          onClose: (): void => { this.viewerImages = []; this.viewerItems = []; } })
-          .zIndex(100).transition(imageLayerRetentionTransition())
+        // 只记"这一页真的出现在屏幕上"，用来区分状态已发布与用户已看到。
+        .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {
+          if (isVisible && ratio > 0) { avatarTrace('page-visible', 0, 'page=user'); }
+        })
+        if (this.viewerImages.length > 0) {
+          ImageViewer({ imageUrl: this.viewerImages[this.viewerIndex], imageUrls: this.viewerImages,
+            images: this.viewerItems, initialIndex: this.viewerIndex,
+            onClose: (): void => { this.viewerImages = []; this.viewerItems = []; } })
+            .zIndex(100).transition(imageLayerRetentionTransition())
+        }
+        }.width('100%').height('100%')
       }
-      }.width('100%').height('100%')
-    }.hideTitleBar(true)
+      .breakpointConfig({ width: [600, 840] })
+      .width('100%')
+      .height('100%')
+    }
+    .titleBar({
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
+      content: { stackBuilder: (): void => { this.UserNavBar(); } }
+    })
+    .hideBackButton(true)
+    .hideTitleBar(false)
+    .systemBarStyle(
+      { statusBarContentColor: themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B' },
+      { statusBarContentColor: themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B' }
+    )
+    .bindToScrollable([this.outerScroller])
     .onBackPressed((): boolean => {
       if (this.viewerImages.length === 0) { return false; }
       closeImageTransition(this.getUIContext(), (): void => { this.viewerImages = []; });
@@ -364,15 +675,27 @@ export struct UserPage {
         Blank()
         if (this.vm.profileLoaded || this.vm.profileError.length > 0) {
           Row({ space: 8 }) {
-            if (!this.isSelf()) {
+            if (this.isSelf()) {
+              ForumActionButton({
+                label: '编辑资料',
+                actionSymbol: $r('sys.symbol.square_and_pencil'),
+                pillWidth: 98,
+                minTouchHeight: PROFILE_ACTION_LAYOUT_H,
+                useMaterial: true,
+                accessibilityLabel: '编辑资料',
+                onTap: (): void => {
+                  NavigationService.openProfileEdit({ profile: this.vm.profile });
+                }
+              })
+            } else {
               ForumActionButton({ label: '私信', actionSymbol: $r('sys.symbol.message'),
                 minTouchHeight: PROFILE_ACTION_LAYOUT_H,
                 accessibilityLabel: `给 ${this.name()} 发私信`,
                 onTap: (): void => { this.openChat(); } })
+              FollowButton({ kind: 'user', targetId: this.vm.profile.uid || this.routeParams?.uid || 0,
+                portrait: this.vm.profile.portrait || this.routeParams?.portrait || '', targetName: this.name(),
+                minTouchHeight: PROFILE_ACTION_LAYOUT_H })
             }
-            FollowButton({ kind: 'user', targetId: this.vm.profile.uid || this.routeParams?.uid || 0,
-              portrait: this.vm.profile.portrait || this.routeParams?.portrait || '', targetName: this.name(),
-              minTouchHeight: PROFILE_ACTION_LAYOUT_H })
           }.flexShrink(0)
         }
       }.width('100%').alignItems(VerticalAlign.Bottom)
@@ -385,7 +708,7 @@ export struct UserPage {
         }.width('100%').alignItems(VerticalAlign.Center)
 
         if (this.metaText().length > 0) {
-          Text(this.metaText()).fontSize(12).fontColor(AppTheme.TEXT_SUB)
+          Text(this.metaText()).fontSize(12).fontColor(AppTheme.TEXT_SUB).fontFeature('"tnum" 1')
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
@@ -398,17 +721,19 @@ export struct UserPage {
         this.Stat('关注', 1, (): void => { this.openSocial('following'); })
         this.Stat('粉丝', 2, (): void => { this.openSocial('fans'); })
         this.Stat('关注吧', 3, (): void => {
-          this.vm.selectTab(this.context(), 2);
+          this.selectProfileTab(2);
         })
       }.width('100%')
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(20)
-    .backgroundColor(AppTheme.CARD).borderRadius(AppTheme.CARD_RADIUS)
+    }.width('100%').alignItems(HorizontalAlign.Start)
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+    .backgroundColor(Color.Transparent)
   }
 
   @Builder
   Stat(label: string, index: number, onTap: () => void) {
     Column({ space: 6 }) {
       Text(this.statCount(index)).fontSize(20).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
+        .fontFeature('"tnum" 1')
       Text(label).fontSize(12).fontColor(AppTheme.TEXT_SUB)
     }.layoutWeight(1).padding({ top: 6, bottom: 6 }).onClick(onTap)
   }
@@ -416,7 +741,9 @@ export struct UserPage {
   @Builder
   ThreadCard(item: UserPostItem) {
     ThreadPreviewCard({
+      tid: item.tid,
       useImageLayoutPreference: true,
+      contentWidthHint: this.feedContentWidth(),
       authorName: item.authorName || this.name(),
       authorAvatar: item.authorPortrait.length > 0 ? portraitUrl(item.authorPortrait) : this.avatarUrl(),
       forumName: item.forumName, forumAvatar: this.vm.postForumAvatars.get(item.forumId) || '',
@@ -437,8 +764,8 @@ export struct UserPage {
         NavigationService.openThreadDetail({ tid: item.tid, forumName: item.forumName,
           replyCount: item.replyNum, openComments: true });
       },
-      onToggleLike: (state: ThreadCardActionState): void => {
-        void this.cardActions.toggleLike(state, this.context(), item.tid, item.forumName)
+      onToggleLike: (): void => {
+        void this.cardActions.toggleLike(this.context(), item.tid, item.agreeNum)
           .then((reason: string): void => { this.showCardActionResult(reason); });
       },
       onShare: (): void => {
@@ -451,33 +778,49 @@ export struct UserPage {
   private showCardActionResult(reason: string): void {
     if (reason.length > 0) { this.getUIContext().getPromptAction().showToast({ message: reason }); }
   }
+}
 
-  @Builder
-  PostCard(item: UserPostItem) {
-    Column({ space: 12 }) {
-      if (item.title.length > 0) {
-        Text(item.title).fontSize(17).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN).maxLines(3)
+@ComponentV2
+struct UserForumRow {
+  @Param @Require forum: ProfileForum;
+  @Event onTap: () => void = (): void => {};
+
+  private isFullBleed(): boolean {
+    return visualThemeStore.isPaper || feedCardStyleStore.isFullBleed;
+  }
+
+  private surfaceBg(): ResourceColor {
+    return this.isFullBleed() ? AppTheme.BG : AppTheme.CARD;
+  }
+
+  build() {
+    Column() {
+      Row({ space: 14 }) {
+        AvatarComponent({ url: this.forum.avatar, avatarSize: 42, fallbackName: this.forum.name })
+        Text(this.forum.name.endsWith('吧') ? this.forum.name : `${this.forum.name}吧`)
+          .fontSize(16).fontColor(AppTheme.TEXT_MAIN).layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([AppTheme.ARROW_ROW])
       }
-      if (item.pieces.length > 0) {
-        Text() {
-          PostContentInline({ pieces: item.pieces, emojiSize: 18, textColor: AppTheme.TEXT_MAIN,
-            accentColor: AppTheme.ACCENT_DARK,
-            onActivate: (piece: ContentPiece): void => { openContentPiece(piece, this.getUIContext()); } })
-        }.fontSize(14).lineHeight(22).maxLines(5).width('100%')
-      } else if (item.content.length > 0) {
-        Text(item.content).fontSize(14).fontColor(AppTheme.TEXT_SUB).maxLines(4).lineHeight(22)
+      .width('100%')
+      .padding({
+        left: this.isFullBleed() ? ThreadCardLayout.FULL_BLEED_SIDE_PADDING : ThreadCardLayout.SIDE_PADDING,
+        right: this.isFullBleed() ? ThreadCardLayout.FULL_BLEED_SIDE_PADDING : ThreadCardLayout.SIDE_PADDING,
+        top: this.isFullBleed() ? ThreadCardLayout.FULL_BLEED_TOP_PADDING : ThreadCardLayout.TOP_PADDING,
+        bottom: this.isFullBleed() ? ThreadCardLayout.FULL_BLEED_BOTTOM_PADDING : ThreadCardLayout.BOTTOM_PADDING
+      })
+      .alignItems(VerticalAlign.Center)
+
+      if (this.isFullBleed() && !visualThemeStore.isPaper) {
+        Divider()
+          .strokeWidth(0.5)
+          .color(themeModeStore.isDark ? '#18FFFFFF' : '#14000000')
+          .margin({ left: ThreadCardLayout.FULL_BLEED_SIDE_PADDING, right: ThreadCardLayout.FULL_BLEED_SIDE_PADDING })
       }
-      Row() {
-        Text(item.forumName ? (item.forumName.endsWith('吧') ? item.forumName : `${item.forumName}吧`) : '帖子').fontSize(12).fontColor(AppTheme.ACCENT_DARK)
-          .onClick(() => {
-            if (item.forumName.length > 0) { NavigationService.openForum({ forumName: item.forumName }); }
-          })
-        Blank()
-        Text(item.createTimeMs > 0 ? new Date(item.createTimeMs).toLocaleDateString() : '')
-          .fontSize(12).fontColor(AppTheme.TEXT_SUB)
-      }.width('100%')
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
-    .backgroundColor(AppTheme.CARD).borderRadius(AppTheme.CARD_RADIUS)
-    .onClick(() => { this.openPost(item); })
+    }
+    .width('100%')
+    .borderRadius(this.isFullBleed() ? 0 : ThreadCardLayout.RADIUS)
+    .backgroundColor(this.surfaceBg())
+    .clickEffect(this.isFullBleed() ? null : motionConfig.clickEffect(ClickEffectLevel.LIGHT))
+    .onClick((): void => { this.onTap(); })
   }
 }

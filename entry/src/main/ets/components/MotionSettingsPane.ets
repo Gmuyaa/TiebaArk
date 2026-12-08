@@ -1,129 +1,228 @@
-/** 设置 → 操作与动效 → 细分动效设置：总览预设 + 可折叠分组与场景说明。 */
+/**
+ * 设置 → 动效：全页收束为 3 张卡片（动效模式、弹簧手感、交互增强）。
+ * 彻底移除旧 15 项调试开关、重复总开关与开屏启动方式。
+ */
 import { common } from '@kit.AbilityKit';
 import {
-  ARKUI_MOTIONS, DEFAULT_MOTION_MASK, HDS_MOTIONS, MotionEffect, MotionGroup, MotionOption
+  ALL_MOTION_MODES,
+  ALL_SPRING_FEELS,
+  MotionMode,
+  SpringFeel,
+  motionModeLabel,
+  springFeelDescription,
+  springFeelLabel
 } from '../common/appearance/MotionConfig';
+import {
+  motionConfig,
+  motionDisclosureTransition
+} from '../common/appearance/MotionPolicy';
 import { motionStore, MotionStore } from '../common/appearance/MotionStore';
+import { haptics } from '../common/appearance/Haptics';
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
 import { AppTheme } from '../theme/Theme';
-import { SettingsCard, SettingsNote, SettingsSwitchRow } from './SettingsComponents';
+import {
+  SettingsCard,
+  SettingsFooter,
+  SettingsGroupTitle,
+  SettingsNote,
+  SettingsSegmentRow,
+  SettingsSwitchRow
+} from './SettingsComponents';
 
-/** 简约流畅预设：保留核心页面过渡与弹窗动效，关闭粒子、受光、流光等高频特效。 */
-const LITE_MOTION_MASK: number = (1 << MotionEffect.SYSTEM_POPUP)
-  | (1 << MotionEffect.FADE)
-  | (1 << MotionEffect.MOVE)
-  | (1 << MotionEffect.SCALE)
-  | (1 << MotionEffect.SPRING)
-  | (1 << MotionEffect.SHARED_ELEMENT);
-
-const PRESET_LABELS: string[] = ['完整动效', '简约流畅', '全部关闭'];
-
-function effectDescription(effect: MotionEffect): string {
-  switch (effect) {
-    case MotionEffect.DEFORMATION: return '按钮与控件按压微形变反馈';
-    case MotionEffect.TOUCH_LIGHT: return '触控时的跟随柔光效果';
-    case MotionEffect.SYSTEM_POPUP: return '菜单与气泡弹层进出过渡';
-    case MotionEffect.SLIDER_PARTICLES: return '拖动滑块时的粒子反馈';
-    case MotionEffect.FADE: return '页面与元素显隐渐入渐出';
-    case MotionEffect.MOVE: return '页面切换与列表位移过渡';
-    case MotionEffect.SCALE: return '卡片、按钮与看图缩放过渡';
-    case MotionEffect.ROTATE: return '刷新与箭头等图标旋转动画';
-    case MotionEffect.SPRING: return '下拉与边缘回弹物理手感';
-    case MotionEffect.SHARED_ELEMENT: return '看图与头像一镜到底转场';
-    case MotionEffect.HDS_SCROLL_BLUR: return '顶栏随列表滚动渐显模糊';
-    case MotionEffect.HDS_POINT_LIGHT: return '控件表面点光源高光层次';
-    case MotionEffect.HDS_EDGE_FLOW: return '容器边缘动态流光轮廓';
-    case MotionEffect.HDS_BACKGROUND_FLOW: return '背景柔和动态流光渲染';
-    case MotionEffect.HDS_PRESS_LIGHT: return '按压触发的材质光晕反馈';
-    default: return '';
-  }
-}
-
-/** 独立可折叠动效分组组件：内部持有 @Local expanded，规避 @Builder 值传参不触发重绘的问题。 */
+/** 卡片二：弹簧手感与交互测试区（动效模式关闭时整体置灰）。 */
 @ComponentV2
-struct MotionGroupSection {
-  @Param title: string = '';
-  @Param groupLabel: string = '';
-  @Param group: MotionGroup = MotionGroup.ARKUI;
-  @Param options: MotionOption[] = [];
+struct SpringFeelCard {
   @Local prefs: MotionStore = motionStore;
-  @Local expanded: boolean = true;
+  @Local capsuleScale: number = 1;
+  @Local demoShifted: boolean = false;
+  @Local demoExpanded: boolean = false;
 
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
-  private activeCount(): number {
-    if (!this.prefs.groupEnabled(this.group)) { return 0; }
-    let count: number = 0;
-    for (let i = 0; i < this.options.length; i++) {
-      if (this.prefs.selectedOf(this.options[i].effect)) { count++; }
-    }
-    return count;
+  private isDisabled(): boolean {
+    return this.prefs.motionMode === 'off';
   }
 
-  private groupChecked(): boolean {
-    return this.group === MotionGroup.ARKUI ? this.prefs.arkuiEnabled : this.prefs.hdsEnabled;
+  private feelLabels(): string[] {
+    return ALL_SPRING_FEELS.map((feel: SpringFeel): string => springFeelLabel(feel));
   }
 
-  build() {
-    Column() {
-      Row({ space: 6 }) {
-        Text(this.title)
-          .fontSize(SettingsLayout.SUB_SIZE)
+  private feelSelectedIndex(): number {
+    const idx: number = ALL_SPRING_FEELS.indexOf(this.prefs.springFeel);
+    return idx >= 0 ? idx : 0;
+  }
+
+  private toggleDemoSlide(): void {
+    motionConfig.animate(this.getUIContext(), motionConfig.standardParam(), (): void => {
+      this.demoShifted = !this.demoShifted;
+    });
+  }
+
+  private toggleDemoExpand(): void {
+    motionConfig.animate(this.getUIContext(), motionConfig.standardParam(), (): void => {
+      this.demoExpanded = !this.demoExpanded;
+    });
+  }
+
+  @Builder
+  private CardBody() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Text('弹簧手感')
+          .fontSize(SettingsLayout.LABEL_SIZE)
           .fontWeight(FontWeight.Medium)
-          .fontColor(AppTheme.NOTE_TEXT)
+          .fontColor(AppTheme.TEXT_MAIN)
           .layoutWeight(1)
-        Text(`${this.activeCount()}/${this.options.length}`)
-          .fontSize(12)
-          .fontColor(AppTheme.VALUE_TEXT)
-        Text(this.expanded ? '收起' : '展开')
-          .fontSize(12)
-          .fontColor(AppTheme.ACCENT)
-        SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
-          .fontSize(13).maxFontScale(1)
-          .fontColor([AppTheme.ACCENT])
+        Text(this.isDisabled() ? '已停用' : springFeelLabel(this.prefs.springFeel))
+          .fontSize(11)
+          .fontColor(this.isDisabled() ? AppTheme.NOTE_TEXT : AppTheme.ACCENT_DARK)
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(8)
+          .backgroundColor(this.isDisabled() ? AppTheme.SURFACE_MUTED : AppTheme.ACCENT_LIGHT)
       }
       .width('100%')
-      .constraintSize({ minHeight: 36 })
-      .padding({ left: 12, right: 10, top: 6, bottom: 6 })
-      .margin({ top: 10, bottom: 4 })
-      .backgroundColor(Color.Transparent)
       .alignItems(VerticalAlign.Center)
-      .onClick((): void => {
-        this.expanded = !this.expanded;
-      })
 
-      Column() {
-        SettingsSwitchRow({
-          label: this.groupLabel,
-          checked: this.groupChecked(),
-          interactionEnabled: this.prefs.enabled,
-          showDivider: this.expanded,
-          onToggle: (next: boolean): void => { void this.prefs.setGroup(this.group, next, this.context()); }
+      // 交互式弹簧手感测试区：按住松手测回弹 + 容器开关 + 容器展开动效演示
+      Column({ space: 10 }) {
+        Row({ space: 10 }) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.wand_and_stars_fill'))
+              .fontSize(15).maxFontScale(1)
+              .fontColor([AppTheme.ACCENT])
+            Text('按住松手测回弹')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(AppTheme.TEXT_MAIN)
+              .maxLines(1)
+          }
+          .layoutWeight(1)
+          .height(40)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(20)
+          .backgroundColor(AppTheme.CARD)
+          .border({ width: 0.5, color: AppTheme.DIVIDER })
+          .shadow({ radius: 6, color: '#10000000', offsetX: 0, offsetY: 2 })
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .scale({ x: this.capsuleScale, y: this.capsuleScale })
+          .id('motion-spring-test-capsule')
+          .onTouch((event: TouchEvent): void => {
+            if (this.isDisabled()) {
+              this.capsuleScale = 1;
+              return;
+            }
+            if (event.type === TouchType.Down) {
+              motionConfig.animate(this.getUIContext(), motionConfig.responsiveParam(90), (): void => {
+                this.capsuleScale = 0.92;
+              });
+            } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+              motionConfig.animate(this.getUIContext(), motionConfig.responsiveParam(140), (): void => {
+                this.capsuleScale = 1;
+              });
+            }
+          })
+          .onClick((): void => {
+            if (!this.isDisabled()) {
+              this.toggleDemoSlide();
+            }
+          })
+
+          // 演示开关滑块：点击观察弹簧阻尼
+          Stack({ alignContent: Alignment.Start }) {
+            Row()
+              .width(40)
+              .height(32)
+              .borderRadius(16)
+              .backgroundColor(AppTheme.ACCENT)
+              .translate({ x: this.demoShifted ? 40 : 0, y: 0 })
+          }
+          .width(88)
+          .height(40)
+          .padding(4)
+          .borderRadius(20)
+          .backgroundColor(AppTheme.CARD)
+          .border({ width: 0.5, color: AppTheme.DIVIDER })
+          .accessibilityText('切换容器弹簧演示滑块')
+          .onClick((): void => {
+            if (!this.isDisabled()) {
+              this.toggleDemoSlide();
+            }
+          })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Row({ space: 4 }) {
+          Text('容器展开动效演示')
+            .fontSize(12)
+            .fontColor(AppTheme.NOTE_TEXT)
+            .layoutWeight(1)
+          Text(this.demoExpanded ? '收起' : '体验')
+            .fontSize(12)
+            .fontColor(AppTheme.ACCENT)
+          SymbolGlyph(this.demoExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+            .fontSize(12).maxFontScale(1)
+            .fontColor([AppTheme.ACCENT])
+        }
+        .width('100%')
+        .padding({ left: 4, right: 2, top: 2, bottom: 2 })
+        .alignItems(VerticalAlign.Center)
+        .onClick((): void => {
+          if (!this.isDisabled()) {
+            this.toggleDemoExpand();
+          }
         })
-          .id(this.group === MotionGroup.ARKUI ? 'motion-arkui' : 'motion-hds')
 
-        if (this.expanded) {
-          ForEach(this.options, (option: MotionOption, index: number) => {
-            SettingsSwitchRow({
-              label: option.label,
-              sub: effectDescription(option.effect),
-              checked: this.prefs.selectedOf(option.effect),
-              interactionEnabled: this.prefs.groupEnabled(this.group),
-              showDivider: index < this.options.length - 1,
-              onToggle: (next: boolean): void => { void this.prefs.setEffect(option.effect, next, this.context()); }
-            })
-              .id(`motion-effect-${option.effect}`)
-          }, (option: MotionOption): string => `${option.effect}`)
+        if (this.demoExpanded) {
+          Column({ space: 4 }) {
+            Text(`当前手感：${springFeelLabel(this.prefs.springFeel)}`)
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(AppTheme.TEXT_MAIN)
+            Text(springFeelDescription(this.prefs.springFeel))
+              .fontSize(12)
+              .fontColor(AppTheme.NOTE_TEXT)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+          .borderRadius(10)
+          .backgroundColor(AppTheme.CARD)
+          .transition(motionDisclosureTransition())
         }
       }
       .width('100%')
-      .backgroundColor(AppTheme.CARD)
-      .borderRadius(SettingsLayout.CARD_RADIUS)
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor(AppTheme.SURFACE_MUTED)
       .clip(true)
+
+      SettingsSegmentRow({
+        label: '回弹阻尼',
+        options: this.feelLabels(),
+        selectedIndex: this.feelSelectedIndex(),
+        compact: true,
+        interactionEnabled: !this.isDisabled(),
+        showDivider: false,
+        onSelect: (index: number): void => {
+          if (index >= 0 && index < ALL_SPRING_FEELS.length) {
+            void this.prefs.setSpringFeel(ALL_SPRING_FEELS[index], this.context());
+            this.toggleDemoSlide();
+          }
+        }
+      }).id('motion-spring-feel-segment')
     }
     .width('100%')
+    .padding({ left: SettingsLayout.ROW_PAD_L, right: SettingsLayout.ROW_PAD_R, top: 14, bottom: 8 })
+    .opacity(this.isDisabled() ? 0.45 : 1)
+    .enabled(!this.isDisabled())
+  }
+
+  build() {
+    SettingsCard({ marginTop: SettingsLayout.GROUP_GAP, content: (): void => { this.CardBody(); } })
   }
 }
 
@@ -135,167 +234,103 @@ export struct MotionSettingsPane {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
-  private activeCountIn(group: MotionGroup, options: MotionOption[]): number {
-    if (!this.prefs.groupEnabled(group)) { return 0; }
-    let count: number = 0;
-    for (let i = 0; i < options.length; i++) {
-      if (this.prefs.selectedOf(options[i].effect)) { count++; }
-    }
-    return count;
+  private modeLabels(): string[] {
+    return ALL_MOTION_MODES.map((mode: MotionMode): string => motionModeLabel(mode));
   }
 
-  private totalActiveCount(): number {
-    return this.activeCountIn(MotionGroup.ARKUI, ARKUI_MOTIONS)
-      + this.activeCountIn(MotionGroup.HDS, HDS_MOTIONS);
-  }
-
-  private activePresetIndex(): number {
-    if (!this.prefs.enabled) { return 2; }
-    if (this.prefs.arkuiEnabled && this.prefs.hdsEnabled && this.prefs.selected === DEFAULT_MOTION_MASK) {
-      return 0;
-    }
-    if (this.prefs.arkuiEnabled && !this.prefs.hdsEnabled && this.prefs.selected === LITE_MOTION_MASK) {
-      return 1;
-    }
-    return -1;
-  }
-
-  private selectPreset(index: number): void {
-    const ctx: common.UIAbilityContext = this.context();
-    if (index === 0) {
-      void this.prefs.applyPreset(true, true, true, DEFAULT_MOTION_MASK, ctx);
-    } else if (index === 1) {
-      void this.prefs.applyPreset(true, true, false, LITE_MOTION_MASK, ctx);
-    } else if (index === 2) {
-      void this.prefs.setEnabled(false, ctx);
-    }
-  }
-
-  private summarySubtitle(): string {
-    if (this.prefs.systemReducedMotion) {
-      return '系统已开启减少动态效果，自定义过渡已简化';
-    }
-    if (!this.prefs.enabled) {
-      return '已关闭全部应用动效';
-    }
-    const total: number = ARKUI_MOTIONS.length + HDS_MOTIONS.length;
-    return `当前已启用 ${this.totalActiveCount()} / ${total} 项`;
+  private modeSelectedIndex(): number {
+    const idx: number = ALL_MOTION_MODES.indexOf(this.prefs.motionMode);
+    return idx >= 0 ? idx : 0;
   }
 
   @Builder
-  HeroCard() {
+  private MotionModeCardBody() {
     Column() {
-      Row({ space: 12 }) {
-        Row() {
-          SymbolGlyph($r('sys.symbol.wand_and_stars_fill'))
-            .fontSize(20).maxFontScale(1)
-            .fontColor([Color.White])
-        }
-        .width(40)
-        .height(40)
-        .borderRadius(11)
-        .linearGradient({
-          direction: GradientDirection.Bottom,
-          colors: [['#9270F8', 0.0], ['#663FD6', 1.0]]
-        })
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-
-        Column({ space: 3 }) {
-          Text('界面动效')
-            .fontSize(SettingsLayout.LABEL_SIZE)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(AppTheme.TEXT_MAIN)
-          Text(this.summarySubtitle())
-            .fontSize(12)
-            .fontColor(AppTheme.NOTE_TEXT)
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-
-        Toggle({ type: ToggleType.Switch, isOn: this.prefs.enabled })
-          .selectedColor(AppTheme.ACCENT)
-          .onChange((isOn: boolean): void => {
-            if (isOn !== this.prefs.enabled) {
-              void this.prefs.setEnabled(isOn, this.context());
-            }
-          })
-          .id('motion-master')
-      }
-      .width('100%')
-      .padding({ left: SettingsLayout.ROW_PAD_L, right: SettingsLayout.ROW_PAD_R, top: 14, bottom: 12 })
-      .alignItems(VerticalAlign.Center)
-
-      Divider()
-        .color(AppTheme.DIVIDER)
-        .strokeWidth(0.5)
-        .margin({ left: SettingsLayout.ROW_PAD_L })
-
-      Column({ space: 8 }) {
-        Row() {
-          Text('快捷方案')
-            .fontSize(SettingsLayout.SUB_SIZE)
-            .fontColor(AppTheme.NOTE_TEXT)
-            .layoutWeight(1)
-          if (this.activePresetIndex() < 0) {
-            Text('自定义组合')
-              .fontSize(11)
-              .fontColor(AppTheme.ACCENT_DARK)
-              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-              .borderRadius(8)
-              .backgroundColor(AppTheme.ACCENT_LIGHT)
+      SettingsSegmentRow({
+        label: '动效模式',
+        options: this.modeLabels(),
+        selectedIndex: this.modeSelectedIndex(),
+        showDivider: false,
+        onSelect: (index: number): void => {
+          if (index >= 0 && index < ALL_MOTION_MODES.length) {
+            void this.prefs.setMotionMode(ALL_MOTION_MODES[index], this.context());
           }
         }
-        .width('100%')
+      }).id('motion-mode-segment')
 
-        Row({ space: 3 }) {
-          ForEach(PRESET_LABELS, (label: string, index: number) => {
-            Row() {
-              Text(label)
-                .fontSize(13)
-                .fontWeight(this.activePresetIndex() === index ? FontWeight.Medium : FontWeight.Regular)
-                .fontColor(this.activePresetIndex() === index ? AppTheme.ACCENT : AppTheme.TEXT_SUB)
-            }
+      if (this.prefs.systemReducedMotion) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.info_circle'))
+            .fontSize(13).maxFontScale(1)
+            .fontColor([AppTheme.NOTE_TEXT])
+          Text('系统已开启「减弱动态」，当前已自动降级过渡幅度。')
+            .fontSize(12)
+            .fontColor(AppTheme.NOTE_TEXT)
             .layoutWeight(1)
-            .height(34)
-            .borderRadius(8)
-            .backgroundColor(this.activePresetIndex() === index ? AppTheme.CARD : Color.Transparent)
-            .border({ width: this.activePresetIndex() === index ? 0.5 : 0, color: AppTheme.DIVIDER })
-            .shadow(this.activePresetIndex() === index
-              ? { radius: 4, color: '#12000000', offsetX: 0, offsetY: 1 }
-              : { radius: 0, color: Color.Transparent })
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-            .onClick((): void => { this.selectPreset(index); })
-          }, (label: string, index: number) => `motion_preset_${index}_${label}_${this.activePresetIndex() === index ? 1 : 0}`)
         }
         .width('100%')
-        .padding(3)
-        .borderRadius(10)
-        .backgroundColor(AppTheme.SURFACE_MUTED)
+        .padding({ left: SettingsLayout.ROW_PAD_L, right: SettingsLayout.ROW_PAD_R, bottom: 12 })
+        .alignItems(VerticalAlign.Center)
       }
-      .width('100%')
-      .padding({ left: SettingsLayout.ROW_PAD_L, right: SettingsLayout.ROW_PAD_R, top: 10, bottom: 14 })
     }
     .width('100%')
   }
 
+  @Builder
+  private EnhancementRows() {
+    SettingsSwitchRow({
+      label: '共享元素转场',
+      sub: '控制看图器与头像一镜到底转场',
+      checked: this.prefs.enableSharedTransition,
+      interactionEnabled: this.prefs.motionMode !== 'off',
+      showDivider: true,
+      onToggle: (next: boolean): void => {
+        void this.prefs.setSharedTransition(next, this.context());
+      }
+    }).id('motion-shared-transition')
+
+    SettingsSwitchRow({
+      label: '触控光效',
+      sub: '手指触发的局部柔光与滑块交互光效',
+      checked: this.prefs.enableTouchGlow,
+      interactionEnabled: this.prefs.motionMode !== 'off',
+      showDivider: true,
+      onToggle: (next: boolean): void => {
+        void this.prefs.setTouchGlow(next, this.context());
+      }
+    }).id('motion-touch-glow')
+
+    SettingsSwitchRow({
+      label: '触感反馈',
+      sub: '点赞、下拉刷新过线与刻度吸附线性马达微震',
+      checked: this.prefs.enableHaptics,
+      showDivider: false,
+      onToggle: (next: boolean): void => {
+        void this.prefs.setHaptics(next, this.context());
+        if (next) {
+          haptics.tapLight();
+        }
+      }
+    }).id('motion-haptics')
+  }
+
   build() {
     Column() {
-      SettingsCard({ content: (): void => { this.HeroCard(); } })
-
-      MotionGroupSection({
-        title: '基础过渡与交互',
-        groupLabel: '基础交互动效',
-        group: MotionGroup.ARKUI,
-        options: ARKUI_MOTIONS
+      // 卡片一：动效模式
+      SettingsCard({
+        content: (): void => { this.MotionModeCardBody(); }
+      })
+      SettingsFooter({
+        text: '「完整」启用全套物理过渡；「简约」减少位移与缩放幅度；「关闭」停用过渡动画，即点即现。'
       })
 
-      MotionGroupSection({
-        title: '光影与模糊特效',
-        groupLabel: '光影与模糊特效',
-        group: MotionGroup.HDS,
-        options: HDS_MOTIONS
+      // 卡片二：弹簧手感
+      SpringFeelCard()
+
+      // 卡片三：交互增强
+      SettingsGroupTitle({ title: '交互增强' })
+      SettingsCard({
+        content: (): void => { this.EnhancementRows(); }
       })
 
       if (this.prefs.systemMotionError.length > 0) {
@@ -304,6 +339,7 @@ export struct MotionSettingsPane {
       if (this.prefs.saveError.length > 0) {
         SettingsNote({ text: this.prefs.saveError })
       }
-    }.width('100%')
+    }
+    .width('100%')
   }
 }

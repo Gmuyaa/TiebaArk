@@ -48,31 +48,34 @@ export function modernFeedColumns(visible: number): number {
   return count === 2 || count === 4 ? 2 : 3;
 }
 
-export function modernFeedGapForColumns(contentWidth: number, columns: number): number {
+export function modernFeedGapForColumns(contentWidth: number, columns: number,
+  preferredGap: number = PREVIEW_GAP): number {
   if (!Number.isFinite(columns) || columns < 2) { return 0; }
-  return Math.min(PREVIEW_GAP, usableWidth(contentWidth) / (columns * 2));
+  const gap: number = Number.isFinite(preferredGap) && preferredGap >= 0 ? preferredGap : PREVIEW_GAP;
+  return Math.min(gap, usableWidth(contentWidth) / (columns * 2));
 }
 
-export function modernFeedImageGap(contentWidth: number, total: number): number {
-  return modernFeedGapForColumns(contentWidth, modernFeedColumns(modernFeedPreviewIndices(total).length));
+export function modernFeedImageGap(contentWidth: number, total: number,
+  preferredGap: number = PREVIEW_GAP): number {
+  return modernFeedGapForColumns(contentWidth, modernFeedColumns(modernFeedPreviewIndices(total).length), preferredGap);
 }
 
 /** 单图常规比例完整等比适配；单张长图按 3:5 竖框顶部裁切；多图固定为等宽正方形。 */
 export function modernFeedImageBox(info: FeedImageInfo, contentWidth: number,
-  total: number, density: number): FeedImageBox {
+  total: number, density: number, preferredGap: number = PREVIEW_GAP): FeedImageBox {
   return modernFeedImageBoxForColumns(info, contentWidth,
-    modernFeedColumns(modernFeedPreviewIndices(total).length), density);
+    modernFeedColumns(modernFeedPreviewIndices(total).length), density, preferredGap);
 }
 
 /** 显式列数的版本：正文方阵铺开全部图片时，列数不能从「最多 3 张预览」里推。 */
 export function modernFeedImageBoxForColumns(info: FeedImageInfo, contentWidth: number,
-  columns: number, density: number): FeedImageBox {
+  columns: number, density: number, preferredGap: number = PREVIEW_GAP): FeedImageBox {
   const box: FeedImageBox = new FeedImageBox();
   const width: number = usableWidth(contentWidth);
   const columnCount: number = Number.isFinite(columns) && columns > 0 ? Math.floor(columns) : 1;
   // 列宽 = (行宽 − 间距 × (列数 − 1)) / 列数；间距与列宽同源，保证整行正好铺满。
   box.width = columnCount > 1
-    ? (width - modernFeedGapForColumns(width, columnCount) * (columnCount - 1)) / columnCount : width;
+    ? (width - modernFeedGapForColumns(width, columnCount, preferredGap) * (columnCount - 1)) / columnCount : width;
   box.height = columnCount > 1 ? box.width : Math.min(PREVIEW_ROW_H, width / 1.5);
   if (!validInfo(info)) { return box; }
   const ratio: number = info.width / info.height;

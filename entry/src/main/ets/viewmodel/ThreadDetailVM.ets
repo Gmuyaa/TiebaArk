@@ -7,7 +7,7 @@ import {
   ThreadDetailResponse, TiebaApi
 } from '../api/TiebaApi';
 import {
-  applyLocalPollVote, copyPostItem, markSubPostThreadAuthor, PostItem, ReplySortType,
+  applyLocalPollVote, copyPostItem, isOnlyAuthorSort, isReverseReplySort, markSubPostThreadAuthor, PostItem, ReplySortType,
   resolveForumName, SubPostItem, SubPostPage, SubPostThreadState, ThreadDetail, ThreadPollInfo,
   ThreadReplyPermission, replyPermissionWriteValue, syncSubPostThreadStates
 } from '../model/ThreadDetail';
@@ -19,6 +19,7 @@ import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { AddPostTarget, AgreeObjType, TiebaDevice, TiebaSession } from '../net/TiebaParams';
 import { authSession } from '../auth/AuthSession';
 import { AgreeActionVM, AgreeState, AgreeTarget } from './AgreeActionVM';
+import { threadLikeStore } from './ThreadLikeStore';
 import { noteContentDeleted } from './ContentDeletionRevision';
 
 /** 只是请求意图：服务端会按自己的 page_size 返回。 */
@@ -457,7 +458,7 @@ export class ThreadDetailVM {
       const device: TiebaDevice = await DeviceIdentity.ensure(context);
       if (seq !== this.requestSeq || this.disposed || this.threadDeleted) { return; }
       const nextPage: number = this.rereadPageAfterDelete > 0 ? this.rereadPageAfterDelete :
-        (this.sortType === ReplySortType.DESC ? this.loadedPage - 1 : this.loadedPage + 1);
+        (isReverseReplySort(this.sortType) ? this.loadedPage - 1 : this.loadedPage + 1);
       const response: ThreadDetailResponse = await this.api.fetchThreadDetail(
         device, this.currentSession(), this.tid, nextPage, REQUEST_PAGE_SIZE, requestSort);
       if (requestSort !== this.sortType || seq !== this.requestSeq) {
@@ -571,21 +572,12 @@ export class ThreadDetailVM {
     }
 
     const previousType: ReplySortType = this.sortType;
-    const previousPosts: PostItem[] = this.posts;
-    const previousSubStates: SubPostThreadState[] = this.subStates;
-    const previousPage: number = this.loadedPage;
-    const previousHasMore: boolean = this.hasMore;
     this.sortType = newType;
     this.rereadPageAfterDelete = 0;
     this.isSwitchingSort = true;
     this.errorText = '';
     this.requestSeq++;
     const seq: number = this.requestSeq;
-    // 保留同一个主帖对象，只清空回复。
-    this.posts = [previousPosts[0]];
-    this.syncVisiblePosts();
-    this.rebuildAgreeStates('switchSort');
-    this.setSubStates([]);
 
     try {
       const device: TiebaDevice = await DeviceIdentity.ensure(context);
@@ -599,11 +591,6 @@ export class ThreadDetailVM {
       if (!response.ok) {
         this.errorText = response.describeFailure();
         this.sortType = previousType;
-        this.posts = previousPosts;
-        this.syncVisiblePosts();
-        this.loadedPage = previousPage;
-        this.hasMore = previousHasMore;
-        this.setSubStates(previousSubStates);
         return;
       }
 
@@ -615,16 +602,12 @@ export class ThreadDetailVM {
       this.updatePaging(response.data.page.currentPage, response.data.page.totalPage,
         response.data.page.hasMore);
       this.syncVisiblePosts();
+      this.rebuildAgreeStates('switchSort');
       this.syncSubStates(this.posts, true);
     } catch (err) {
       const e: Error = err as Error;
       this.errorText = `切换失败：${e.message}`;
       this.sortType = previousType;
-      this.posts = previousPosts;
-      this.syncVisiblePosts();
-      this.loadedPage = previousPage;
-      this.hasMore = previousHasMore;
-      this.setSubStates(previousSubStates);
     } finally {
       this.isSwitchingSort = false;
     }
@@ -632,7 +615,13 @@ export class ThreadDetailVM {
 
   /** 倒序首屏从服务端最后一页开始，其他模式从第一页开始。 */
   private firstPageForSort(type: ReplySortType): number {
-    return type === ReplySortType.DESC ? Math.max(1, this.knownTotalPage) : 1;
+    if (type === ReplySortType.DESC) {
+      return Math.max(1, this.knownTotalPage);
+    }
+    if (type === ReplySortType.ONLY_AUTHOR_DESC) {
+      return Math.max(1, this.currentSortTotalPage > 0 ? this.currentSortTotalPage : this.knownTotalPage);
+    }
+    return 1;
   }
 
   /** 过滤响应里可能重复携带的主帖，并把新回复接到现有主帖后。 */
@@ -661,7 +650,7 @@ export class ThreadDetailVM {
         this.knownTotalPage = totalPage;
       }
     }
-    this.hasMore = this.sortType === ReplySortType.DESC ? currentPage > 1 : serverHasMore;
+    this.hasMore = isReverseReplySort(this.sortType) ? currentPage > 1 : serverHasMore;
     this.allPagesLoaded = this.loadedFromBoundary && !this.hasMore;
   }
 
@@ -718,7 +707,7 @@ export class ThreadDetailVM {
 
       while (lo <= hi && steps < MAX_JUMP_SEARCH_STEPS) {
         let probePage: number;
-        if (steps === 0 && requestSort !== ReplySortType.ONLY_AUTHOR) {
+        if (steps === 0 && !isOnlyAuthorSort(requestSort)) {
           const estPageSize: number = this.detail.page.pageSize > 0 ? this.detail.page.pageSize : DEFAULT_FLOOR_PAGE_SIZE;
           probePage = Math.min(hi, Math.max(lo, Math.ceil(targetFloor / estPageSize)));
         } else {
@@ -762,7 +751,7 @@ export class ThreadDetailVM {
           } else {
             this.rememberPostPages(response.data.posts, serverPage, true);
           }
-          this.loadedFromBoundary = requestSort === ReplySortType.DESC
+          this.loadedFromBoundary = isReverseReplySort(requestSort)
             ? serverPage >= serverTotalPage : serverPage <= 1;
           this.updatePaging(serverPage, serverTotalPage, response.data.page.hasMore);
           this.syncVisiblePosts();
@@ -843,7 +832,7 @@ export class ThreadDetailVM {
   }
 
   private describeMissingFloor(targetFloor: number, highestFloor: number, sort: ReplySortType): string {
-    if (sort === ReplySortType.ONLY_AUTHOR) {
+    if (isOnlyAuthorSort(sort)) {
       return `只看楼主模式下未找到第 ${targetFloor} 楼`;
     }
     if (highestFloor > 0 && targetFloor > highestFloor) {
@@ -918,9 +907,16 @@ export class ThreadDetailVM {
       return found;
     }
     const post: PostItem | undefined = this.postByPid(pid);
-    const created: AgreeState = new AgreeState(
-      post === undefined ? false : post.isAgreed,
-      post === undefined ? 0 : post.agreeCount);
+    const created: AgreeState = (this.detail.tid > 0 && pid > 0 && pid === this.detail.mainPostId)
+      ? threadLikeStore.getOrCreateState(
+        this.detail.tid,
+        post === undefined ? this.detail.isAgreed : post.isAgreed,
+        post === undefined ? this.detail.agreeCount : post.agreeCount,
+        pid,
+        this.detail.forumId)
+      : new AgreeState(
+        post === undefined ? false : post.isAgreed,
+        post === undefined ? 0 : post.agreeCount);
     this.agreeStates.set(pid, created);
     /*
      * AgreeFlow 追踪：惰性建项会静默造出 isAgreed=false 的默认态——若主帖 pid 不在
@@ -956,7 +952,12 @@ export class ThreadDetailVM {
     const next: Map<number, AgreeState> = new Map<number, AgreeState>();
     for (let i = 0; i < this.posts.length; i++) {
       const p: PostItem = this.posts[i];
-      next.set(p.pid, new AgreeState(p.isAgreed, p.agreeCount));
+      if (this.detail.tid > 0 && mainId > 0 && p.pid === mainId) {
+        next.set(p.pid, threadLikeStore.getOrCreateState(
+          this.detail.tid, p.isAgreed, p.agreeCount, p.pid, this.detail.forumId));
+      } else {
+        next.set(p.pid, new AgreeState(p.isAgreed, p.agreeCount));
+      }
     }
     this.agreeStates = next;
     const newState: AgreeState | undefined = mainId > 0 ? next.get(mainId) : undefined;
@@ -1036,6 +1037,7 @@ export class ThreadDetailVM {
     if (this.detail.mainPostId > 0 && pid === this.detail.mainPostId) {
       this.detail.agreeCount = count;
       this.detail.isAgreed = agreed;
+      threadLikeStore.syncFromServer(this.detail.tid, pid, this.detail.forumId, agreed, count);
     }
     hilog.info(FLOW_DOMAIN, FLOW_TAG,
       'source=applyServerAgree pid=%{public}d isMain=%{public}s'
@@ -1306,7 +1308,7 @@ export class ThreadDetailVM {
       this.focusedReplyPid = 0;
       this.focusedSubPostPid = 0;
     }
-    if (this.hasMore && this.sortType !== ReplySortType.DESC) { this.rereadPageAfterDelete = this.loadedPage; }
+    if (this.hasMore && !isReverseReplySort(this.sortType)) { this.rereadPageAfterDelete = this.loadedPage; }
     this.syncVisiblePosts();
   }
 
@@ -1434,14 +1436,7 @@ export class ThreadDetailVM {
     const target: AgreeTarget = { tid: tid, pid: pid, forumId: this.detail.forumId,
       objType: objType, parentPid: parentPid, generation: seq };
     return this.agreeActions.toggle(context, target, state,
-      (): boolean => this.tid === tid && this.requestSeq === seq,
-      async (current: () => boolean): Promise<void> => {
-        if (objType === AgreeObjType.SUB_POST) {
-          await this.confirmSubAgreeFromServer(context, pid, parentPid, current);
-        } else {
-          await this.confirmAgreeFromServer(context, pid, current);
-        }
-      });
+      (): boolean => this.tid === tid && this.requestSeq === seq);
   }
 
   private async confirmAgreeFromServer(context: common.UIAbilityContext, pid: number,

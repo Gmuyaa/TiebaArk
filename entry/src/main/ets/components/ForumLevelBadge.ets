@@ -1,25 +1,55 @@
 import { forumLevelStore } from '../common/appearance/ForumLevelStore';
-import { AppTheme } from '../theme/Theme';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 
-const LEVEL_ICONS: Resource[] = [
-  $r('app.media.forum_level_1'), $r('app.media.forum_level_2'), $r('app.media.forum_level_3'),
-  $r('app.media.forum_level_4'), $r('app.media.forum_level_5'), $r('app.media.forum_level_6'),
-  $r('app.media.forum_level_7'), $r('app.media.forum_level_8'), $r('app.media.forum_level_9'),
-  $r('app.media.forum_level_10'), $r('app.media.forum_level_11'), $r('app.media.forum_level_12'),
-  $r('app.media.forum_level_13'), $r('app.media.forum_level_14'), $r('app.media.forum_level_15'),
-  $r('app.media.forum_level_16'), $r('app.media.forum_level_17'), $r('app.media.forum_level_18')
+interface LevelColorToken {
+  badgeLight: string;
+  badgeBase: string;
+  textColor: string;
+  pillBg: string;
+}
+
+const DIAMOND_W: number = 16.5;
+const DIAMOND_H: number = 15.5;
+
+/** 官方五边圆角钻石轮廓（vp 坐标，平顶宽肩收尖底）。 */
+const DIAMOND_POINTS: Array<[number, number]> = [
+  [4.3, 0.4], [12.2, 0.4], [13.3, 0.7],
+  [15.6, 5.2], [16.1, 6.2], [15.6, 7.2],
+  [9.2, 14.3], [8.25, 14.9], [7.3, 14.3],
+  [0.9, 7.2], [0.4, 6.2], [0.9, 5.2],
+  [3.2, 0.7]
 ];
 
-const SIMPLE_LEVEL_ICONS: Resource[] = [
-  $r('app.media.forum_level_simple_1'), $r('app.media.forum_level_simple_2'), $r('app.media.forum_level_simple_3'),
-  $r('app.media.forum_level_simple_4'), $r('app.media.forum_level_simple_5'), $r('app.media.forum_level_simple_6'),
-  $r('app.media.forum_level_simple_7'), $r('app.media.forum_level_simple_8'), $r('app.media.forum_level_simple_9'),
-  $r('app.media.forum_level_simple_10'), $r('app.media.forum_level_simple_11'), $r('app.media.forum_level_simple_12'),
-  $r('app.media.forum_level_simple_13'), $r('app.media.forum_level_simple_14'), $r('app.media.forum_level_simple_15'),
-  $r('app.media.forum_level_simple_16'), $r('app.media.forum_level_simple_17'), $r('app.media.forum_level_simple_18')
+/** 左上对角高光切面：从顶边中右斜切至左下腰线，贴合官方贴吧等级徽章光泽。 */
+const DIAMOND_GLOSS_POINTS: Array<[number, number]> = [
+  [4.3, 0.4], [10.5, 0.4], [3.6, 10.2],
+  [0.9, 7.2], [0.4, 6.2], [0.9, 5.2],
+  [3.2, 0.7]
 ];
 
-/** 官方标签使用用户指定 APK 的等级素材；称号只使用该吧服务端值。 */
+/** 官方 4 阶吧内等级色板（浅深双态）：Lv 1-3 薄荷翡翠绿、Lv 4-9 晴空天蓝、Lv 10-15 明黄琥珀金、Lv 16-18 落日炽橙。 */
+function getLevelToken(level: number, isDark: boolean): LevelColorToken {
+  if (level <= 3) {
+    return isDark
+      ? { badgeLight: '#5EE0A8', badgeBase: '#38BA80', textColor: '#5EE0A8', pillBg: '#2B45CD90' }
+      : { badgeLight: '#64DEA7', badgeBase: '#45CD90', textColor: '#24B878', pillBg: '#E7FAF1' };
+  }
+  if (level <= 9) {
+    return isDark
+      ? { badgeLight: '#78B8FF', badgeBase: '#408EF8', textColor: '#78B8FF', pillBg: '#2E4D9BFF' }
+      : { badgeLight: '#70B0FF', badgeBase: '#4D9BFF', textColor: '#2B87FF', pillBg: '#E7F2FF' };
+  }
+  if (level <= 15) {
+    return isDark
+      ? { badgeLight: '#FFE047', badgeBase: '#F29D00', textColor: '#FFC642', pillBg: '#2EFFA800' }
+      : { badgeLight: '#FFD81A', badgeBase: '#FFA800', textColor: '#E69200', pillBg: '#FFF7E6' };
+  }
+  return isDark
+    ? { badgeLight: '#FFC057', badgeBase: '#F57300', textColor: '#FFA24D', pillBg: '#33FF7A00' }
+    : { badgeLight: '#FFB940', badgeBase: '#FF7A00', textColor: '#F26C00', pillBg: '#FFF2E6' };
+}
+
+/** 纯代码矢量吧内等级徽章：Route A（默认）为官方五边圆角钻石 + 头衔胶囊，Route B 为极简双色微胶囊。 */
 @ComponentV2
 export struct ForumLevelBadge {
   @Param level: number = -1;
@@ -27,70 +57,155 @@ export struct ForumLevelBadge {
   @Param onHero: boolean = false;
   @Param forceOfficial: boolean = false;
   private preference = forumLevelStore;
-  @Local badgeWidth: number = 86 / 3;
 
-  /** 官方 xl7.c() 对应 CAM_X0309 / 0306 / 0305 / 0319。 */
-  private titleColor(): string {
-    if (this.level <= 3) { return '#24D45C'; }
-    if (this.level <= 9) { return '#2B87FF'; }
-    return this.level <= 15 ? '#FFA32B' : '#FF792B';
+  private token(): LevelColorToken {
+    return getLevelToken(this.level, themeModeStore.isDark);
   }
 
-  private titleStretchWidth(): number {
-    return Math.max(0, this.badgeWidth - 20);
+  private badgeAccessibilityText(): string {
+    return this.levelName.length > 0 ? `等级 ${this.level} ${this.levelName}` : `等级 ${this.level}`;
   }
 
-  /** 原图 x=0..50 / 50..76 / 76..86；固定高13vp，仅中段横向拉伸。 */
   @Builder
-  OfficialBackground() {
-    Row({ space: 0 }) {
-      Stack({ alignContent: Alignment.TopStart }) {
-        Image(LEVEL_ICONS[this.level - 1]).width(86 / 3).height(13).objectFit(ImageFit.Fill)
-      }.width(50 / 3).height(13).clip(true).flexShrink(0)
-      Stack({ alignContent: Alignment.TopStart }) {
-        Image(LEVEL_ICONS[this.level - 1]).width(this.titleStretchWidth() * 86 / 26).height(13)
-          .objectFit(ImageFit.Fill).translate({ x: -this.titleStretchWidth() * 50 / 26 })
-      }.height(13).layoutWeight(1).clip(true)
-      Stack({ alignContent: Alignment.TopStart }) {
-        Image(LEVEL_ICONS[this.level - 1]).width(86 / 3).height(13).objectFit(ImageFit.Fill)
-          .translate({ x: -76 / 3 })
-      }.width(10 / 3).height(13).clip(true).flexShrink(0)
-    }.width('100%').height(13)
+  DiamondBadge(token: LevelColorToken) {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.levelName.length > 0) {
+        Polygon({ width: DIAMOND_W, height: DIAMOND_H })
+          .points(DIAMOND_POINTS)
+          .fill(Color.Transparent)
+          .stroke(themeModeStore.isDark ? '#1A1A1E' : '#FFFFFF')
+          .strokeWidth(1.5)
+          .strokeLineJoin(LineJoinStyle.Round)
+          .antiAlias(true)
+      }
+      Polygon({ width: DIAMOND_W, height: DIAMOND_H })
+        .points(DIAMOND_POINTS)
+        .fill(token.badgeBase)
+        .antiAlias(true)
+      Polygon({ width: DIAMOND_W, height: DIAMOND_H })
+        .points(DIAMOND_GLOSS_POINTS)
+        .fill(token.badgeLight)
+        .antiAlias(true)
+      Text(`${this.level}`)
+        .fontSize(this.level >= 10 ? 8.5 : 9)
+        .maxFontScale(1)
+        .fontWeight(FontWeight.Bold)
+        .fontColor('#FFFFFF')
+        .fontFeature('"tnum" 1')
+        .letterSpacing(this.level >= 10 ? -0.35 : 0)
+        .maxLines(1)
+        .margin({ bottom: 1.5 })
+    }
+    .width(DIAMOND_W)
+    .height(DIAMOND_H)
+    .flexShrink(0)
+  }
+
+  @Builder
+  RouteABadge(token: LevelColorToken) {
+    if (this.levelName.length > 0) {
+      Stack({ alignContent: Alignment.Start }) {
+        Row() {
+          Text(this.levelName)
+            .fontSize(10)
+            .maxFontScale(1)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(token.textColor)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 88 })
+        }
+        .height(15)
+        .margin({ left: 7 })
+        .padding({ left: 12, right: 6 })
+        .borderRadius({ topLeft: 4, bottomLeft: 4, topRight: 5, bottomRight: 5 })
+        .backgroundColor(token.pillBg)
+        .alignItems(VerticalAlign.Center)
+
+        this.DiamondBadge(token)
+      }
+      .height(16)
+      .flexShrink(0)
+    } else {
+      Stack({ alignContent: Alignment.Center }) {
+        this.DiamondBadge(token)
+      }
+      .width(DIAMOND_W)
+      .height(16)
+      .flexShrink(0)
+    }
+  }
+
+  @Builder
+  RouteBBadge(token: LevelColorToken) {
+    if (this.onHero) {
+      Row({ space: 4 }) {
+        Text(`LV${this.level}`)
+          .fontSize(11)
+          .maxFontScale(1)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#FFFFFF')
+          .fontFeature('"tnum" 1')
+          .maxLines(1)
+        if (this.levelName.length > 0) {
+          Text(this.levelName)
+            .fontSize(11)
+            .maxFontScale(1)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#E6FFFFFF')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 88 })
+        }
+      }
+      .height(18)
+      .padding({ left: 6, right: 6 })
+      .borderRadius(5)
+      .backgroundColor('#33FFFFFF')
+      .alignItems(VerticalAlign.Center)
+      .flexShrink(0)
+    } else {
+      Row({ space: 4 }) {
+        Text(`Lv.${this.level}`)
+          .fontSize(10.5)
+          .maxFontScale(1)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(token.textColor)
+          .fontFeature('"tnum" 1')
+          .maxLines(1)
+        if (this.levelName.length > 0) {
+          Text(this.levelName)
+            .fontSize(10.5)
+            .maxFontScale(1)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(token.textColor)
+            .opacity(0.9)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 88 })
+        }
+      }
+      .height(17)
+      .padding({ left: 6, right: 6 })
+      .borderRadius(5)
+      .backgroundColor(token.pillBg)
+      .alignItems(VerticalAlign.Center)
+      .flexShrink(0)
+    }
   }
 
   build() {
-    if ((this.forceOfficial || this.preference.style === 1) && this.level >= 1 && this.level <= LEVEL_ICONS.length) {
-      if (this.levelName.length > 0) {
-        // 移植 TbLevelView：完整 NinePatch 背景承载称号，而非裁图＋另画底色。
-        // 固定高13vp，无需纵向拉伸；图形区按86:39原比例缩放。
-        Stack({ alignContent: Alignment.TopStart }) {
-          // 普通叠层随主题重绘；自定义 Text.background 在真机颜色模式切换后会丢失底图。
-          Column() { this.OfficialBackground() }
-            .width(this.badgeWidth).height(13).position({ x: 0, y: 0 })
-            .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
-          Text(this.levelName).fontSize(8.7).maxFontScale(1).fontWeight(FontWeight.Bold)
-            .fontColor(this.titleColor()).height(13)
-            .padding({ left: 16.3, right: 3.3 })
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ minWidth: 86 / 3, maxWidth: 82.4 })
-            .onSizeChange((_oldValue: SizeOptions, newValue: SizeOptions): void => {
-              const width: number = Number(newValue.width);
-              if (width > 0 && Math.abs(width - this.badgeWidth) >= 0.5) { this.badgeWidth = width; }
-            })
-            .id('forum-level-badge')
-            .accessibilityText(`等级 ${this.level} ${this.levelName}`)
-        }.height(13).flexShrink(0)
+    Row() {
+      if ((this.forceOfficial || this.preference.style === 1) && this.level >= 1) {
+        this.RouteABadge(this.token())
       } else {
-        // 官方空称号分支使用 icon_forum_level_N，布局 tbds44×tbds39。
-        Image(SIMPLE_LEVEL_ICONS[this.level - 1]).width(14.7).height(13)
-          .objectFit(ImageFit.Fill).accessibilityText(`等级 ${this.level}`)
+        this.RouteBBadge(this.token())
       }
-    } else {
-      Text(this.onHero ? `LV${this.level}${this.levelName.length > 0 ? ` ${this.levelName}` : ''}` : `Lv.${this.level}`)
-        .fontSize(this.onHero ? 12 : 11).fontColor(this.onHero ? '#CCD6E8' : AppTheme.ACCENT_DARK)
-        .backgroundColor(this.onHero ? Color.Transparent : AppTheme.ACCENT_LIGHT)
-        .borderRadius(6).padding({ left: this.onHero ? 0 : 5, right: this.onHero ? 0 : 5, top: 1, bottom: 1 })
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
     }
+    .alignItems(VerticalAlign.Center)
+    .flexShrink(0)
+    .id('forum-level-badge')
+    .accessibilityGroup(true)
+    .accessibilityText(this.badgeAccessibilityText())
   }
 }

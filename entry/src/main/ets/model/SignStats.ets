@@ -20,5 +20,5 @@ export function signStatsLabel(stats: SignStats): string {
   const labels: string[] = [];
   if (stats.continuousCount >= 0) { labels.push(`连续签到 ${stats.continuousCount} 次`); }
   if (stats.totalCount >= 0) { labels.push(`累计签到 ${stats.totalCount} 次`); }
-  return labels.join(' · ');
+  return labels.join('  ');
 }

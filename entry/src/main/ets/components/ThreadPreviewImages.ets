@@ -2,8 +2,8 @@ import { display } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { AppTheme } from '../theme/Theme';
 import {
-  FeedImageBox, FeedImageInfo, feedImageBox, feedImageInfo, feedPreviewInfo, previewRowHeight,
-  rememberMeasuredImage, PREVIEW_GAP, PREVIEW_RADIUS
+  CARD_IMAGE_GAP, FULL_BLEED_IMAGE_GAP, FeedImageBox, FeedImageInfo, feedImageBox, feedImageInfo,
+  feedPreviewInfo, previewRowHeight, rememberMeasuredImage, PREVIEW_GAP, PREVIEW_RADIUS
 } from '../model/HomeFeedPresentation';
 import { ImageLoadStore, imageLoadStore } from '../common/appearance/ImageLoadStore';
 import {
@@ -145,7 +145,8 @@ struct ThreadPreviewImage {
         if (!this.alive || !this.visible || this.isOff() || !this.loaded ||
           url !== this.url || origin !== this.originUrl() || index !== this.index ||
           !this.imageTransition.canOpenShared()) { return undefined; }
-        return new ImageTransitionTarget(this.imageTransition, this.resolvedSource(), origin, 0);
+        return new ImageTransitionTarget(this.imageTransition, this.resolvedSource(), origin, 0,
+          undefined, undefined, undefined, this.sourceAspectRatio());
       });
   }
 
@@ -199,6 +200,11 @@ struct ThreadPreviewImage {
 
   private frame(): FeedImageBox {
     return feedImageBox(feedPreviewInfo(this.url), this.contentWidth, this.multiple, this.density);
+  }
+
+  private sourceAspectRatio(): number {
+    const info: FeedImageInfo = this.actual.width > 0 && this.actual.height > 0 ? this.actual : feedPreviewInfo(this.url);
+    return info.width > 0 && info.height > 0 ? info.width / info.height : 0;
   }
 
   private classicTopCropScale(frame: FeedImageBox): number {
@@ -339,10 +345,12 @@ struct ThreadPreviewImage {
         this.imageTransition.open(this.getUIContext(), this.resolvedSource(),
           this.originUrl(), (): void => { this.onOpen(); }, 0,
           !this.isOff() && this.loaded, undefined, undefined, undefined,
-          this.transitionGallery, this.index);
+          this.transitionGallery, this.index, this.sourceAspectRatio());
       })
     }.width(this.frame().width).height(this.frame().height)
-      // 父容器不参加共享几何，返回资格始终按原卡片位置判断。
+      .borderRadius(PREVIEW_RADIUS)
+      .border({ width: 0.5, color: AppTheme.DIVIDER })
+      // 父容器不参加共享几何，返回资格始终按原卡片位置判断，细边也不随转场放大成亮边。
       .onVisibleAreaChange([0], (visible: boolean): void => { this.visible = visible; })
       .onAreaChange((_old: Area, area: Area): void => {
         const height: number = Number(area.height);
@@ -368,6 +376,7 @@ export struct ModernThreadPreviewImage {
   /** 显式列数；0 = 按预览张数推导。正文方阵铺开全部图片时由调用方给出（4 张两列）。 */
   @Param columns: number = 0;
   @Param contentWidth: number = 300;
+  @Param imageGap: number = PREVIEW_GAP;
   @Param density: number = 1;
   /** 全部图片已经铺开时不必再用「共 N 张」收口（正文方格全量模式） */
   @Param showTotalLabel: boolean = true;
@@ -530,7 +539,7 @@ export struct ModernThreadPreviewImage {
         if (token !== this.transitionEpoch || !this.alive) { return; }
         this.sharedExpanded = false;
         this.sharedCrop = undefined;
-      });
+      }, this.sourceAspectRatio());
   }
 
   @Monitor('imageLoad.revision')
@@ -579,11 +588,16 @@ export struct ModernThreadPreviewImage {
     return readingImageInfo(this.declaredInfo(), actual);
   }
 
+  private sourceAspectRatio(): number {
+    const info: FeedImageInfo = this.info();
+    return info.width > 0 && info.height > 0 ? info.width / info.height : 0;
+  }
+
   private frame(): FeedImageBox {
     if (this.columns > 0) {
-      return modernFeedImageBoxForColumns(this.info(), this.contentWidth, this.columns, this.density);
+      return modernFeedImageBoxForColumns(this.info(), this.contentWidth, this.columns, this.density, this.imageGap);
     }
-    return modernFeedImageBox(this.info(), this.contentWidth, this.total, this.density);
+    return modernFeedImageBox(this.info(), this.contentWidth, this.total, this.density, this.imageGap);
   }
 
   private drawing(): FeedImageTransform {
@@ -647,7 +661,7 @@ export struct ModernThreadPreviewImage {
         if (token !== this.transitionEpoch || !this.alive) { return; }
         this.sharedExpanded = false;
         this.sharedCrop = undefined;
-      }, this.transitionGallery, index);
+      }, this.transitionGallery, index, this.sourceAspectRatio());
   }
 
   // 完整单图与无法安全转为单锚点的极端参数，沿比例一致的绘制方式。
@@ -766,6 +780,7 @@ export struct ModernThreadPreviewImage {
             }
             if (this.showTotalLabel && modernFeedTotalLabel(this.total, this.index).length > 0) {
               Text(modernFeedTotalLabel(this.total, this.index)).fontSize(11).fontColor(Color.White)
+                .fontFeature('"tnum" 1')
                 .backgroundColor('#88000000').borderRadius(5).padding(4)
             }
           }.width('100%').height('100%').justifyContent(FlexAlign.End)
@@ -773,7 +788,7 @@ export struct ModernThreadPreviewImage {
         }
       }
       .width(this.frame().width).height(this.frame().height)
-      // 已加载的共享节点保持透明，避免占位底随转场放大到查看器留白。
+      // 已加载的共享节点保持透明且不挂边框，避免占位底与细边随转场放大出现亮边。
       .backgroundColor(this.loaded ? Color.Transparent : AppTheme.SURFACE_MUTED)
       .borderRadius(PREVIEW_RADIUS).clip(true)
       .geometryTransition(this.sharedBindingEnabled && this.resolvedSource().length > 0
@@ -782,6 +797,8 @@ export struct ModernThreadPreviewImage {
       .accessibilityText(`${this.frame().long ? '长图，' : ''}第 ${this.index + 1} 张图片，共 ${this.total} 张`)
       .onClick(() => { this.openImage(); })
     }.width(this.frame().width).height(this.frame().height)
+      .borderRadius(PREVIEW_RADIUS)
+      .border({ width: 0.5, color: AppTheme.DIVIDER })
       .onVisibleAreaChange([0], (visible: boolean): void => { this.visible = visible; })
   }
 }
@@ -793,10 +810,13 @@ export struct ThreadPreviewImages {
   @Param originImages: string[] = [];
   /** 只由首页与吧内列表开启；其他复用入口继续使用旧版。 */
   @Param useImageLayoutPreference: boolean = false;
+  @Param fullBleed: boolean = false;
+  @Param contentWidthHint: number = 0;
   @Local imageLayout: ImageLayoutStore = imageLayoutStore;
   @Require @Param scroller: ListScroller;
   @Event onOpenImage: (index: number) => void = (_index: number): void => {};
   @Local contentWidth: number = 300;
+  @Local private measuredByArea: boolean = false;
   /**
    * 每张图容器的实测高度（vp），由子组件回报 —— 多图整行高度取其中的最大值。空数组 = 一张都还没量到，用占位行高。
    */
@@ -804,13 +824,30 @@ export struct ThreadPreviewImages {
   private density: number = 1;
   private transitionGallery: ImageTransitionGallery = new ImageTransitionGallery();
 
+  private resolvedGap(): number {
+    return this.fullBleed ? FULL_BLEED_IMAGE_GAP : CARD_IMAGE_GAP;
+  }
+
   aboutToAppear(): void {
+    if (this.contentWidthHint > 0) {
+      this.contentWidth = this.contentWidthHint;
+    }
     // 启动时的粗算；真实宽度由根节点的 onAreaChange 校正（横竖屏、分屏都会变）
     try {
       const screen: display.Display = display.getDefaultDisplaySync();
       this.density = screen.densityPixels;
-      this.contentWidth = screen.width / this.density - 44;
+      if (!(this.contentWidthHint > 0)) {
+        this.contentWidth = screen.width / this.density - 44;
+      }
     } catch (err) { /* 后续通过区域宽度校正。 */ }
+  }
+
+  @Monitor('contentWidthHint')
+  onContentWidthHintChanged(): void {
+    if (this.contentWidthHint > 0 && !this.measuredByArea &&
+      Math.abs(this.contentWidthHint - this.contentWidth) > 0.5) {
+      this.contentWidth = this.contentWidthHint;
+    }
   }
 
   aboutToDisappear(): void { this.transitionGallery.dispose(); }
@@ -835,11 +872,11 @@ export struct ThreadPreviewImages {
   build() {
     Column() {
       if (this.useImageLayoutPreference && this.imageLayout.mode === ImageLayoutMode.MODERN) {
-        Row({ space: modernFeedImageGap(this.contentWidth, this.images.length) }) {
+        Row({ space: modernFeedImageGap(this.contentWidth, this.images.length, this.resolvedGap()) }) {
           ForEach(modernFeedPreviewIndices(this.images.length), (index: number) => {
             ModernThreadPreviewImage({ url: this.images[index], origin: this.originImages[index] || '',
               index: index, total: this.images.length, contentWidth: this.contentWidth, density: this.density,
-              transitionGallery: this.transitionGallery,
+              imageGap: this.resolvedGap(), transitionGallery: this.transitionGallery,
               onOpen: (): void => { this.onOpenImage(index); } })
           }, (index: number) => `${index}:${this.images[index]}`)
         }.width('100%').alignItems(VerticalAlign.Top)
@@ -851,7 +888,7 @@ export struct ThreadPreviewImages {
           onBoxHeight: (index: number, height: number): void => { this.reportBoxHeight(index, height); },
           onOpen: (): void => { this.onOpenImage(0); } })
       } else if (this.images.length > 1) {
-        List({ space: PREVIEW_GAP, scroller: this.scroller }) {
+        List({ space: this.resolvedGap(), scroller: this.scroller }) {
           ForEach(this.images, (url: string, index: number) => {
             ListItem() {
               ThreadPreviewImage({ url: url, index: index, contentWidth: this.contentWidth,
@@ -873,7 +910,10 @@ export struct ThreadPreviewImages {
     .width('100%').alignItems(HorizontalAlign.Start)
     .onAreaChange((_old: Area, area: Area) => {
       const width: number = Number(area.width);
-      if (width > 0 && Math.abs(width - this.contentWidth) > 0.5) { this.contentWidth = width; }
+      if (width > 0) {
+        this.measuredByArea = true;
+        if (Math.abs(width - this.contentWidth) > 0.5) { this.contentWidth = width; }
+      }
     })
   }
 }

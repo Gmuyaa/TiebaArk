@@ -1,6 +1,5 @@
 import { promptAction } from '@kit.ArkUI';
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionDuration } from '../common/appearance/MotionPolicy';
+import { motionConfig } from '../common/appearance/MotionPolicy';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { materialManager } from '../common/material/MaterialManager';
 
@@ -10,7 +9,6 @@ const EMOJI_PANEL_CHROME_HEIGHT: number = 66;
 // 沿用评论区已校准的原生弹窗底部补偿，避免系统容器空腔露在屏内。
 const EMOJI_PANEL_BOTTOM_INSET_COMP: number = 50;
 const EMOJI_PANEL_RADIUS: number = 16;
-const EMOJI_PANEL_TRANSITION_MS: number = 220;
 
 /** 两处编辑器共用实际键盘占位；短键盘由表情网格收紧间距或滚动适配。 */
 export function emojiPanelHeight(lastKeyboardVp: number): number {
@@ -29,8 +27,9 @@ export function emojiPanelDialogOptions(builder: CustomBuilder, width: number, h
     alignment: DialogAlignment.Bottom,
     offset: { dx: 0, dy: EMOJI_PANEL_BOTTOM_INSET_COMP },
     keyboardAvoidMode: KeyboardAvoidMode.NONE,
-    dialogTransition: TransitionEffect.translate({ y: height })
-      .animation({ duration: motionDuration(EMOJI_PANEL_TRANSITION_MS, MotionEffect.MOVE) }),
+    dialogTransition: motionConfig.transition(
+      TransitionEffect.translate({ y: height }).animation(motionConfig.standardParam())
+    ),
     width: width > 0 ? width : 360,
     cornerRadius: {
       topLeft: EMOJI_PANEL_RADIUS,

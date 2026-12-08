@@ -20,26 +20,34 @@ import { AppTheme } from '../theme/Theme';
 @ComponentV2
 export struct VoicePlayer {
   @Param voice: VoiceClip = new VoiceClip();
+  @Param previewOnly: boolean = false;
   @Local vm: VoicePlaybackVM = voicePlayback;
   @Local styleStore: VoicePlayerStyleStore = voicePlayerStyleStore;
   @Local dragging: boolean = false;
   @Local previewMs: number = 0;
+  @Local previewPlaying: boolean = false;
+  @Local previewPosMs: number = 0;
   @Local trackWidth: number = 0;
   @Local wavePhase: number = 3;
   private dragStartX: number = 0;
   private waveTimer: number = -1;
+  private previewTimer: number = -1;
 
   aboutToAppear(): void { this.syncWaveAnimation(); }
 
   // 播放生命周期由帖子页管理；回复离开懒加载视口不应中断语音。
   aboutToDisappear(): void {
     this.dragging = false;
+    this.stopPreviewTimer();
+    this.previewPlaying = false;
+    this.previewPosMs = 0;
     this.stopWaveAnimation();
   }
 
   @Monitor('vm.state', 'vm.currentId', 'styleStore.style')
   private playbackChanged(): void {
-    if (!this.active() || this.vm.state === 'idle' || this.vm.state === 'error' || this.vm.state === 'loading') {
+    if (!this.previewOnly &&
+      (!this.active() || this.vm.state === 'idle' || this.vm.state === 'error' || this.vm.state === 'loading')) {
       this.dragging = false;
     }
     this.syncWaveAnimation();
@@ -49,13 +57,24 @@ export struct VoicePlayer {
   private voiceChanged(): void {
     this.dragging = false;
     this.previewMs = 0;
+    this.stopPreviewTimer();
+    this.previewPlaying = false;
+    this.previewPosMs = 0;
     this.syncWaveAnimation();
   }
 
-  private active(): boolean { return this.vm.currentId === this.voice.id; }
+  private active(): boolean { return !this.previewOnly && this.vm.currentId === this.voice.id; }
+
+  private isLoading(): boolean { return this.active() && this.vm.state === 'loading'; }
+
+  private isPlaying(): boolean {
+    return this.previewOnly ? this.previewPlaying : (this.active() && this.vm.state === 'playing');
+  }
+
+  private isError(): boolean { return this.active() && this.vm.state === 'error'; }
 
   private isBubblePlaying(): boolean {
-    return this.styleStore.style === VoicePlayerStyle.BUBBLE && this.active() && this.vm.state === 'playing';
+    return this.styleStore.style === VoicePlayerStyle.BUBBLE && this.isPlaying();
   }
 
   private syncWaveAnimation(): void {
@@ -79,11 +98,73 @@ export struct VoicePlayer {
     }
   }
 
+  private stopPreviewTimer(): void {
+    if (this.previewTimer >= 0) {
+      clearInterval(this.previewTimer);
+      this.previewTimer = -1;
+    }
+  }
+
+  private startPreview(): void {
+    const duration: number = this.durationMs();
+    if (duration <= 0) { return; }
+    if (this.previewPosMs >= duration) { this.previewPosMs = 0; }
+    this.previewPlaying = true;
+    this.syncWaveAnimation();
+    this.stopPreviewTimer();
+    this.previewTimer = setInterval((): void => {
+      if (!this.previewPlaying) {
+        this.stopPreviewTimer();
+        return;
+      }
+      if (this.dragging) { return; }
+      const total: number = this.durationMs();
+      const next: number = this.previewPosMs + 100;
+      if (total > 0 && next >= total) {
+        this.stopPreviewTimer();
+        this.previewPlaying = false;
+        this.previewPosMs = 0;
+        this.syncWaveAnimation();
+        return;
+      }
+      this.previewPosMs = next;
+    }, 100);
+  }
+
+  private pausePreview(): void {
+    this.stopPreviewTimer();
+    this.previewPlaying = false;
+    this.syncWaveAnimation();
+  }
+
+  private seekTo(target: number): void {
+    if (this.previewOnly) {
+      const duration: number = this.durationMs();
+      if (duration <= 0) { return; }
+      const clamped: number = Math.max(0, Math.min(duration, Math.round(target)));
+      if (clamped >= duration) {
+        this.stopPreviewTimer();
+        this.previewPlaying = false;
+        this.previewPosMs = 0;
+        this.syncWaveAnimation();
+        return;
+      }
+      this.previewPosMs = clamped;
+      return;
+    }
+    this.vm.seek(target);
+  }
+
   private durationMs(): number {
-    return this.vm.durationFor(this.voice);
+    return this.previewOnly ? this.voice.durationMs : this.vm.durationFor(this.voice);
   }
 
   private progressMs(): number {
+    if (this.previewOnly) {
+      if (this.dragging) { return this.previewMs; }
+      const duration: number = this.durationMs();
+      return duration > 0 ? Math.max(0, Math.min(duration, this.previewPosMs)) : Math.max(0, this.previewPosMs);
+    }
     if (!this.active()) { return 0; }
     if (this.dragging) { return this.previewMs; }
     if (this.vm.seeking) { return this.vm.seekTargetMs; }
@@ -96,25 +177,38 @@ export struct VoicePlayer {
   }
 
   private showPosition(): boolean {
+    if (this.previewOnly) {
+      return this.dragging || this.previewPlaying || this.previewPosMs > 0;
+    }
     if (!this.active()) { return false; }
     return this.dragging || this.vm.seeking ||
       this.vm.state === 'playing' || this.vm.state === 'paused';
   }
 
   private canSeek(): boolean {
+    if (this.previewOnly) {
+      return this.durationMs() > 0 && (this.previewPlaying || this.previewPosMs > 0);
+    }
     return this.active() && !this.vm.commanding && !this.vm.seeking && this.vm.durationMs > 0 &&
       (this.vm.state === 'playing' || this.vm.state === 'paused' || this.vm.state === 'completed');
   }
 
   private actionText(): string {
-    if (!this.active()) { return '播放语音'; }
-    if (this.vm.state === 'loading') { return '取消加载'; }
-    if (this.vm.state === 'playing') { return '暂停语音'; }
-    if (this.vm.state === 'error') { return '重试播放语音'; }
+    if (this.isLoading()) { return '取消加载'; }
+    if (this.isPlaying()) { return '暂停语音'; }
+    if (this.isError()) { return '重试播放语音'; }
     return '播放语音';
   }
 
   private togglePlay(): void {
+    if (this.previewOnly) {
+      if (this.previewPlaying) {
+        this.pausePreview();
+      } else {
+        this.startPreview();
+      }
+      return;
+    }
     if (this.vm.commanding) { return; }
     void this.vm.toggle(this.getUIContext().getHostContext() as common.UIAbilityContext, this.voice);
   }
@@ -129,10 +223,12 @@ export struct VoicePlayer {
   private handleTrackTap(event: GestureEvent, playWhenInactive: boolean): void {
     if (this.canSeek()) {
       const localX: number = event.fingerList.length > 0 ? event.fingerList[0].localX : 0;
-      this.vm.seek(voiceSeekPositionFromX(localX, this.trackWidth, this.durationMs()));
+      this.seekTo(voiceSeekPositionFromX(localX, this.trackWidth, this.durationMs()));
       return;
     }
-    if (playWhenInactive && (!this.active() || this.vm.state === 'idle' || this.vm.state === 'error')) {
+    if (playWhenInactive && (this.previewOnly
+      ? (!this.previewPlaying && this.previewPosMs === 0)
+      : (!this.active() || this.vm.state === 'idle' || this.vm.state === 'error'))) {
       this.togglePlay();
     }
   }
@@ -153,7 +249,7 @@ export struct VoicePlayer {
     if (!this.dragging) { return; }
     const target: number = this.previewMs;
     this.dragging = false;
-    this.vm.seek(target);
+    this.seekTo(target);
   }
 
   private innerWavePath(): string {
@@ -170,11 +266,11 @@ export struct VoicePlayer {
   @Builder
   PlayActionButton(size: number, iconSize: number) {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.active() && this.vm.state === 'loading') {
+      if (this.isLoading()) {
         LoadingProgress().width(iconSize + 2).height(iconSize + 2).color(Color.White)
-      } else if (this.active() && this.vm.state === 'playing') {
+      } else if (this.isPlaying()) {
         SymbolGlyph($r('sys.symbol.pause')).fontSize(iconSize).fontColor([Color.White])
-      } else if (this.active() && this.vm.state === 'error') {
+      } else if (this.isError()) {
         SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(iconSize).fontColor([Color.White])
       } else {
         SymbolGlyph($r('sys.symbol.play_fill')).fontSize(iconSize).fontColor([Color.White]).translate({ x: 1 })
@@ -183,16 +279,16 @@ export struct VoicePlayer {
     .width(size)
     .height(size)
     .borderRadius(size / 2)
-    .backgroundColor(this.active() && this.vm.state === 'error' ? AppTheme.DANGER_TEXT : AppTheme.ACCENT)
+    .backgroundColor(this.isError() ? AppTheme.DANGER_TEXT : AppTheme.ACCENT)
     .accessibilityText(this.actionText())
     .onClick(() => { this.togglePlay(); })
   }
 
   @Builder
   BubbleWaveIcon() {
-    if (this.active() && this.vm.state === 'loading') {
+    if (this.isLoading()) {
       LoadingProgress().width(15).height(15).color(AppTheme.TEXT_SUB)
-    } else if (this.active() && this.vm.state === 'error') {
+    } else if (this.isError()) {
       SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(14).fontColor([AppTheme.DANGER_TEXT])
     } else {
       Stack({ alignContent: Alignment.TopStart }) {
@@ -249,7 +345,7 @@ export struct VoicePlayer {
             this.dragging = true;
           } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
             this.dragging = false;
-            this.vm.seek(value);
+            this.seekTo(value);
           }
         })
       Text(formatVoiceSliderTime(this.progressMs(), this.durationMs()))

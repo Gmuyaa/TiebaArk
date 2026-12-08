@@ -17,7 +17,7 @@ const WAVE_PATTERN: number[] = [
   0.28, 0.84, 0.56, 0.25, 0.72, 0.44, 0.30, 0.60
 ];
 
-/** 未写入或无法识别的存储值回退滑块条，读取侧另行提示非法值。 */
+/** 未写入或无法识别的存储值回退进度条，读取侧另行提示非法值。 */
 export function normalizeVoicePlayerStyle(value: number): VoicePlayerStyle {
   if (value === VoicePlayerStyle.WAVEFORM) { return VoicePlayerStyle.WAVEFORM; }
   if (value === VoicePlayerStyle.BUBBLE) { return VoicePlayerStyle.BUBBLE; }
@@ -25,9 +25,9 @@ export function normalizeVoicePlayerStyle(value: number): VoicePlayerStyle {
 }
 
 export function voicePlayerStyleLabel(value: number): string {
-  if (value === VoicePlayerStyle.SLIDER) { return '滑块条'; }
-  if (value === VoicePlayerStyle.WAVEFORM) { return '波形条'; }
-  if (value === VoicePlayerStyle.BUBBLE) { return '气泡条'; }
+  if (value === VoicePlayerStyle.SLIDER) { return '进度条'; }
+  if (value === VoicePlayerStyle.WAVEFORM) { return '声波'; }
+  if (value === VoicePlayerStyle.BUBBLE) { return '气泡'; }
   return '未确认';
 }
 

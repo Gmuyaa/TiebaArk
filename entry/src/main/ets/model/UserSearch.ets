@@ -10,6 +10,10 @@ interface RawSearchUser {
   show_nickname?: string;
   portrait?: string;
   intro?: string;
+  user_growth_level?: number | string;
+  growth_level?: number | string;
+  level_id?: number | string;
+  level?: number | string;
 }
 interface RawUserSearchData {
   pn?: number | string;
@@ -45,6 +49,8 @@ export class UserSearchItem {
   avatar: string = '';
   name: string = '';
   intro: string = '';
+  /** 个人成长等级；接口未返回时为 -1，UI 不展示。 */
+  level: number = -1;
 
   key(): string { return this.id.length > 0 ? `uid:${this.id}` : `portrait:${this.portrait}`; }
 }
@@ -61,6 +67,22 @@ export class UserSearchParseResult {
   errorCode: number = -1;
   error: string = '搜人响应格式异常，请重试';
   data: UserSearchPage = new UserSearchPage();
+}
+
+function parseGrowthLevel(row: RawSearchUser): number {
+  const candidates: Array<number | string | undefined> = [
+    row.user_growth_level, row.growth_level, row.level_id, row.level
+  ];
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null) { continue; }
+    const text: string = String(raw).trim();
+    if (text.length === 0) { continue; }
+    const num: number = Number(text);
+    if (Number.isInteger(num) && num >= 0 && num <= 999) {
+      return num;
+    }
+  }
+  return -1;
 }
 
 function decimalUid(value: string | number | undefined): string {
@@ -110,6 +132,7 @@ export function parseUserSearch(json: string): UserSearchParseResult {
     if (item.portrait.length > 0) { seenPortraits.add(item.portrait); }
     item.avatar = portraitUrl(item.portrait);
     item.intro = cleanText(row.intro);
+    item.level = parseGrowthLevel(row);
     result.data.items.push(item);
   }
   if (rows.length > 0 && result.data.items.length === 0) { return result; }

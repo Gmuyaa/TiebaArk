@@ -3,7 +3,7 @@ import { MaterialMotionLayer } from './MaterialMotionLayer';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { materialManager } from '../common/material/MaterialManager';
 import { AppTheme } from '../theme/Theme';
-import { pressLight } from '../common/appearance/MotionPolicy';
+import { motionConfig, pressLight } from '../common/appearance/MotionPolicy';
 
 /** 文字或图标文字胶囊，沿用圆按钮的 ArkUI 优先官方材质通道。 */
 @ComponentV2
@@ -102,9 +102,14 @@ export struct GlassPillButton {
       .position({ x: -this.clipOutset, y: -this.clipOutset })
     }.width(this.pillWidth).height(this.pillHeight)
       .borderRadius(this.pillHeight / 2)
+      .clickEffect(!this.staticMaterial && this.active ? motionConfig.clickEffect(ClickEffectLevel.MIDDLE) : null)
       .onTouch((event: TouchEvent): void => {
-        if (event.type === TouchType.Down && this.active) { this.pressed = true; }
-        if (event.type === TouchType.Up || event.type === TouchType.Cancel) { this.pressed = false; }
+        if (event.type === TouchType.Down && this.active) {
+          this.pressed = true;
+        }
+        if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+          this.pressed = false;
+        }
       })
       .parallelGesture(TapGesture().onAction((): void => { if (this.active) { this.onTap(); } }))
   }

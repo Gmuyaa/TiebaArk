@@ -1,5 +1,6 @@
 /** 圆形头像组件，支持加载占位、失败回退与头像点击。 */
 import { AppTheme } from '../theme/Theme';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { authSession } from '../auth/AuthSession';
 import { avatarTrace, avatarImageLoadFor, AvatarImageLoad } from '../utils/AvatarTrace';
 import { ImageLoadStore, imageLoadStore } from '../common/appearance/ImageLoadStore';
@@ -142,6 +143,7 @@ export struct AvatarComponent {
     .width(this.avatarSize)
     .height(this.avatarSize)
     .borderRadius(this.avatarSize / 2)
+    .border({ width: 0.5, color: themeModeStore.isDark ? '#1AFFFFFF' : '#12000000' })
     .flexShrink(0)
   }
 }

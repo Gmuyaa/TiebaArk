@@ -1,4 +1,5 @@
 import { motionEdgeEffect } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
 import { PageState, ListFooter } from '../components/PageState';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
 /** 浏览历史、收藏、回复与帖子列表页面，共用列表布局与对应 VM。 */
@@ -6,10 +7,13 @@ import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpi
 import { common } from '@kit.AbilityKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { image } from '@kit.ImageKit';
-import { promptAction } from '@kit.ArkUI';
+import { ContainerReader, Size, promptAction } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AppTheme } from '../theme/Theme';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
+import {
+  containerFeedContentWidthVp, containerReadingMaxCapVp, containerReadingMaxWidth, resolveContainerWidthVp
+} from '../common/appearance/ContainerLayout';
 import { PageHeader } from '../components/PageHeader';
 import { GlassCircleButton } from '../components/GlassCircleButton';
 import { GlassPillButton } from '../components/GlassPillButton';
@@ -22,9 +26,12 @@ import { MyListParams, NavigationService } from '../navigation/AppNavigation';
 import { PostContentInline } from '../components/PostContentInline';
 import { POST_BODY_SIZE } from '../common/appearance/PostTypography';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
+import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
+import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { openContentPiece } from '../navigation/ContentNavigation';
 import { ContentPiece } from '../model/ThreadDetail';
 import { ThreadPreviewCard } from '../components/ThreadPreviewCard';
+import { FeedListCardShell } from '../components/FeedListCardShell';
 import {
   ImageLoadPolicy, ImageQuality, ViewerImage, feedPreviewSource, isGifFeedImage, viewerImagesForFeed
 } from '../model/ImageLoadPolicy';
@@ -35,7 +42,7 @@ import {
 } from '../utils/StaticGifFrame';
 import { ImageViewer } from '../components/ImageViewer';
 import { closeImageTransition } from '../components/ImageTransition';
-import { ThreadCardActionsVM, ThreadCardActionState } from '../viewmodel/ThreadCardActionsVM';
+import { ThreadCardActionsVM } from '../viewmodel/ThreadCardActionsVM';
 import { contentDeletionRevision } from '../viewmodel/ContentDeletionRevision';
 import { MyListItemDataSource, MyListRow, myListRowKey } from '../model/MyListItemDataSource';
 import { ListDataSource } from '../model/ListDataSource';
@@ -49,6 +56,9 @@ const FAVORITE_ACTION_INSET: number = 84;
 @ComponentV2
 export struct MyListPage {
   @Local pullRefreshDragging: boolean = false;
+  private threadRefreshHapticFired: boolean = false;
+  private favRefreshHapticFired: boolean = false;
+  private replyRefreshHapticFired: boolean = false;
   /** PageMap 注入的路由参数，唯一定义见 navigation/AppNavigation.ets 的 MyListParams */
   @Param routeParams: MyListParams | undefined = undefined;
   @Local vm: MyListVM = new MyListVM();
@@ -65,6 +75,8 @@ export struct MyListPage {
   private cardActions: ThreadCardActionsVM = new ThreadCardActionsVM();
   private deletionRevision: number = contentDeletionRevision();
   @Local pageVisible: boolean = false;
+  @Local private containerSize: Size = { width: 0, height: 0 };
+  @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
 
   private myListItemKey(item: MyListItem): string {
     if (this.vm.kind === 'reply') {
@@ -243,13 +255,29 @@ export struct MyListPage {
     return name.endsWith('吧') ? name : `${name}吧`;
   }
 
-  /** 空态文案：四种各不相同，说清"为什么空"而不是笼统的一句"暂无" */
+  private isFullBleed(): boolean {
+    return visualThemeStore.isPaper || feedCardStyleStore.isFullBleed;
+  }
+
+  private effectiveContainerWidth(): number {
+    return resolveContainerWidthVp(this.containerSize.width, windowBreakpoint.widthVp);
+  }
+
+  private feedContentWidth(): number {
+    const w: number = this.effectiveContainerWidth();
+    return containerFeedContentWidthVp(w, containerReadingMaxCapVp(w), this.isFullBleed(), visualThemeStore.isPaper);
+  }
+
+  /** 空态文案：五种各不相同，说清"为什么空"而不是笼统的一句"暂无" */
   private emptyText(): string {
     if (this.vm.kind === 'history') {
       return '还没有浏览记录，去看几个帖子就会出现在这里';
     }
     if (this.vm.kind === 'fav') {
       return '还没有收藏的帖子';
+    }
+    if (this.vm.kind === 'like') {
+      return '我的点赞列表暂未接入';
     }
     if (this.vm.kind === 'reply') {
       return '还没有发布过回复';
@@ -278,7 +306,7 @@ export struct MyListPage {
         .onClick(() => {
           this.getUIContext().getPromptAction().showDialog({
             title: '清空浏览历史',
-            message: '将删除本机的全部浏览记录，且无法恢复。',
+            message: '将删除本机的全部浏览记录与进吧足迹，且无法恢复。',
             buttons: [
               { text: '取消', color: AppTheme.TEXT_SUB },
               { text: '清空', color: AppTheme.ACCENT_DARK }
@@ -298,73 +326,96 @@ export struct MyListPage {
   @Builder
   PullHeader() { PullRefreshHeader({ active: this.refreshing || this.pullRefreshDragging }) }
 
+  private handleRefreshState(state: RefreshStatus, fired: boolean): boolean {
+    this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+    if (state === RefreshStatus.OverDrag) {
+      if (!fired) {
+        haptics.refreshThreshold();
+      }
+      return true;
+    }
+    return false;
+  }
+
   build() {
 
     HdsNavDestination() {
-      Stack() {
-      Column() {
-        // ── 页头：返回 + 标题（+ 历史页的"清空"）──
-        PageHeader({ title: this.headerTitle(),
-          closeLabel: this.vm.managing ? (this.vm.removing ? '停止取消收藏' : '退出多选') : '',
-          onBack: (): void => { this.goBack(); },
-          actions: (): void => { this.HeaderActions(); } })
-
-      if (this.vm.kind === 'fav') {
-        this.FavoritesBody()
-      } else if (this.vm.kind === 'reply') {
-        this.ReplyBody()
-      } else if (this.vm.kind === 'thread') {
-        this.ThreadBody()
-      } else if (this.vm.loading && !this.vm.loadedOnce) {
-        PageState({ fillRemaining: true, loading: true, message: '正在加载…' }).layoutWeight(1)
-      } else if (this.vm.errorText.length > 0) {
-        PageState({ fillRemaining: true, title: '加载失败', message: this.vm.errorText, actionLabel: '重试',
-          onAction: (): void => { void this.vm.load(this.hostContext()); } }).layoutWeight(1)
-      } else if (this.vm.items.length === 0) {
-        PageState({ fillRemaining: true, message: this.emptyText() }).layoutWeight(1)
-      } else {
-        List() {
-          LazyForEach(this.listSource, (item: MyListItem) => {
-            ListItem() {
-              this.CardItem(item)
-            }
-            .margin({ left: 12, right: 12, top: 5, bottom: 5 })
-          }, (item: MyListItem) => this.myListItemKey(item))
-        }
-        .width('100%')
-        .constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
-        .alignSelf(ItemAlign.Center)
-        .layoutWeight(1)
-        .cachedCount(3)
-        .backgroundColor(AppTheme.BG)
-        .edgeEffect(motionEdgeEffect())
-      }
-    }
-    .width('100%')
-    .height('100%')
-    .padding({ top: this.statusBarH })
-    .backgroundColor(AppTheme.BG)
-      if (this.vm.managing) {
-        Row() {
-          GlassCircleButton({ symbol: $r('sys.symbol.trash'), iconWeight: FontWeight.Regular,
-            accessibilityLabel: '取消所选收藏', diameter: 56, iconSize: 24, slot: MaterialSlot.BOTTOM_BAR,
-            onTap: (): void => { this.confirmRemoveFavorites(); } })
-            .enabled(this.canRemoveFavorites()).opacity(this.canRemoveFavorites() ? 1 : 0.4)
-        }.width('100%').justifyContent(FlexAlign.Center).hitTestBehavior(HitTestMode.Transparent)
-          .position({ x: 0, y: '100%' }).translate({ y: -FAVORITE_ACTION_INSET })
-      }
-      if (this.favoriteResult.length > 0) {
+      ContainerReader({
+        size: this.containerSize!!,
+        widthBreakpoint: this.containerWidthBp!!
+      }) {
+        Stack() {
         Column() {
-          Blank()
-          GlassToast({ message: this.favoriteResult })
-        }.width('100%').height('100%').clip(false).hitTestBehavior(HitTestMode.None)
-          .padding({ left: 16, right: 16, bottom: this.vm.managing ? FAVORITE_ACTION_INSET + 12 : AppTheme.BAR_SAFE_H + 16 })
+          // ── 页头：返回 + 标题（+ 历史页的"清空"）──
+          PageHeader({ title: this.headerTitle(),
+            closeLabel: this.vm.managing ? (this.vm.removing ? '停止取消收藏' : '退出多选') : '',
+            onBack: (): void => { this.goBack(); },
+            actions: (): void => { this.HeaderActions(); } })
+
+        if (this.vm.kind === 'fav') {
+          this.FavoritesBody()
+        } else if (this.vm.kind === 'reply') {
+          this.ReplyBody()
+        } else if (this.vm.kind === 'thread') {
+          this.ThreadBody()
+        } else if (this.vm.loading && !this.vm.loadedOnce) {
+          PageState({ fillRemaining: true, loading: true, message: '正在加载…' }).layoutWeight(1)
+        } else if (this.vm.errorText.length > 0) {
+          PageState({ fillRemaining: true, title: '加载失败', message: this.vm.errorText, actionLabel: '重试',
+            onAction: (): void => { void this.vm.load(this.hostContext()); } }).layoutWeight(1)
+        } else if (this.vm.items.length === 0) {
+          PageState({ fillRemaining: true, message: this.emptyText() }).layoutWeight(1)
+        } else {
+          List({ space: this.isFullBleed() ? 0 : ThreadCardLayout.LIST_GAP }) {
+            LazyForEach(this.listSource, (item: MyListItem) => {
+              ListItem() {
+                this.CardItem(item)
+              }
+            }, (item: MyListItem) => this.myListItemKey(item))
+          }
+          .padding({
+            left: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+            right: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+            top: this.isFullBleed() ? 0 : 8
+          })
+          .width('100%')
+          .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
+          .alignSelf(ItemAlign.Center)
+          .layoutWeight(1)
+          .cachedCount(3)
+          .backgroundColor(AppTheme.BG)
+          .edgeEffect(motionEdgeEffect())
+        }
       }
-      if (this.viewerImages.length > 0) {
-        ImageViewer({ imageUrls: this.viewerImages, images: this.viewerItems, initialIndex: this.viewerIndex,
-          onClose: (): void => { this.viewerImages = []; this.viewerItems = []; } })
+      .width('100%')
+      .height('100%')
+      .padding({ top: this.statusBarH })
+      .backgroundColor(AppTheme.BG)
+        if (this.vm.managing) {
+          Row() {
+            GlassCircleButton({ symbol: $r('sys.symbol.trash'), iconWeight: FontWeight.Regular,
+              accessibilityLabel: '取消所选收藏', diameter: 56, iconSize: 24, slot: MaterialSlot.BOTTOM_BAR,
+              onTap: (): void => { this.confirmRemoveFavorites(); } })
+              .enabled(this.canRemoveFavorites()).opacity(this.canRemoveFavorites() ? 1 : 0.4)
+          }.width('100%').justifyContent(FlexAlign.Center).hitTestBehavior(HitTestMode.Transparent)
+            .position({ x: 0, y: '100%' }).translate({ y: -FAVORITE_ACTION_INSET })
+        }
+        if (this.favoriteResult.length > 0) {
+          Column() {
+            Blank()
+            GlassToast({ message: this.favoriteResult })
+          }.width('100%').height('100%').clip(false).hitTestBehavior(HitTestMode.None)
+            .padding({ left: 16, right: 16, bottom: this.vm.managing ? FAVORITE_ACTION_INSET + 12 : AppTheme.BAR_SAFE_H + 16 })
+        }
+        if (this.viewerImages.length > 0) {
+          ImageViewer({ imageUrls: this.viewerImages, images: this.viewerItems, initialIndex: this.viewerIndex,
+            onClose: (): void => { this.viewerImages = []; this.viewerItems = []; } })
+        }
+        }.width('100%').height('100%')
       }
-      }.width('100%').height('100%')
+      .breakpointConfig({ width: [600, 840] })
+      .width('100%')
+      .height('100%')
     }
     // 本页页头完全由内容自绘（GlassBackButton + 标题在页面流内），绝不显示 HDS 默认标题栏
     .hideTitleBar(true)
@@ -396,11 +447,15 @@ export struct MyListPage {
             PageState({ compact: true, message: this.vm.errorText, actionLabel: '重试',
               onAction: (): void => { void this.vm.load(this.hostContext()); } })
           }
-          List({ space: ThreadCardLayout.LIST_GAP }) {
+          List({ space: feedCardStyleStore.isFullBleed || visualThemeStore.isPaper ? 0 : ThreadCardLayout.LIST_GAP }) {
             LazyForEach(this.listSource, (item: MyListItem) => {
               ListItem() { this.ThreadCard(item) }
             }, (item: MyListItem) => this.myListItemKey(item))
-          }.padding({ left: 12, right: 12, top: 8 }).width('100%').constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
+          }.padding({
+            left: feedCardStyleStore.isFullBleed || visualThemeStore.isPaper ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+            right: feedCardStyleStore.isFullBleed || visualThemeStore.isPaper ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+            top: feedCardStyleStore.isFullBleed || visualThemeStore.isPaper ? 0 : 8
+          }).width('100%').constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
             .alignSelf(ItemAlign.Center).layoutWeight(1)
             .cachedCount(3)
             .edgeEffect(motionEdgeEffect())
@@ -408,7 +463,7 @@ export struct MyListPage {
       }.width('100%').height('100%')
     }.refreshOffset(PULL_REFRESH_OFFSET)
       .onStateChange((state: RefreshStatus) => {
-        this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+        this.threadRefreshHapticFired = this.handleRefreshState(state, this.threadRefreshHapticFired);
       }).width('100%').layoutWeight(1).onRefreshing(() => {
         this.vm.load(this.hostContext()).finally(() => { this.refreshing = false; });
       })
@@ -417,6 +472,8 @@ export struct MyListPage {
   @Builder
   ThreadCard(item: MyListItem) {
     ThreadPreviewCard({
+      tid: item.tid,
+      contentWidthHint: this.feedContentWidth(),
       forumIdentity: true, forumName: item.forumName, forumAvatar: item.forumAvatar,
       postedTime: item.postedTime, title: item.title, summary: item.content, contentPieces: item.pieces,
       headerStatus: item.hideFromProfile ? HIDE_FROM_PROFILE_LABEL : '公开',
@@ -431,8 +488,8 @@ export struct MyListPage {
         NavigationService.openThreadDetail({ tid: item.tid, forumName: item.forumName,
           replyCount: item.replyCount, openComments: true });
       },
-      onToggleLike: (state: ThreadCardActionState): void => {
-        void this.cardActions.toggleLike(state, this.hostContext(), item.tid, item.forumName)
+      onToggleLike: (): void => {
+        void this.cardActions.toggleLike(this.hostContext(), item.tid, item.agreeCount)
           .then((message: string): void => { this.showActionResult(message); });
       },
       onShare: (): void => {
@@ -463,7 +520,7 @@ export struct MyListPage {
               PageState({ compact: true, message: '刷新失败，正在显示上次数据', actionLabel: '重试',
                 onAction: (): void => { void this.vm.load(this.hostContext()); } })
             }
-            List({ space: 10 }) {
+            List({ space: this.isFullBleed() ? 0 : ThreadCardLayout.LIST_GAP }) {
               LazyForEach(this.favSource, (item: MyListRow) => {
                 ListItem() { this.FavoriteRow(item as MyListItem) }
               }, (item: MyListRow): string => myListRowKey(item))
@@ -474,7 +531,11 @@ export struct MyListPage {
               if (this.vm.managing) {
                 ListItem() { Row().height(FAVORITE_ACTION_INSET).width('100%') }
               }
-            }.padding({ left: 12, right: 12, top: 8 }).width('100%').constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
+            }.padding({
+              left: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+              right: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+              top: this.isFullBleed() ? 0 : 8
+            }).width('100%').constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
               .alignSelf(ItemAlign.Center).layoutWeight(1)
               .cachedCount(2).edgeEffect(motionEdgeEffect()).onReachEnd(() => {
                 if (this.vm.pagingError.length === 0) { this.vm.loadMore(this.hostContext()); }
@@ -483,7 +544,7 @@ export struct MyListPage {
         }.width('100%').height('100%')
       }.refreshOffset(PULL_REFRESH_OFFSET)
         .onStateChange((state: RefreshStatus) => {
-          this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+          this.favRefreshHapticFired = this.handleRefreshState(state, this.favRefreshHapticFired);
         }).width('100%').layoutWeight(1).onRefreshing(() => {
         this.vm.load(this.hostContext()).finally(() => { this.refreshing = false; });
       })
@@ -492,19 +553,32 @@ export struct MyListPage {
 
   @Builder
   FavoriteRow(item: MyListItem) {
-    Row() {
-      Column() { this.CardItem(item) }.layoutWeight(1)
+    FeedListCardShell({
+      onTap: (): void => {
+        if (this.vm.managing) { this.vm.toggleSelected(item.tid); }
+        else { this.openThread(item); }
+      },
+      content: (): void => { this.FavoriteRowBody(item); }
+    })
+  }
+
+  @Builder
+  FavoriteRowBody(item: MyListItem) {
+    Row({ space: 10 }) {
+      Column() { this.CardItemBody(item) }.layoutWeight(1)
       if (this.vm.managing) {
         Checkbox().select(this.vm.isSelected(item.tid)).width(20).height(20)
           .selectedColor(AppTheme.ACCENT).unselectedColor(AppTheme.TEXT_MUTED)
           .mark({ strokeColor: AppTheme.ON_ACCENT })
-          .margin({ left: 4, right: 16 }).enabled(!this.vm.removing)
+          .margin({ left: 2, right: 2 }).enabled(!this.vm.removing)
           .accessibilityText(`选择${item.title}`)
           .onChange((selected: boolean) => {
             if (selected !== this.vm.isSelected(item.tid)) { this.vm.toggleSelected(item.tid); }
           })
       }
-    }.width('100%').backgroundColor(AppTheme.CARD).borderRadius(AppTheme.CARD_RADIUS)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -522,7 +596,7 @@ export struct MyListPage {
             PageState({ compact: true, message: '刷新失败，正在显示上次数据', actionLabel: '重试',
               onAction: (): void => { void this.vm.load(this.hostContext()); } })
           }
-          List({ space: 10 }) {
+          List({ space: this.isFullBleed() ? 0 : ThreadCardLayout.LIST_GAP }) {
             LazyForEach(this.listSource, (item: MyListItem) => {
               ListItem() { this.ReplyCard(item) }
             }, (item: MyListItem) => this.myListItemKey(item))
@@ -531,7 +605,11 @@ export struct MyListPage {
               onRetry: (): void => { void this.vm.loadMore(this.hostContext()); } })
             }
           }
-          .padding({ left: 12, right: 12, top: 8 }).width('100%').constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
+          .padding({
+            left: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+            right: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+            top: this.isFullBleed() ? 0 : 8
+          }).width('100%').constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
           .alignSelf(ItemAlign.Center).layoutWeight(1)
           .cachedCount(3)
           .edgeEffect(motionEdgeEffect())
@@ -545,7 +623,7 @@ export struct MyListPage {
       .width('100%').height('100%')
     }.refreshOffset(PULL_REFRESH_OFFSET)
         .onStateChange((state: RefreshStatus) => {
-          this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+          this.replyRefreshHapticFired = this.handleRefreshState(state, this.replyRefreshHapticFired);
         })
     .width('100%').layoutWeight(1)
     .onRefreshing(() => {
@@ -555,6 +633,14 @@ export struct MyListPage {
 
   @Builder
   ReplyCard(item: MyListItem) {
+    FeedListCardShell({
+      onTap: (): void => { this.openThread(item); },
+      content: (): void => { this.ReplyCardBody(item); }
+    })
+  }
+
+  @Builder
+  ReplyCardBody(item: MyListItem) {
     Column({ space: 12 }) {
       Row({ space: 6 }) {
         SymbolGlyph($r('sys.symbol.message')).fontSize(14).fontColor([AppTheme.ACCENT_DARK])
@@ -562,7 +648,7 @@ export struct MyListPage {
           .fontSize(12).fontColor(AppTheme.ACCENT_DARK)
         Blank()
         if (item.meta.length > 0) {
-          Text(item.meta).fontSize(12).fontColor(AppTheme.TEXT_MUTED)
+          Text(item.meta).fontSize(12).fontColor(AppTheme.TEXT_MUTED).fontFeature('"tnum" 1')
         }
       }
       .width('100%')
@@ -582,7 +668,6 @@ export struct MyListPage {
           .fontSize(13).fontColor(AppTheme.TEXT_SUB).maxLines(2).lineHeight(19)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         Row({ space: 6 }) {
-
           if (item.forumAvatar.length > 0 || item.forumName.length > 0) {
             ForumAvatarImage({ url: item.forumAvatar, forumName: item.forumName,
               avatarSize: 18, radius: forumAvatarRadius(18), fontSize: 10,
@@ -600,15 +685,27 @@ export struct MyListPage {
         }
         .width('100%')
       }
-      .width('100%').padding(10).backgroundColor(AppTheme.BG).borderRadius(8)
+      .width('100%').padding(10)
+      .backgroundColor(this.isFullBleed() ? AppTheme.SURFACE_MUTED : AppTheme.BG)
+      .borderRadius(8)
     }
-    .alignItems(HorizontalAlign.Start).width('100%').padding(14)
-    .backgroundColor(AppTheme.CARD).borderRadius(AppTheme.CARD_RADIUS)
-    .onClick(() => { this.openThread(item); })
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
   }
 
   @Builder
   CardItem(item: MyListItem) {
+    FeedListCardShell({
+      onTap: (): void => {
+        if (this.vm.managing) { this.vm.toggleSelected(item.tid); }
+        else { this.openThread(item); }
+      },
+      content: (): void => { this.CardItemBody(item); }
+    })
+  }
+
+  @Builder
+  CardItemBody(item: MyListItem) {
     Row({ space: 12 }) {
       // ── 左列：标题在上、吧信息钉在底 ──
       // ⚠️ 不能用 Blank() 撑开：constraintSize 的 minHeight 不参与子节点测量，
@@ -660,14 +757,7 @@ export struct MyListPage {
       }
     }
     .width('100%')
-    .padding(12)
     .alignItems(VerticalAlign.Center)
-    .backgroundColor(AppTheme.CARD)
-    .borderRadius(AppTheme.CARD_RADIUS)
-    .onClick(() => {
-      if (this.vm.managing) { this.vm.toggleSelected(item.tid); }
-      else { this.openThread(item); }
-    })
   }
 }
 

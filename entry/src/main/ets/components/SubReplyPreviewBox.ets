@@ -6,7 +6,8 @@
 
 import { SubPostItem } from '../model/ThreadDetail';
 import { DetailTheme } from '../theme/Theme';
-import { SUB_REPLY_BODY_SIZE, SUB_REPLY_PREVIEW_LINE_HEIGHT } from '../common/appearance/PostTypography';
+import { SUB_REPLY_PREVIEW_LINE_HEIGHT } from '../common/appearance/PostTypography';
+import { motionConfig } from '../common/appearance/MotionPolicy';
 import { SubReplyPreviewItem } from './SubReplyPreviewItem';
 import { CommentActionHost } from './CommentActionHost';
 import { subCommentTarget } from '../model/CommentAction';
@@ -31,6 +32,8 @@ export struct SubReplyPreviewBox {
   @Param loading: boolean = false;
   /** 首页加载失败提示；为空表示没有失败 */
   @Param errorText: string = '';
+  /** 方案 B 一楼一卡模式：脱壳防套娃，改用顶部分割细线 + 左侧竖导轨附着在卡片内。 */
+  @Param attachedRail: boolean = false;
   @Event onOpenDetail: () => void = (): void => {};
   @Event onRetry: () => void = (): void => {};
   @Event onViewImage: (url: string) => void = (): void => {};
@@ -60,54 +63,90 @@ export struct SubReplyPreviewBox {
     SubReplyPreviewItem({ sub: sub, onViewImage: this.onViewImage })
   }
 
-  build() {
-    Column({ space: PREVIEW_ROW_GAP }) {
-      if (this.loading && this.subPosts.length === 0) {
-        Text('正在加载回复…')
-          .fontSize(13)
-          .fontColor(DetailTheme.TEXT_SUB)
-          .width('100%')
-      } else if (this.errorText.length > 0 && this.subPosts.length === 0) {
-        Text(this.errorText)
-          .fontSize(12)
-          .fontColor(DetailTheme.ERROR)
-          .width('100%')
-        Text('重试')
-          .fontSize(13)
-          .fontColor(DetailTheme.ACCENT_DARK)
-          .onClick(() => {
-            this.onRetry();
-          })
-      } else {
-        Column({ space: PREVIEW_ROW_GAP }) {
-          ForEach(this.previewItems(), (sub: SubPostItem) => {
+  @Builder
+  PreviewBody() {
+    if (this.loading && this.subPosts.length === 0) {
+      Text('正在加载回复…')
+        .fontSize(13)
+        .fontColor(DetailTheme.TEXT_SUB)
+        .width('100%')
+    } else if (this.errorText.length > 0 && this.subPosts.length === 0) {
+      Text(this.errorText)
+        .fontSize(12)
+        .fontColor(DetailTheme.ERROR)
+        .width('100%')
+      Text('重试')
+        .fontSize(13)
+        .fontColor(DetailTheme.ACCENT_DARK)
+        .onClick(() => {
+          this.onRetry();
+        })
+    } else {
+      Column({ space: PREVIEW_ROW_GAP }) {
+        ForEach(this.previewItems(), (sub: SubPostItem) => {
+          Column() {
             CommentActionHost({ target: subCommentTarget(sub, this.tid, this.parentPid, this.threadTitle),
               canDelete: this.canDeleteSub(sub), deletePending: this.deletePending,
               onDelete: (): void => { this.onDeleteSub(sub); },
               content: (): void => { this.PreviewContent(sub); } })
-          }, (sub: SubPostItem) => `${sub.pid}:${sub.isThreadAuthor ? 1 : 0}:${sub.replyToIsThreadAuthor ? 1 : 0}:${sub.author.displayName}:${sub.replyToName}`)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .transition(motionConfig.subReplyTransition())
+        }, (sub: SubPostItem) => `${sub.pid}:${sub.isThreadAuthor ? 1 : 0}:${sub.replyToIsThreadAuthor ? 1 : 0}:${sub.author.displayName}:${sub.replyToName}`)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .transition(motionConfig.subReplyTransition())
+
+      if (this.shouldShowEntry()) {
+        Text(`查看 ${this.totalForEntry()} 条回复 ›`)
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Medium)
+          .lineHeight(SUB_REPLY_PREVIEW_LINE_HEIGHT)
+          .fontFeature('"tnum" 1')
+          .fontColor(DetailTheme.ACCENT)
+          .width('100%')
+          // 原8vp间隔与额外2vp均保留2/3，合成约6.67vp。
+          .margin({ top: 2 * 2 / 3 })
+      }
+    }
+  }
+
+  build() {
+    if (this.attachedRail) {
+      Column() {
+        Divider()
+          .strokeWidth(0.5)
+          .color(DetailTheme.DIVIDER)
+        Column({ space: PREVIEW_ROW_GAP }) {
+          this.PreviewBody();
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
-
-        if (this.shouldShowEntry()) {
-          Text(`查看 ${this.totalForEntry()} 条回复 ›`)
-            .fontSize(SUB_REPLY_BODY_SIZE)
-            .lineHeight(SUB_REPLY_PREVIEW_LINE_HEIGHT)
-            .fontColor(DetailTheme.SUB_REPLY_NAME)
-            .width('100%')
-            // 原8vp间隔与额外2vp均保留2/3，合成约6.67vp。
-            .margin({ top: 2 * 2 / 3 })
-        }
+        .padding({ left: 10 })
+        .margin({ top: 9 })
+        .border({ width: { left: 2 }, color: DetailTheme.DIVIDER })
       }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .transition(motionConfig.subReplyTransition())
+      .onClick(() => {
+        this.onOpenDetail();
+      })
+    } else {
+      Column({ space: PREVIEW_ROW_GAP }) {
+        this.PreviewBody();
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(10)
+      .borderRadius(10)
+      .backgroundColor(DetailTheme.SUB_REPLY_BACKGROUND)
+      .transition(motionConfig.subReplyTransition())
+      .onClick(() => {
+        this.onOpenDetail();
+      })
     }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-    .borderRadius(9)
-    .backgroundColor(DetailTheme.SUB_REPLY_BACKGROUND)
-    .onClick(() => {
-      this.onOpenDetail();
-    })
   }
 }

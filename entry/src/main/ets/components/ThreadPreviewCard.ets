@@ -1,23 +1,40 @@
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
-import { ThreadCardActionState } from '../viewmodel/ThreadCardActionsVM';
+import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
+import { threadLikeStore } from '../viewmodel/ThreadLikeStore';
+import { PostLikeButton } from './PostLikeButton';
 import { AppTheme } from '../theme/Theme';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { PaperLayout } from '../common/appearance/VisualTheme';
-import { ContentPiece } from '../model/ThreadDetail';
+import { ContentKind, ContentPiece } from '../model/ThreadDetail';
+import { emojiSrc } from '../common/emoji/EmojiSrc';
+import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
+import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
+import { HighlightSegment, splitHighlightSegments } from '../utils/SearchFormat';
 import { ThreadPreviewImages } from './ThreadPreviewImages';
 import { ForumAvatarImage, forumAvatarRadius } from './ForumAvatarImage';
 import { AvatarComponent } from './AvatarComponent';
 import { PostContentInline } from './PostContentInline';
 import { TaggedThreadText } from './TaggedThreadText';
+import { materialAdapter } from '../common/material/MaterialAdapter';
 import { materialManager } from '../common/material/MaterialManager';
 import { MaterialSlot } from '../common/material/MaterialConfig';
-import { popupMotion } from '../common/appearance/MotionPolicy';
+import {
+  motionConfig, popupMotion
+} from '../common/appearance/MotionPolicy';
 import { hdsEffect } from '@kit.UIDesignKit';
+
+interface HighlightRichPiece {
+  emojiUrl: string;
+  text: string;
+  matched: boolean;
+}
 
 /** 标准帖子卡：页面传入展示值与动作，组件不发请求、不执行导航。 */
 @ReusableV2
 @ComponentV2
 export struct ThreadPreviewCard {
+  @Param tid: number = 0;
   @Param authorName: string = '';
   @Param authorAvatar: string = '';
   @Param forumName: string = '';
@@ -39,17 +56,22 @@ export struct ThreadPreviewCard {
   @Param originImages: string[] = [];
   /** 图片排布偏好仅由指定的信息流入口启用。 */
   @Param useImageLayoutPreference: boolean = false;
+  @Param contentWidthHint: number = 0;
   @Param isTop: boolean = false;
   @Param isGood: boolean = false;
   @Param isHelp: boolean = false;
+  /** 搜索结果高亮关键词；空串走默认渲染，零额外开销。 */
+  @Param highlightQuery: string = '';
+  /** 搜索回复结果角标；为 true 时在标题前渲染轻量「回」胶囊。 */
+  @Param replyBadge: boolean = false;
   /**
    * 点光源受光类型（`PointLightIlluminatedType`），默认 NONE = 不受光。官方语义：受光端只写 `illuminatedType`，
    * 光源由别处的 `pointLight({ options })` 提供。默认必须是 NONE —— 本组件有 6 处调用，只有首页入口显式开启。
    * 约束：受光组件若设置了 border 的颜色和宽度，会覆盖掉点光源效果。
    */
   @Param litType: hdsEffect.PointLightIlluminatedType = hdsEffect.PointLightIlluminatedType.NONE;
-  @Local actionState: ThreadCardActionState = new ThreadCardActionState();
-  @Event onToggleLike: (state: ThreadCardActionState) => void = (_state: ThreadCardActionState): void => {};
+  @Local private reuseEpoch: number = 0;
+  @Event onToggleLike: () => void = (): void => {};
   @Event onOpenComments: () => void = (): void => {};
   @Event onShare: () => void = (): void => {};
   @Param agreeCount: number = 0;
@@ -65,7 +87,19 @@ export struct ThreadPreviewCard {
   @Event onOpenImage: (index: number) => void = (_index: number): void => {};
 
   aboutToReuse(): void {
-    this.actionState = new ThreadCardActionState();
+    this.reuseEpoch += 1;
+  }
+
+  private metricText(label: string): string {
+    const count: number = this.metricCount(label);
+    return count < 0 ? '—' : `${count}`;
+  }
+
+  private cardVisualEffect(): VisualEffect {
+    if (this.litType !== hdsEffect.PointLightIlluminatedType.NONE && materialAdapter.ambientLightEnabled()) {
+      return new hdsEffect.HdsEffectBuilder().pointLight({ illuminatedType: this.litType }).buildEffect();
+    }
+    return new hdsEffect.HdsEffectBuilder().buildEffect();
   }
 
   /** 复用正文解析器识别列表摘要里的官方表情编码。 */
@@ -82,45 +116,49 @@ export struct ThreadPreviewCard {
   }
 
   private metricCount(label: string): number {
-    if (label === '赞') { return this.actionState?.count(this.agreeCount) ?? this.agreeCount; }
     return label === '评论' ? this.replyCount : this.shareCount;
   }
 
   private activateMetric(label: string): void {
-    if (label === '赞') {
-      if (!this.actionState?.isPreparing()) { this.onToggleLike(this.actionState); }
-    } else if (label === '评论') { this.onOpenComments(); }
+    if (label === '评论') { this.onOpenComments(); }
     else { this.onShare(); }
   }
 
-  private metricColor(label: string): ResourceColor {
-    const liked: boolean = label === '赞' && (this.actionState?.liked() ?? false);
-    if (!visualThemeStore.isPaper) { return liked ? AppTheme.ACCENT : AppTheme.TEXT_SUB; }
-    if (liked) { return AppTheme.EMPHASIS; }
-    return AppTheme.TEXT_SUB;
+  private inactiveMetricColor(): ResourceColor {
+    return visualThemeStore.isPaper ? AppTheme.TEXT_SUB : AppTheme.TEXT_MUTED;
+  }
+
+  private activeLikeColor(): ResourceColor {
+    return visualThemeStore.isPaper ? AppTheme.EMPHASIS : AppTheme.ACCENT;
   }
 
   /** 独立动作读取稳定观察态，避免在列表复用时捕获旧计数。 */
   @Builder
   Metric(icon: Resource, label: string) {
     Row({ space: ThreadCardLayout.METRIC_ITEM_GAP }) {
-      if (label === '赞' && this.actionState?.isPreparing()) {
-        LoadingProgress().width(ThreadCardLayout.METRIC_ICON_SIZE).height(ThreadCardLayout.METRIC_ICON_SIZE)
-      } else {
-        SymbolGlyph(label === '赞' && this.actionState?.liked() ? $r('sys.symbol.hand_thumbsup_fill') : icon)
-          .fontSize(ThreadCardLayout.METRIC_ICON_SIZE).maxFontScale(1)
-          .fontColor([this.metricColor(label)])
+      SymbolGlyph(icon)
+        .fontSize(ThreadCardLayout.METRIC_ICON_SIZE).maxFontScale(1)
+        .fontColor([this.inactiveMetricColor()])
+      if (label !== '分享' || this.metricCount(label) !== 0) {
+        Text(this.metricText(label)).fontSize(ThreadCardLayout.METRIC_TEXT_SIZE)
+          .lineHeight('15fp')
+          .fontFeature('"tnum" 1')
+          .fontColor(this.inactiveMetricColor())
       }
-      Text(this.metricCount(label) < 0 ? '—' : `${this.metricCount(label)}`).fontSize(ThreadCardLayout.METRIC_TEXT_SIZE)
-        .fontColor(this.metricColor(label))
     }
-    .layoutWeight(1).justifyContent(FlexAlign.Center)
+    .constraintSize({ minWidth: 44 })
+    .justifyContent(label === '分享' ? FlexAlign.End : FlexAlign.Start)
     // 留白放在操作项自身而非外层容器：避免加 minHeight 叠加多余空白，同时保持内容底边到卡片底边的完整点击区。
-    .padding({ top: ThreadCardLayout.SECTION_GAP, bottom: ThreadCardLayout.BOTTOM_PADDING })
+    .padding({ top: ThreadCardLayout.SECTION_GAP, bottom: this.bottomPadding(), left: 4, right: 6 })
+    .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
     .accessibilityGroup(true)
-    .id(label === '赞' ? 'thread-card-like' : (label === '评论' ? 'thread-card-comment' : 'thread-card-share'))
-    .accessibilityText(`${label === '赞' && this.actionState?.liked() ? '取消点赞' : label} ${this.metricCount(label) < 0 ? '数量未知' : this.metricCount(label)}`)
-    .onClick(() => { this.activateMetric(label); })
+    .id(label === '评论' ? 'thread-card-comment' : 'thread-card-share')
+    .accessibilityText(label === '分享' && this.metricCount(label) === 0
+      ? '分享'
+      : `${label} ${this.metricCount(label) < 0 ? '数量未知' : this.metricCount(label)}`)
+    .onClick(() => {
+      this.activateMetric(label);
+    })
   }
 
   private openAuthor(): void {
@@ -128,6 +166,66 @@ export struct ThreadPreviewCard {
   }
   private openForum(): void {
     if (this.canOpenForum) { this.onOpenForum(); } else { this.onOpenThread(); }
+  }
+
+  private isFullBleed(): boolean {
+    return visualThemeStore.isPaper || feedCardStyleStore.isFullBleed;
+  }
+
+  private sidePadding(): number {
+    return this.isFullBleed() && !visualThemeStore.isPaper
+      ? ThreadCardLayout.FULL_BLEED_SIDE_PADDING : ThreadCardLayout.SIDE_PADDING;
+  }
+
+  private topPadding(): number {
+    return this.isFullBleed() && !visualThemeStore.isPaper
+      ? ThreadCardLayout.FULL_BLEED_TOP_PADDING : ThreadCardLayout.TOP_PADDING;
+  }
+
+  private bottomPadding(): number {
+    return this.isFullBleed() && !visualThemeStore.isPaper
+      ? ThreadCardLayout.FULL_BLEED_BOTTOM_PADDING : ThreadCardLayout.BOTTOM_PADDING;
+  }
+
+  private fullBleedDividerColor(): ResourceColor {
+    return themeModeStore.isDark ? '#18FFFFFF' : '#14000000';
+  }
+
+  private surfaceBackground(): ResourceColor {
+    return !visualThemeStore.isPaper && feedCardStyleStore.isFullBleed ? AppTheme.BG : AppTheme.CARD;
+  }
+
+  private hasPrimaryTitle(): boolean {
+    return this.title.length > 0 || this.replyBadge || this.isTop || this.isGood || this.isHelp;
+  }
+
+  private fontRatio(): number {
+    return fontSizeScaleOf(fontScaleStore.pref, fontScaleStore.systemScale, fontScaleStore.customSize);
+  }
+
+  private titleSize(): number {
+    return visualThemeStore.isPaper ? PaperLayout.CARD_TITLE_SIZE : ThreadCardLayout.TITLE_SIZE;
+  }
+
+  private titleLine(): number {
+    return visualThemeStore.isPaper ? PaperLayout.CARD_TITLE_LINE : ThreadCardLayout.TITLE_LINE;
+  }
+
+  private highlightedRichPieces(text: string): HighlightRichPiece[] {
+    const pieces: ContentPiece[] = ContentPiece.listFromRaw([{ type: 0, text: text.length > 0 ? text : '\u200b' }]);
+    const result: HighlightRichPiece[] = [];
+    for (let i = 0; i < pieces.length; i++) {
+      const piece: ContentPiece = pieces[i];
+      if (piece.kind === ContentKind.EMOJI && piece.emojiUrl.length > 0) {
+        result.push({ emojiUrl: piece.emojiUrl, text: '', matched: false });
+      } else {
+        const segments: HighlightSegment[] = splitHighlightSegments(piece.text, this.highlightQuery);
+        for (let j = 0; j < segments.length; j++) {
+          result.push({ emojiUrl: '', text: segments[j].text, matched: segments[j].matched });
+        }
+      }
+    }
+    return result;
   }
 
   @Builder
@@ -147,7 +245,7 @@ export struct ThreadPreviewCard {
             // SDK没有裸横向三点符号，复用官方圆点组合，避免文字字体的基线偏移。
             Row() {
               ForEach([0, 1, 2], (_index: number) => {
-                SymbolGlyph($r('sys.symbol.dot')).fontSize(8).maxFontScale(1).fontColor([AppTheme.TEXT_SUB])
+                SymbolGlyph($r('sys.symbol.dot')).fontSize(8).maxFontScale(1).fontColor([AppTheme.TEXT_MUTED])
               })
             }.width(32).height(24).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
               .responseRegion({ x: -8, y: -12, width: 48, height: 48 })
@@ -162,100 +260,179 @@ export struct ThreadPreviewCard {
 
   @Builder
   IdentityHeader() {
-    if (this.forumName.length > 0 && !this.forumIdentity) {
-      Row({ space: ThreadCardLayout.SECTION_GAP }) {
+    Row({ space: 10 }) {
+      if (this.forumIdentity) {
         ForumAvatarImage({ url: this.forumAvatar, forumName: this.forumName, retryRevision: this.forumAvatarRevision,
           avatarSize: ThreadCardLayout.AVATAR_SIZE, radius: forumAvatarRadius(ThreadCardLayout.AVATAR_SIZE) })
-          .id('thread-card-forum-avatar').flexShrink(0).onClick(() => { this.openForum(); })
-        Column({ space: 2 }) {
-          Row({ space: 6 }) {
-            Text(this.forumName.endsWith('吧') ? this.forumName : `${this.forumName}吧`)
-              .fontSize(ThreadCardLayout.AUTHOR_SIZE).fontWeight(FontWeight.Medium)
-              .fontColor(visualThemeStore.isPaper ? AppTheme.ACCENT_DARK : AppTheme.TEXT_MAIN)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              .flexShrink(1).constraintSize({ maxWidth: '45%' })
-              .id('thread-card-forum-name').onClick(() => { this.openForum(); })
-            Row().width(1).height(12).backgroundColor(AppTheme.TEXT_SUB).opacity(0.45).flexShrink(0)
-            Row({ space: 4 }) {
-              AvatarComponent({ url: this.authorAvatar, avatarSize: 18, fallbackName: this.authorName })
-                .id('thread-card-author-avatar').flexShrink(0)
-              Text(this.authorName.length > 0 ? this.authorName : '贴吧用户')
-                .fontSize(ThreadCardLayout.META_SIZE).fontColor(AppTheme.META_TEXT)
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
-                .id('thread-card-author-name')
-            }.flexShrink(1).alignItems(VerticalAlign.Center).onClick(() => { this.openAuthor(); })
-          }.width('100%').alignItems(VerticalAlign.Center)
-          if (this.postedTime.length > 0) {
-            Text(this.postedTime).fontSize(ThreadCardLayout.META_SIZE)
-              .fontColor(AppTheme.TEXT_SUB).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              .accessibilityText(`发帖日期 ${this.postedTime}`)
-          }
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        this.HeaderMenu()
-      }.width('100%').alignItems(VerticalAlign.Top)
-    } else {
-      Row({ space: ThreadCardLayout.SECTION_GAP }) {
-        if (this.forumIdentity) {
-          ForumAvatarImage({ url: this.forumAvatar, forumName: this.forumName, retryRevision: this.forumAvatarRevision,
-            avatarSize: ThreadCardLayout.AVATAR_SIZE, radius: forumAvatarRadius(ThreadCardLayout.AVATAR_SIZE) })
-            .id('thread-card-primary-forum-avatar').onClick(() => { this.openForum(); })
-        } else {
-          AvatarComponent({ url: this.authorAvatar, avatarSize: ThreadCardLayout.AVATAR_SIZE,
-            fallbackName: this.authorName }).id('thread-card-primary-author-avatar')
-            .onClick(() => { this.openAuthor(); })
+          .id('thread-card-primary-forum-avatar').flexShrink(0).onClick(() => { this.openForum(); })
+      } else {
+        AvatarComponent({ url: this.authorAvatar, avatarSize: ThreadCardLayout.AVATAR_SIZE,
+          fallbackName: this.authorName })
+          .id('thread-card-primary-author-avatar').flexShrink(0).onClick(() => { this.openAuthor(); })
+      }
+
+      Column({ space: 2 }) {
+        Text(this.forumIdentity
+          ? (this.forumName.length > 0 ? (this.forumName.endsWith('吧') ? this.forumName : `${this.forumName}吧`) : '贴吧')
+          : (this.authorName.length > 0 ? this.authorName : '贴吧用户'))
+          .fontSize(ThreadCardLayout.AUTHOR_SIZE).fontWeight(FontWeight.Medium)
+          .lineHeight('17fp')
+          .fontColor(AppTheme.TEXT_MAIN)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .id(this.forumIdentity ? 'thread-card-primary-author-name' : 'thread-card-author-name')
+          .onClick(() => {
+            if (this.forumIdentity) { this.openForum(); } else { this.openAuthor(); }
+          })
+
+        if (this.postedTime.length > 0) {
+          Text(this.postedTime)
+            .fontSize(ThreadCardLayout.META_SIZE)
+            .lineHeight('15fp')
+            .fontFeature('"tnum" 1')
+            .fontColor(AppTheme.TEXT_MUTED)
+            .maxLines(1)
+            .accessibilityText(`发帖日期 ${this.postedTime}`)
         }
-        Column({ space: 5 }) {
-          Text(this.forumIdentity ? (this.forumName.length > 0
-            ? (this.forumName.endsWith('吧') ? this.forumName : `${this.forumName}吧`) : '贴吧')
-            : (this.authorName.length > 0 ? this.authorName : '贴吧用户'))
-            .fontSize(ThreadCardLayout.AUTHOR_SIZE).fontWeight(FontWeight.Medium)
-            .fontColor(AppTheme.TEXT_MAIN).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .id('thread-card-primary-author-name').width('100%').onClick(() => {
-              if (this.forumIdentity) { this.openForum(); } else { this.openAuthor(); }
-            })
-          if (this.postedTime.length > 0) {
-            Text(this.postedTime).fontSize(ThreadCardLayout.META_SIZE)
-              .fontColor(AppTheme.TEXT_SUB).maxLines(1).accessibilityText(`发帖日期 ${this.postedTime}`)
-          }
-        }
-        .alignItems(HorizontalAlign.Start).layoutWeight(1)
-        this.HeaderMenu()
-      }.width('100%').alignItems(VerticalAlign.Top)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      this.HeaderMenu()
+    }.width('100%').alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  ForumSourcePill() {
+    if (this.forumName.length > 0 && !this.forumIdentity) {
+      Row({ space: 5 }) {
+        ForumAvatarImage({ url: this.forumAvatar, forumName: this.forumName, retryRevision: this.forumAvatarRevision,
+          avatarSize: 16, radius: 8 })
+          .id('thread-card-forum-avatar').flexShrink(0)
+        Text(this.forumName.endsWith('吧') ? this.forumName : `${this.forumName}吧`)
+          .fontSize(12).fontWeight(FontWeight.Medium)
+          .fontColor(visualThemeStore.isPaper ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: '72%' })
+          .id('thread-card-forum-name')
+      }
+      .height(24)
+      .padding({ left: 5, right: 10 })
+      .borderRadius(12)
+      .backgroundColor(AppTheme.SURFACE_MUTED)
+      .alignItems(VerticalAlign.Center)
+      .margin({ left: this.sidePadding(), top: ThreadCardLayout.SECTION_GAP })
+      .accessibilityGroup(true)
+      .accessibilityText(`来自 ${this.forumName.endsWith('吧') ? this.forumName : `${this.forumName}吧`}`)
+      .onClick(() => { this.openForum(); })
     }
   }
 
   /** 空阅读组不参与排布，纯图卡只产生一次身份到图片的间距。 */
   private hasReadingContent(): boolean {
-    return this.title.length > 0 || this.isTop || this.isGood || this.isHelp ||
+    return this.hasPrimaryTitle() ||
       ((this.summary.length > 0 || this.contentPieces.length > 0) && this.summary !== this.title);
   }
 
   @Builder
   ReadingContent() {
     Column({ space: visualThemeStore.isPaper ? PaperLayout.CARD_TEXT_GAP : ThreadCardLayout.TITLE_BODY_GAP }) {
-      if (this.title.length > 0 || this.isTop || this.isGood || this.isHelp) {
-        TaggedThreadText({ text: this.title, labels: this.titleLabels(),
-          prefix: this.title.length > 0 ? this.sectionLabel : '',
-          textColor: AppTheme.TEXT_MAIN,
-          textSize: visualThemeStore.isPaper ? PaperLayout.CARD_TITLE_SIZE : ThreadCardLayout.TITLE_SIZE,
-          lineSize: visualThemeStore.isPaper ? PaperLayout.CARD_TITLE_LINE : ThreadCardLayout.TITLE_LINE })
+      if (this.hasPrimaryTitle()) {
+        if (this.highlightQuery.length > 0 || this.replyBadge) {
+          Stack({ alignContent: Alignment.TopStart }) {
+            Text() {
+              ForEach(this.highlightedRichPieces(this.title),
+                (seg: HighlightRichPiece, index: number) => {
+                  if (seg.emojiUrl.length > 0) {
+                    ImageSpan(emojiSrc(seg.emojiUrl))
+                      .width(this.titleSize()).height(this.titleSize())
+                      .verticalAlign(ImageSpanAlignment.CENTER).objectFit(ImageFit.Contain)
+                  } else {
+                    Span(seg.text).fontColor(seg.matched ? AppTheme.ACCENT : AppTheme.TEXT_MAIN)
+                  }
+                }, (seg: HighlightRichPiece, index: number) => `hl-t-${index}-${seg.matched ? 1 : 0}-${seg.emojiUrl}-${seg.text}`)
+            }
+            .fontSize(this.titleSize())
+            .fontWeight(visualThemeStore.isPaper ? FontWeight.Bold : 600)
+            .fontColor(AppTheme.TEXT_MAIN)
+            .lineHeight(`${this.titleLine()}fp`)
+            .textIndent(this.replyBadge ? `${36 * this.fontRatio()}vp` : '0vp')
+            .maxLines(visualThemeStore.isPaper ? 3 : 2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .accessibilityText(`${this.replyBadge ? '回复 ' : ''}${this.title}`.trim())
+
+            if (this.replyBadge) {
+              Row() {
+                Text('回复')
+                  .fontSize(10.5)
+                  .maxFontScale(1.15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(AppTheme.ACCENT_DARK)
+                  .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                  .borderRadius(6)
+                  .backgroundColor(AppTheme.ACCENT_LIGHT)
+              }
+              .height(this.titleLine() * this.fontRatio())
+              .alignItems(VerticalAlign.Center)
+              .hitTestBehavior(HitTestMode.None)
+              .accessibilityLevel('no')
+            }
+          }
+          .width('100%')
+        } else {
+          TaggedThreadText({ text: this.title, labels: this.titleLabels(),
+            prefix: this.title.length > 0 ? this.sectionLabel : '',
+            textColor: AppTheme.TEXT_MAIN,
+            textSize: this.titleSize(),
+            lineSize: this.titleLine(),
+            weight: visualThemeStore.isPaper ? FontWeight.Bold : 600,
+            lines: visualThemeStore.isPaper ? 3 : 2 })
+        }
       }
       if ((this.summary.length > 0 || this.contentPieces.length > 0) && this.summary !== this.title) {
-        Text() {
-          if (this.contentPieces.length > 0) {
-            PostContentInline({ pieces: this.contentPieces, emojiSize: 20, textColor: AppTheme.TEXT_MAIN,
-              accentColor: AppTheme.ACCENT_DARK,
-              onActivate: (piece: ContentPiece): void => { this.onActivateContent(piece); } })
-          } else {
-            // 仅返回摘要字符串的接口仍需解析官方表情；渲染与正文使用同一组件。
-            PostContentInline({ pieces: this.summaryPieces(), emojiSize: 20, textColor: AppTheme.TEXT_MAIN,
-              accentColor: AppTheme.ACCENT_DARK,
-              onActivate: (piece: ContentPiece): void => { this.onActivateContent(piece); } })
+        if (this.highlightQuery.length > 0 && this.contentPieces.length === 0) {
+          Text() {
+            ForEach(this.highlightedRichPieces(this.summary),
+              (seg: HighlightRichPiece, index: number) => {
+                if (seg.emojiUrl.length > 0) {
+                  ImageSpan(emojiSrc(seg.emojiUrl))
+                    .width(20).height(20)
+                    .verticalAlign(ImageSpanAlignment.CENTER).objectFit(ImageFit.Contain)
+                } else {
+                  Span(seg.text).fontColor(seg.matched
+                    ? AppTheme.ACCENT
+                    : (this.hasPrimaryTitle() ? AppTheme.TEXT_SUB : AppTheme.TEXT_MAIN))
+                }
+              }, (seg: HighlightRichPiece, index: number) => `hl-s-${index}-${seg.matched ? 1 : 0}-${seg.emojiUrl}-${seg.text}`)
           }
-        }.fontSize(ThreadCardLayout.BODY_SIZE).fontColor(AppTheme.TEXT_MAIN)
+          .fontSize(this.hasPrimaryTitle() ? ThreadCardLayout.SUMMARY_SIZE : ThreadCardLayout.BODY_SIZE)
+          .fontColor(this.hasPrimaryTitle() ? AppTheme.TEXT_SUB : AppTheme.TEXT_MAIN)
           .fontWeight(FontWeight.Normal)
-          .lineHeight(ThreadCardLayout.LINE_HEIGHT).maxLines(4)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          .lineHeight(this.hasPrimaryTitle() ? ThreadCardLayout.SUMMARY_LINE : ThreadCardLayout.LINE_HEIGHT)
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        } else {
+          Text() {
+            if (this.contentPieces.length > 0) {
+              PostContentInline({ pieces: this.contentPieces, emojiSize: 20,
+                textColor: this.hasPrimaryTitle() ? AppTheme.TEXT_SUB : AppTheme.TEXT_MAIN,
+                accentColor: AppTheme.ACCENT_DARK,
+                onActivate: (piece: ContentPiece): void => { this.onActivateContent(piece); } })
+            } else {
+              // 仅返回摘要字符串的接口仍需解析官方表情；渲染与正文使用同一组件。
+              PostContentInline({ pieces: this.summaryPieces(), emojiSize: 20,
+                textColor: this.hasPrimaryTitle() ? AppTheme.TEXT_SUB : AppTheme.TEXT_MAIN,
+                accentColor: AppTheme.ACCENT_DARK,
+                onActivate: (piece: ContentPiece): void => { this.onActivateContent(piece); } })
+            }
+          }.fontSize(this.hasPrimaryTitle() ? ThreadCardLayout.SUMMARY_SIZE : ThreadCardLayout.BODY_SIZE)
+            .fontColor(this.hasPrimaryTitle() ? AppTheme.TEXT_SUB : AppTheme.TEXT_MAIN)
+            .fontWeight(FontWeight.Normal)
+            .lineHeight(this.hasPrimaryTitle() ? ThreadCardLayout.SUMMARY_LINE : ThreadCardLayout.LINE_HEIGHT)
+            .maxLines(3)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+        }
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -270,29 +447,62 @@ export struct ThreadPreviewCard {
       if (this.images.length > 0) {
         ThreadPreviewImages({ images: this.images, originImages: this.originImages, scroller: this.imageScroller,
           useImageLayoutPreference: this.useImageLayoutPreference,
+          fullBleed: this.isFullBleed(),
+          contentWidthHint: this.contentWidthHint,
           onOpenImage: (index: number): void => { this.onOpenImage(index); } })
       }
 
     }.width('100%').alignItems(HorizontalAlign.Start)
-      .padding({ left: ThreadCardLayout.SIDE_PADDING, right: ThreadCardLayout.SIDE_PADDING })
+      .padding({ left: this.sidePadding(), right: this.sidePadding() })
       .onClick(() => { this.onOpenThread(); })
   }
 
   build() {
     Column() {
       this.Content()
+      this.ForumSourcePill()
       Row() {
-        this.Metric($r('sys.symbol.hand_thumbsup'), '赞')
-        this.Metric($r('sys.symbol.message'), '评论')
+        Row({ space: 18 }) {
+          PostLikeButton({
+            liked: threadLikeStore.liked(this.tid),
+            count: threadLikeStore.displayCount(this.tid, this.agreeCount),
+            resetKey: `${this.tid}:${this.reuseEpoch}`,
+            vertical: false,
+            itemGap: ThreadCardLayout.METRIC_ITEM_GAP,
+            iconSize: ThreadCardLayout.METRIC_ICON_SIZE,
+            textSize: ThreadCardLayout.METRIC_TEXT_SIZE,
+            textLineHeight: '15fp',
+            activeIconColor: this.activeLikeColor(),
+            inactiveIconColor: this.inactiveMetricColor(),
+            activeTextColor: this.activeLikeColor(),
+            inactiveTextColor: this.inactiveMetricColor(),
+            controlId: 'thread-card-like',
+            minTapWidth: 44,
+            buttonPadding: { top: ThreadCardLayout.SECTION_GAP, bottom: this.bottomPadding(), left: 4, right: 6 },
+            onToggle: (): void => {
+              this.onToggleLike();
+            }
+          })
+          this.Metric($r('sys.symbol.message'), '评论')
+        }.alignItems(VerticalAlign.Center)
+        Blank()
         this.Metric($r('sys.symbol.share'), '分享')
       }.width('100%')
-        .padding({ left: ThreadCardLayout.METRIC_SIDE_PADDING, right: ThreadCardLayout.METRIC_SIDE_PADDING })
+        .padding({ left: this.sidePadding() - 4, right: this.sidePadding() - 4 })
         .id('thread-card-metrics')
+      if (!visualThemeStore.isPaper && feedCardStyleStore.isFullBleed) {
+        Divider()
+          .strokeWidth(0.5)
+          .color(this.fullBleedDividerColor())
+          .margin({ left: this.sidePadding(), right: this.sidePadding() })
+      }
     }.width('100%').alignItems(HorizontalAlign.Start)
-      .padding({ top: ThreadCardLayout.TOP_PADDING })
-      .borderRadius(ThreadCardLayout.RADIUS).backgroundColor(AppTheme.CARD)
-      .border({ width: { bottom: visualThemeStore.isPaper ? 0.5 : 0 }, color: AppTheme.DIVIDER })
+      .padding({ top: this.topPadding() })
+      .borderRadius(this.isFullBleed() ? 0 : ThreadCardLayout.RADIUS)
+      .backgroundColor(this.surfaceBackground())
+      .clickEffect(this.isFullBleed() ? null : motionConfig.clickEffect(ClickEffectLevel.LIGHT))
+      .border(visualThemeStore.isPaper ? { width: { bottom: 0.5 }, color: AppTheme.DIVIDER } : { width: 0 })
       // 受光端：只声明"可以被照亮"，光源在发帖按钮上。
-      .visualEffect(new hdsEffect.HdsEffectBuilder().pointLight({ illuminatedType: this.litType }).buildEffect())
+      .visualEffect(this.cardVisualEffect())
   }
 }

@@ -1,6 +1,5 @@
-import { MotionEffect } from '../common/appearance/MotionConfig';
 import { motionStore } from '../common/appearance/MotionStore';
-import { motionDuration, motionGeometryId, motionTransition, motionSwiperCurve } from '../common/appearance/MotionPolicy';
+import { motionConfig, motionDuration, motionEdgeEffect, motionGeometryId, motionSwiperCurve } from '../common/appearance/MotionPolicy';
 import { ImageMenuPosition } from './ImageMenuPosition';
 import { smartReachStore } from '../common/appearance/SmartReachStore';
 import { MaterialTabs } from './MaterialTabs';
@@ -14,7 +13,7 @@ import { DismissDragFrame, evaluateDismissDrag, shouldDismissDrag } from '../mod
 import {
   FlingMotionState, LongMinimapLayout, VIEWER_MAX_FLING_VELOCITY, VIEWER_MIN_FLING_VELOCITY,
   VIEWER_MIN_SCALE, ViewerTransform, applyEdgeResistance, computeLongMinimap, minimapScrubPanY,
-  stepFlingMotion, viewerDoubleTapScale, viewerMaxScale, viewerOffsetLimit, zoomAroundPoint
+  shouldYieldHorizontalSwipe, stepFlingMotion, viewerDoubleTapScale, viewerMaxScale, viewerOffsetLimit, zoomAroundPoint
 } from '../model/ImageViewerMotion';
 /** 全屏图片查看器，支持缩放、滑动切换、导出与当前图片超分。 */
 
@@ -667,6 +666,10 @@ struct ZoomableImagePage {
 
   private showMinimap(scheduleHide: boolean): void {
     if (!this.canUpdatePage()) { return; }
+    if (!longImageMinimapStore.enabled) { return; }
+    if (!scheduleHide && this.minimapVisible && this.minimapOpacity >= 0.99 && this.minimapHideTimer < 0) {
+      return;
+    }
     const layout: LongMinimapLayout = this.currentMinimapLayout();
     if (!layout.visible) {
       this.hideMinimapImmediate();
@@ -677,7 +680,7 @@ struct ZoomableImagePage {
     this.setMinimapReportedActive(true);
     if (!this.minimapVisible || this.minimapOpacity < 0.99) {
       this.minimapVisible = true;
-      const duration: number = motionDuration(150, MotionEffect.FADE);
+      const duration: number = motionDuration(150);
       if (duration === 0) {
         this.minimapOpacity = 1;
       } else {
@@ -701,7 +704,7 @@ struct ZoomableImagePage {
       this.getUIContext().runScopedTask((): void => {
         if (!this.canUpdatePage() || epoch !== this.minimapFadeEpoch || this.minimapScrubbing) { return; }
         this.setMinimapReportedActive(false);
-        const duration: number = motionDuration(240, MotionEffect.FADE);
+        const duration: number = motionDuration(240);
         if (duration === 0) {
           this.minimapOpacity = 0;
           this.minimapVisible = false;
@@ -734,8 +737,8 @@ struct ZoomableImagePage {
     const limitX: number = this.offsetLimitX();
     const limitY: number = this.offsetLimitY();
     const overscrolled: boolean = Math.abs(this.panX) > limitX + 0.5 || Math.abs(this.panY) > limitY + 0.5;
-    const moveOn: boolean = motionStore.isOn(MotionEffect.MOVE);
-    const springOn: boolean = motionStore.isOn(MotionEffect.SPRING);
+    const moveOn: boolean = motionStore.effectiveMode() !== 'off';
+    const springOn: boolean = motionStore.effectiveMode() === 'full';
     const axisVx: number = moveOn && limitX > 0.5
       ? Math.max(-VIEWER_MAX_FLING_VELOCITY, Math.min(VIEWER_MAX_FLING_VELOCITY, vx)) : 0;
     const axisVy: number = moveOn && limitY > 0.5
@@ -788,6 +791,20 @@ struct ZoomableImagePage {
       }
     };
     animator.play();
+  }
+
+  private applyPanOffset(offsetX: number, offsetY: number): void {
+    const limitX: number = this.offsetLimitX();
+    const limitY: number = this.offsetLimitY();
+    const rawX: number = limitX > 0.5 ? this.panBaseX + offsetX : 0;
+    const rawY: number = limitY > 0.5 ? this.panBaseY + offsetY : 0;
+    if (motionStore.effectiveMode() === 'full') {
+      this.panX = limitX > 0.5 ? applyEdgeResistance(rawX, limitX, this.containerWidth) : 0;
+      this.panY = limitY > 0.5 ? applyEdgeResistance(rawY, limitY, this.containerHeight) : 0;
+    } else {
+      this.panX = Math.max(-limitX, Math.min(limitX, rawX));
+      this.panY = Math.max(-limitY, Math.min(limitY, rawY));
+    }
   }
 
   private resolveReleaseVelocity(eventVelocity: number, trackedVelocity: number, nowMs: number): number {
@@ -913,15 +930,11 @@ struct ZoomableImagePage {
     this.dismissChromeOpacity = 1;
   }
 
-  private reboundDismissDrag(): void {
+  private reboundDismissDrag(releaseVelocityY: number = 0): void {
     if (!this.canUpdatePage()) { return; }
     const epoch: number = ++this.dismissAnimationEpoch;
-    const duration: number = Math.max(
-      motionDuration(ANIMATION_DURATION, MotionEffect.MOVE),
-      motionDuration(ANIMATION_DURATION, MotionEffect.SCALE)
-    );
     this.onDismissDragChange(false, 1, 1);
-    if (duration === 0) {
+    if (motionConfig.isOff) {
       this.dismissDragActive = false;
       this.dismissDragX = 0;
       this.dismissDragY = 0;
@@ -929,13 +942,27 @@ struct ZoomableImagePage {
       this.dismissChromeOpacity = 1;
       return;
     }
+    const onFinish: () => void = (): void => {
+      if (!this.canUpdatePage() || epoch !== this.dismissAnimationEpoch) { return; }
+      this.dismissDragActive = false;
+    };
+    if (motionConfig.isSimple) {
+      this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut, onFinish: onFinish }, (): void => {
+        this.dismissDragX = 0;
+        this.dismissDragY = 0;
+        this.dismissDragScale = 1;
+        this.dismissChromeOpacity = 1;
+      });
+      return;
+    }
+    const dy: number = -this.dismissDragY;
+    const denom: number = dy >= 0 ? Math.max(40, dy) : Math.min(-40, dy);
+    const safeVy: number = Number.isFinite(releaseVelocityY) ? releaseVelocityY : 0;
+    const rawVelocity: number = Math.abs(dy) > 1 ? safeVy / denom : 0;
+    const normalizedVelocity: number = Math.max(-14, Math.min(14, rawVelocity));
     this.getUIContext().animateTo({
-      duration: duration,
-      curve: Curve.EaseOut,
-      onFinish: (): void => {
-        if (!this.canUpdatePage() || epoch !== this.dismissAnimationEpoch) { return; }
-        this.dismissDragActive = false;
-      }
+      curve: motionConfig.springCurve.interpolating(normalizedVelocity),
+      onFinish: onFinish
     }, (): void => {
       this.dismissDragX = 0;
       this.dismissDragY = 0;
@@ -986,7 +1013,7 @@ struct ZoomableImagePage {
     const epoch: number = ++this.zoomAnimationEpoch;
     this.zoomAnimating = true;
     this.reportReturnEligibility();
-    const duration: number = motionDuration(durationMs, MotionEffect.SCALE);
+    const duration: number = motionDuration(durationMs);
     if (duration === 0) {
       action();
       this.zoomAnimating = false;
@@ -1268,7 +1295,7 @@ struct ZoomableImagePage {
           }
         })
         .gesture(
-          PanGesture({ fingers: 1, distance: this.zoomScale > MIN_SCALE ? 4 : 6,
+          PanGesture({ fingers: 1, distance: 3,
             // 1× 下只吃纵向拖动（长图滚动或上下拖动返回），横向留给 Swiper 翻页；放大后两个方向都归图片。
             direction: this.zoomScale > MIN_SCALE ? PanDirection.All : PanDirection.Vertical })
             .tag('image-zoom-pan')
@@ -1290,17 +1317,29 @@ struct ZoomableImagePage {
                 this.lastPanTimeMs = Date.now();
                 this.trackedVelocityX = 0;
                 this.trackedVelocityY = 0;
+                // 首帧即应用位移，消除放大平移与长图滚动起手“慢半拍”。
+                this.applyPanOffset(event.offsetX, event.offsetY);
                 this.showMinimap(false);
               } else if (this.dismissDragAllowed()) {
                 this.activePanMode = 2;
                 ++this.dismissAnimationEpoch;
                 this.dismissDragActive = true;
+                // 首帧即应用位移与缩放，消除上下拖动关闭“慢半拍”。
+                const frame: DismissDragFrame = evaluateDismissDrag(event.offsetX, event.offsetY, this.containerHeight);
+                this.dismissDragX = frame.translateX;
+                this.dismissDragY = frame.translateY;
+                this.dismissDragScale = frame.scale;
+                this.dismissChromeOpacity = frame.chromeOpacity;
+                this.onDismissDragChange(true, frame.backdropOpacity, frame.chromeOpacity);
               } else {
                 this.activePanMode = 0;
               }
             })
             .onActionUpdate((event: GestureEvent) => {
-              if (!this.canUpdatePage()) { return; }
+              if (!this.canUpdatePage()) {
+                this.activePanMode = 0;
+                return;
+              }
               const fingers: number = event.fingerList !== undefined ? event.fingerList.length : 1;
               if (this.pinchBlocked() || fingers >= 2) {
                 if (this.activePanMode === 2 && this.dismissDragActive) {
@@ -1313,27 +1352,19 @@ struct ZoomableImagePage {
               if (this.activePanMode === 1 && this.panAllowed()) {
                 const nowMs: number = Date.now();
                 const dtMs: number = nowMs - this.lastPanTimeMs;
-                if (dtMs > 0) {
-                  const instVx: number = (event.offsetX - this.lastPanOffsetX) * 1000 / dtMs;
-                  const instVy: number = (event.offsetY - this.lastPanOffsetY) * 1000 / dtMs;
+                if (dtMs >= 2) {
+                  const instVx: number = Math.max(-VIEWER_MAX_FLING_VELOCITY,
+                    Math.min(VIEWER_MAX_FLING_VELOCITY, (event.offsetX - this.lastPanOffsetX) * 1000 / dtMs));
+                  const instVy: number = Math.max(-VIEWER_MAX_FLING_VELOCITY,
+                    Math.min(VIEWER_MAX_FLING_VELOCITY, (event.offsetY - this.lastPanOffsetY) * 1000 / dtMs));
                   this.trackedVelocityX = this.trackedVelocityX * 0.35 + instVx * 0.65;
                   this.trackedVelocityY = this.trackedVelocityY * 0.35 + instVy * 0.65;
+                  this.lastPanOffsetX = event.offsetX;
+                  this.lastPanOffsetY = event.offsetY;
+                  this.lastPanTimeMs = nowMs;
                 }
-                this.lastPanOffsetX = event.offsetX;
-                this.lastPanOffsetY = event.offsetY;
-                this.lastPanTimeMs = nowMs;
 
-                const limitX: number = this.offsetLimitX();
-                const limitY: number = this.offsetLimitY();
-                const rawX: number = limitX > 0.5 ? this.panBaseX + event.offsetX : 0;
-                const rawY: number = limitY > 0.5 ? this.panBaseY + event.offsetY : 0;
-                if (motionStore.isOn(MotionEffect.SPRING)) {
-                  this.panX = limitX > 0.5 ? applyEdgeResistance(rawX, limitX, this.containerWidth) : 0;
-                  this.panY = limitY > 0.5 ? applyEdgeResistance(rawY, limitY, this.containerHeight) : 0;
-                } else {
-                  this.panX = Math.max(-limitX, Math.min(limitX, rawX));
-                  this.panY = Math.max(-limitY, Math.min(limitY, rawY));
-                }
+                this.applyPanOffset(event.offsetX, event.offsetY);
                 this.showMinimap(false);
               } else if (this.activePanMode === 2 && this.dismissDragActive) {
                 const frame: DismissDragFrame = evaluateDismissDrag(event.offsetX, event.offsetY, this.containerHeight);
@@ -1359,7 +1390,7 @@ struct ZoomableImagePage {
                   shouldDismissDrag(event.offsetY, event.velocityY, this.containerHeight)) {
                   this.onDismissCommit((): void => { this.resetDismissDragImmediate(); });
                 } else {
-                  this.reboundDismissDrag();
+                  this.reboundDismissDrag(event.velocityY);
                 }
               }
             })
@@ -1377,8 +1408,16 @@ struct ZoomableImagePage {
           if (info.tag !== 'image-zoom-pan') { return GestureJudgeResult.CONTINUE; }
           const multiFinger: boolean = this.pinchBlocked() ||
             (event.fingerList !== undefined && event.fingerList.length >= 2);
-          return multiFinger || this.minimapBlocked() || (!this.panAllowed() && !this.dismissDragAllowed())
-            ? GestureJudgeResult.REJECT : GestureJudgeResult.CONTINUE;
+          if (multiFinger || this.minimapBlocked() || (!this.panAllowed() && !this.dismissDragAllowed())) {
+            return GestureJudgeResult.REJECT;
+          }
+          const pan: PanGestureEvent = event as PanGestureEvent;
+          if (shouldYieldHorizontalSwipe(
+            this.zoomScale, this.panX, this.offsetLimitX(),
+            pan.offsetX, pan.offsetY, pan.velocityX, pan.velocityY)) {
+            return GestureJudgeResult.REJECT;
+          }
+          return GestureJudgeResult.CONTINUE;
         })
         this.LoadOverlay()
       }
@@ -1420,7 +1459,7 @@ struct ZoomableImagePage {
             const maxScale: number = this.effectiveMaxScale();
             const rawScale: number = this.pinchBase * event.scale;
             let nextScale: number = rawScale;
-            if (motionStore.isOn(MotionEffect.SPRING)) {
+            if (motionStore.effectiveMode() === 'full') {
               if (rawScale < MIN_SCALE) {
                 nextScale = Math.max(0.75, MIN_SCALE - (MIN_SCALE - rawScale) * 0.45);
               } else if (rawScale > maxScale) {
@@ -1498,7 +1537,10 @@ struct ZoomableImagePage {
                 this.stoppedFlingOnDown = false;
                 return;
               }
-              if (!this.srBlocked() && !this.pinchBlocked() && !this.dismissDragActive) { this.closeWithTopReset(); }
+              if (this.canUpdatePage() && !this.dismissBlocked && !this.srBlocked() &&
+                !this.pinchBlocked() && !this.dismissDragActive) {
+                this.closeWithTopReset();
+              }
             })
         )
       )
@@ -1703,7 +1745,7 @@ export struct ImageViewer {
   private setLongMinimapActive(active: boolean): void {
     if (!this.canUpdateViewer() || this.longMinimapActive === active) { return; }
     this.longMinimapActive = active;
-    const duration: number = motionDuration(180, MotionEffect.FADE);
+    const duration: number = motionDuration(180);
     if (duration === 0) {
       this.minimapMenuOpacity = active ? 0 : 1;
       return;
@@ -1818,8 +1860,8 @@ export struct ImageViewer {
     }
     this.dismissDragging = false;
     const duration: number = Math.max(
-      motionDuration(ANIMATION_DURATION, MotionEffect.FADE),
-      motionDuration(ANIMATION_DURATION, MotionEffect.MOVE)
+      motionDuration(ANIMATION_DURATION),
+      motionDuration(ANIMATION_DURATION)
     );
     if (duration === 0) {
       this.backdropOpacity = 1;
@@ -2015,6 +2057,7 @@ export struct ImageViewer {
               Text(this.currentOriginButtonLabel())
                 .fontSize(13)
                 .fontWeight(FontWeight.Medium)
+                .fontFeature('"tnum" 1')
                 .fontColor(Color.White)
             }
             .padding({ left: 16, right: 16 })
@@ -2035,6 +2078,7 @@ export struct ImageViewer {
           Row() {
             Text(`${this.currentIndex + 1} / ${count}`)
               .fontSize(13)
+              .fontFeature('"tnum" 1')
               .fontColor(Color.White)
           }
           .padding({ left: 12, right: 12, top: 4, bottom: 4 })
@@ -2218,10 +2262,14 @@ export struct ImageViewer {
     Row() {
       SaveButton({ icon: SaveIconStyle.FULL_FILLED, text: SaveDescription.SAVE, buttonType: ButtonType.Normal })
         .iconSize(22)
+        .iconColor(Color.White)
         .fontSize(16)
         .fontColor(Color.White)
         .backgroundColor('#1C1C1E')
+        .width('100%')
         .height(52)
+        .align(Alignment.Start)
+        .borderRadius(0)
         .padding({ left: 20, right: 20 })
         .textIconSpace(12)
         .enabled(this.menuReady())
@@ -2350,9 +2398,9 @@ export struct ImageViewer {
     .width('100%')
     .height('100%')
     .id('image-bottom-menu')
-    .transition(motionTransition(TransitionEffect.translate({ y: 24 }), MotionEffect.MOVE)
-      .combine(motionTransition(TransitionEffect.OPACITY, MotionEffect.FADE))
-      .animation({ duration: Math.max(motionDuration(180, MotionEffect.MOVE), motionDuration(180, MotionEffect.FADE)),
+    // SaveButton 安全控件在父容器做 OPACITY 过渡时会触发系统重绘闪烁，改用纯底部滑入滑出。
+    .transition(motionConfig.transition(TransitionEffect.move(TransitionEdge.BOTTOM))
+      .animation({ duration: motionDuration(180),
         curve: Curve.EaseOut }))
   }
 
@@ -2494,15 +2542,20 @@ export struct ImageViewer {
           (item: ViewerImage, index: number) => `${index}:${item.transitionKey()}`)
         }
         .index(this.settledIndex)
-        .cachedCount(1)
+        .cachedCount(this.effectiveViewerImages().length > 1 ? 2 : 1)
+        .itemSpace(12)
         .indicator(false)
         .disableSwipe(this.exportBusy.length > 0 || this.holdTransitionPreview || this.dismissDragging || this.multiTouchActive)
         .loop(false)
-        .duration(motionDuration(400)).curve(motionSwiperCurve())
+        .effectMode(motionEdgeEffect())
+        .duration(motionDuration(280, 180))
+        .curve(motionConfig.isFull ? motionConfig.springCurve.responsive() : motionSwiperCurve())
         .onGestureSwipe((_index: number, _event: SwiperAnimationEvent): void => {
           if (!this.canUpdateViewer()) { return; }
-          this.swipeDragging = true;
-          this.detachSharedReturn();
+          if (!this.swipeDragging) {
+            this.swipeDragging = true;
+            this.detachSharedReturn();
+          }
         })
         .onAnimationStart((index: number, targetIndex: number, _event: SwiperAnimationEvent): void => {
           if (!this.canUpdateViewer() || !Number.isInteger(targetIndex) || targetIndex < 0 ||
@@ -2534,18 +2587,14 @@ export struct ImageViewer {
       if (!smartReachStore.imageMenuLongPress || !this.menuRevealed) {
         this.PageBadge(this.effectiveImageUrls().length)
       }
-      // 常显小胶囊只接住自身触摸；通用修饰必须落在 ImageMenuPosition 内层，不能挂在自定义组件外层（否则 __Common__ 受 Stack.Bottom 对齐把胶囊顶出屏外）。
+      // 常显小胶囊只接住自身触摸；长图右侧定位条显示期间自动淡出避让。
       if (this.exportOpen && !this.menuHidden && !smartReachStore.imageMenuLongPress) {
-        ImageMenuPosition({
-          viewportWidth: this.viewerWidth,
-          viewportHeight: this.viewerHeight,
-          capsuleHeight: superResolutionStore.enabled ? 200 : 162,
-          bottomInset: this.bottomSafeVp,
-          busy: this.exportBusy.length > 0,
-          menuOpacity: this.chromeOpacity * this.minimapMenuOpacity,
-          touchDisabled: this.longMinimapActive,
-          content: (): void => { this.ExportSheet() }
-        })
+        ImageMenuPosition({ viewportWidth: this.viewerWidth, viewportHeight: this.viewerHeight,
+          capsuleHeight: superResolutionStore.enabled ? 200 : 162, bottomInset: this.bottomSafeVp,
+          busy: this.exportBusy.length > 0, content: (): void => { this.ExportSheet() } })
+          .opacity(this.chromeOpacity * this.minimapMenuOpacity)
+          .hitTestBehavior(this.longMinimapActive ? HitTestMode.None : HitTestMode.Default)
+          .transition(imageFadeTransition())
       }
       if (smartReachStore.imageMenuLongPress && this.menuRevealed) {
         this.BottomExportSheet()

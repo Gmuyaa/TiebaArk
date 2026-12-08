@@ -74,11 +74,15 @@ export class AuthSnapshot {
   levelScore: number = 0;
   levelTargetScore: number = 0;
   postNum: number = 0;
+  threadNum: number = 0;
   totalAgreeNum: number = 0;
   /** 关注的吧数量。**只有 protobuf 通道给得出**（form/JSON 形态没有这个字段） */
   likeForumNum: number = 0;
   /** 吧龄（服务端给字符串，原样保留） */
   tbAge: string = '';
+  sex: number = 0;
+  constellation: string = '';
+  intro: string = '';
   /**
    * 关注/粉丝/等级三项**是否已成功取到**（即 `/c/u/user/profile` 的成败）。等于 0 有两种含义：
    * “真的 0”与“这次没取到”，界面分别是 `0` 与 `—`。它由同一次请求的结果直接决定，不存在
@@ -315,9 +319,13 @@ export function snapshotWithProfile(previous: AuthSnapshot, profile: UserProfile
   next.levelTargetScore = profile.levelTargetScore > 0
     ? profile.levelTargetScore : previous.levelTargetScore;
   next.postNum = profile.postNum > 0 ? profile.postNum : previous.postNum;
+  next.threadNum = profile.threadNum > 0 ? profile.threadNum : previous.threadNum;
   next.totalAgreeNum = profile.totalAgreeNum > 0 ? profile.totalAgreeNum : previous.totalAgreeNum;
   next.likeForumNum = profile.likeForumNum > 0 ? profile.likeForumNum : previous.likeForumNum;
   next.tbAge = profile.tbAge.length > 0 ? profile.tbAge : previous.tbAge;
+  next.sex = profile.sex > 0 ? profile.sex : previous.sex;
+  next.constellation = profile.constellation.length > 0 ? profile.constellation : previous.constellation;
+  next.intro = profile.intro.length > 0 ? profile.intro : previous.intro;
   return next;
 }
 
@@ -334,9 +342,13 @@ export function loggedInSnapshotCarrying(previous: AuthSnapshot): AuthSnapshot {
   next.levelScore = previous.levelScore;
   next.levelTargetScore = previous.levelTargetScore;
   next.postNum = previous.postNum;
+  next.threadNum = previous.threadNum;
   next.totalAgreeNum = previous.totalAgreeNum;
   next.likeForumNum = previous.likeForumNum;
   next.tbAge = previous.tbAge;
+  next.sex = previous.sex;
+  next.constellation = previous.constellation;
+  next.intro = previous.intro;
   next.socialLoaded = previous.socialLoaded;
   return next;
 }

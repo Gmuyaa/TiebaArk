@@ -42,7 +42,8 @@ export function normalizeCustomFontSize(raw: number): number {
   if (!Number.isFinite(raw)) {
     return FONT_SIZE_BASE;
   }
-  return Math.max(FONT_SIZE_MIN, Math.min(FONT_SIZE_MAX, Math.round(raw)));
+  const clamped: number = Math.max(FONT_SIZE_MIN, Math.min(FONT_SIZE_MAX, raw));
+  return Math.round(clamped * 100) / 100;
 }
 
 export function fontSizeScaleOf(pref: FontSizePref, systemScale: number, customSize: number): number {

@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.Gmuyaa.TiebaArk",
     "vendor": "example",
-    "versionCode": 2611127,
-    "versionName": "1.0.275",
+    "versionCode": 2612001,
+    "versionName": "1.1.0",
     "buildVersion": "1",
     "icon": "$media:layered_image",
     "alternateIcons": [

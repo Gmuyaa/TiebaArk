@@ -7,6 +7,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CryptoUtil } from './CryptoUtil';
 import { TiebaDevice, TiebaVersion } from '../net/TiebaParams';
+import { TiebaClientProfile } from '../net/TiebaClientProfile';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'DeviceIdentity';
@@ -78,11 +79,10 @@ async function build(androidId: string, uuid: string, clientId: string): Promise
   device.cuid = cuid;
   device.cuidGalaxy2 = cuid;
   device.clientId = clientId;
-  device.osVersion = String(deviceInfo.sdkApiVersion);
+  device.osVersion = TiebaClientProfile.OS_VERSION;
   device.netType = IDENTITY_NET_TYPE;
-  /** model 发送空字符串，避免把不可用的设备型号当成真实型号。 */
-  device.model = '';
-  device.clientVersion = TiebaVersion.LATEST;
+  device.model = TiebaClientProfile.MODEL;
+  device.clientVersion = TiebaClientProfile.CLIENT_VERSION;
   hilog.info(DOMAIN, TAG,
     'identity(实验 E2): cuid=%{public}s clientId=%{public}s osVersion=%{public}s netType=%{public}s',
     brief(cuid), brief(clientId), device.osVersion, device.netType);

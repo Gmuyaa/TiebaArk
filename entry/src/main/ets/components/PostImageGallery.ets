@@ -265,7 +265,10 @@ export struct PostImageGallery {
             (this.images.length > 1 && !this.visiblePages.has(index)) || !this.imageTransition.canOpenShared()) {
             return undefined;
           }
-          return new ImageTransitionTarget(this.imageTransition, preview, origin, index);
+          const img: ContentImage = this.images[index];
+          const aspect: number = img.width > 0 && img.height > 0 ? img.width / img.height : 0;
+          return new ImageTransitionTarget(this.imageTransition, preview, origin, index,
+            undefined, undefined, undefined, aspect);
         }));
     }
   }
@@ -437,7 +440,8 @@ export struct PostImageGallery {
       this.imageTransition.open(this.getUIContext(), this.urlOf(0), bodyTransitionKey(img),
         (): void => { this.onOpenImage(this.startIndex); }, 0,
         !this.isOff() && this.stateOf(0) === IMAGE_LOADED, undefined, undefined, undefined,
-        this.transitionGallery, this.viewerIndices[0] ?? -1);
+        this.transitionGallery, this.viewerIndices[0] ?? -1,
+        img.width > 0 && img.height > 0 ? img.width / img.height : 0);
     })
   }
 
@@ -514,7 +518,8 @@ export struct PostImageGallery {
         this.imageTransition.open(this.getUIContext(), this.urlOf(index), bodyTransitionKey(img),
           (): void => { this.onOpenImage(this.startIndex + index); }, index,
           !this.isOff() && this.stateOf(index) === IMAGE_LOADED, undefined, undefined, undefined,
-          this.transitionGallery, this.viewerIndices[index] ?? -1);
+          this.transitionGallery, this.viewerIndices[index] ?? -1,
+          img.width > 0 && img.height > 0 ? img.width / img.height : 0);
       })
   }
 

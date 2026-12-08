@@ -1,6 +1,5 @@
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionDuration, motionTransition, motionSpringCurve } from '../common/appearance/MotionPolicy';
-import { motionStore } from '../common/appearance/MotionStore';
+import { motionConfig } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { motion } from '@kit.MultimodalAwarenessKit';
@@ -24,6 +23,8 @@ export struct ThreadPopupButton {
   @Param viewportHeight: number = 0;
   @Param topInset: number = 0;
   @Param active: boolean = true;
+  /** 覆盖层（如回复输入框、楼中楼弹层）出现时隐藏按钮，由组件内部承接避免外部挂通用属性生成 __Common__ 挡滑。 */
+  @Param hiddenByOverlay: boolean = false;
   @Param open: boolean = false;
   @Event onOpenChange: (open: boolean) => void = (): void => {};
   @Builder emptyAction(_index: number) {}
@@ -132,7 +133,7 @@ export struct ThreadPopupButton {
       const b = threadActionBounds(this.viewportWidth, this.viewportHeight, this.topInset);
       const side = this.pendingSide;
       this.pendingSide = 0;
-      this.getUIContext().animateTo({ duration: motionDuration(300), curve: motionSpringCurve() }, (): void => {
+      motionConfig.animate(this.getUIContext(), motionConfig.standardParam(), (): void => {
         this.x = side === -1 ? b.minX : b.maxX;
       });
     }, 400);
@@ -148,11 +149,15 @@ export struct ThreadPopupButton {
 
   private dragUpdate(event: GestureEvent): void {
     const b = threadActionBounds(this.viewportWidth, this.viewportHeight, this.topInset);
-    this.x = clampFloating(this.originX + event.offsetX, b.minX, b.maxX);
-    this.y = clampFloating(this.originY + event.offsetY, b.minY, b.maxY);
+    const nextX: number = clampFloating(this.originX + event.offsetX, b.minX, b.maxX);
+    const nextY: number = clampFloating(this.originY + event.offsetY, b.minY, b.maxY);
+    motionConfig.animate(this.getUIContext(), motionConfig.responsiveParam(0), (): void => {
+      this.x = nextX;
+      this.y = nextY;
+    });
   }
 
-  private dragEnd(cancelled: boolean): void {
+  private dragEnd(cancelled: boolean, velocityX: number = 0): void {
     this.dragging = false;
     this.pressed = false;
     this.suppressClickUntil = Date.now() + 300;
@@ -160,10 +165,17 @@ export struct ThreadPopupButton {
     this.lastSide = 0;
     if (cancelled) { this.x = this.originX; this.y = this.originY; return; }
     const b = threadActionBounds(this.viewportWidth, this.viewportHeight, this.topInset);
-    const dockedX: number = dockFloatingX(this.x, b);
-    this.getUIContext().animateTo({ duration: motionDuration(220, MotionEffect.MOVE), curve: Curve.EaseOut }, (): void => {
+    const dockedX: number = Math.abs(velocityX) > 450
+      ? (velocityX < 0 ? b.minX : b.maxX)
+      : dockFloatingX(this.x, b);
+    const dx: number = dockedX - this.x;
+    const denom: number = dx >= 0 ? Math.max(40, dx) : Math.min(-40, dx);
+    const rawV: number = Math.abs(dx) > 1 ? velocityX / denom : 0;
+    const normalizedV: number = Math.max(-14, Math.min(14, rawV));
+    motionConfig.animate(this.getUIContext(), motionConfig.interpolatingParam(normalizedV), (): void => {
       this.x = dockedX;
     });
+    haptics.edgeSnap();
     this.prefs.setThreadPosition(positionRatio(dockedX, b.minX, b.maxX), positionRatio(this.y, b.minY, b.maxY),
       this.context()).catch((error: Error): void => {
       if (this.alive) { this.getUIContext().getPromptAction().showToast({ message: error.message }); }
@@ -211,7 +223,7 @@ export struct ThreadPopupButton {
     .priorityGesture(PanGesture({ direction: PanDirection.All, distance: 8 })
       .onActionStart((): void => { this.dragStart(); })
       .onActionUpdate((event: GestureEvent): void => { this.dragUpdate(event); })
-      .onActionEnd((): void => { this.dragEnd(false); })
+      .onActionEnd((event: GestureEvent): void => { this.dragEnd(false, event.velocityX); })
       .onActionCancel((): void => { this.dragEnd(true); }))
   }
 
@@ -223,18 +235,22 @@ export struct ThreadPopupButton {
           .width(THREAD_ACTION_BUTTON_SIZE).height(THREAD_ACTION_BUTTON_SIZE)
           .hitTestBehavior(HitTestMode.Transparent)
           .position(this.fanPoint(index))
-          .transition(motionTransition(TransitionEffect.OPACITY, MotionEffect.FADE).combine(motionTransition(TransitionEffect.translate({
-            x: this.x - this.fanPoint(index).x, y: this.y - this.fanPoint(index).y
-          }), MotionEffect.MOVE)).animation({ duration: motionStore.enabled && motionStore.arkuiEnabled ? 180 : 0,
-            curve: Curve.EaseOut }))
+          .transition(motionConfig.transition(
+            TransitionEffect.OPACITY.combine(TransitionEffect.translate({
+              x: this.x - this.fanPoint(index).x, y: this.y - this.fanPoint(index).y
+            })).animation(motionConfig.responsiveParam())
+          ))
         }, (index: number): string => `${index}`)
       }
       this.MainButton()
     }
     .width(this.viewportWidth).height(this.viewportHeight)
     .position({ x: 0, y: 0 })
+    .visibility(this.hiddenByOverlay ? Visibility.Hidden : Visibility.Visible)
     .responseRegion(this.hitRegions())
-    .hitTestBehavior(this.active ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
-    .accessibilityLevel(this.active ? 'auto' : 'no-hide-descendants')
+    .hitTestBehavior(this.hiddenByOverlay || !this.ready
+      ? HitTestMode.None
+      : (this.active ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS))
+    .accessibilityLevel(this.active && !this.hiddenByOverlay ? 'auto' : 'no-hide-descendants')
   }
 }

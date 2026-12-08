@@ -1149,7 +1149,7 @@ export class TiebaApi {
     }
 
     const body: Uint8Array =
-      SelfProfileParams.wrapMultipart(SelfProfileParams.buildRequest(portrait, device));
+      SelfProfileParams.wrapMultipart(SelfProfileParams.buildRequest(portrait, device, session));
     const transport: HttpResult = await client.postBinary(
       SelfProfileParams.url(TiebaHost.APP), body, SelfProfileParams.headers(session));
     if (!transport.ok) {
@@ -1166,8 +1166,9 @@ export class TiebaApi {
     const info: UserProfileInfo = parseSelfProfileProto(transport.bytes);
     hilog.info(0x0000, 'TiebaApi',
       'self profile(pb): concern=%{public}d fans=%{public}d level=%{public}d'
-        + ' likeForum=%{public}d post=%{public}d',
-      info.concernNum, info.fansNum, info.levelId, info.likeForumNum, info.postNum);
+        + ' score=%{public}d target=%{public}d likeForum=%{public}d thread=%{public}d post=%{public}d',
+      info.concernNum, info.fansNum, info.levelId,
+      info.levelScore, info.levelTargetScore, info.likeForumNum, info.threadNum, info.postNum);
     return info;
   }
 
@@ -1899,8 +1900,10 @@ export class TiebaApi {
     if (targetPid > 0) {
       params.push(new SignParam('pid', String(targetPid)));
     }
-    const onlyAuthor: boolean = sortType === ReplySortType.ONLY_AUTHOR;
-    const serverSort: number = onlyAuthor ? ReplySortType.ASC : sortType;
+    const onlyAuthor: boolean = sortType === ReplySortType.ONLY_AUTHOR
+      || sortType === ReplySortType.ONLY_AUTHOR_DESC;
+    const serverSort: number = sortType === ReplySortType.DESC || sortType === ReplySortType.ONLY_AUTHOR_DESC
+      ? ReplySortType.DESC : ReplySortType.ASC;
     params.push(new SignParam('r', String(serverSort)));
     params.push(new SignParam('lz', onlyAuthor ? '1' : '0'));
     // 楼中楼内联预览：`with_floor=1&floor_rn=N` 让服务端随楼层下发前 N 条，预览块靠它一次成型；

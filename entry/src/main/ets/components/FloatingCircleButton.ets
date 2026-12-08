@@ -1,8 +1,7 @@
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionDuration, motionSpringCurve, motionTransition } from '../common/appearance/MotionPolicy';
-import { motionStore } from '../common/appearance/MotionStore';
+import { motionConfig, motionDuration } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
+import { materialAdapter } from '../common/material/MaterialAdapter';
 import { common } from '@kit.AbilityKit';
-import { curves } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { GlassCircleButton } from './GlassCircleButton';
 import { smartReachStore, SmartReachStore } from '../common/appearance/SmartReachStore';
@@ -44,6 +43,8 @@ export struct FloatingCircleButton {
   @Param viewportHeight: number = 0;
   @Param topInset: number = 0;
   @Param active: boolean = true;
+  /** 外部显隐控制；透传进内部节点，避免在自定义组件外挂 `.visibility()` 触发 `__Common__` 包裹导致定位偏移。 */
+  @Param visible: boolean = true;
   /** 外部叠加的横向位移（如首页切页跟手横滑）；透传进内部 translate，避免在自定义组件外挂通用属性触发 __Common__ 包裹。 */
   @Param externalOffsetX: number = 0;
   /** 刷新中的锁：不响应点击、不参与换边。发帖按钮保持默认 false。 */
@@ -148,7 +149,7 @@ export struct FloatingCircleButton {
   syncSubscription(): void {
     if (!this.alive) { return; }
     if (!this.enabledByUser() || !this.prefs.foreground || !this.active) {
-      this.cancelPending(); this.stop(); return;
+      this.cancelPending(); this.cancelSlide(); this.stop(); return;
     }
     if (!canIUse('SystemCapability.MultimodalAwareness.Motion')) {
       this.prefs.status = '当前设备不支持智感握姿，可手动拖拽'; return;
@@ -170,6 +171,11 @@ export struct FloatingCircleButton {
   private cancelPending(): void {
     if (this.timer >= 0) { clearTimeout(this.timer); this.timer = -1; }
     this.pendingSide = 0;
+  }
+
+  private cancelSlide(): void {
+    if (this.slideTimer >= 0) { clearTimeout(this.slideTimer); this.slideTimer = -1; }
+    this.slideOffset = 0;
   }
 
   private onHolding(status: number): void {
@@ -220,7 +226,7 @@ export struct FloatingCircleButton {
      * 用 `onFinish` 拿准结束点，另留一个兜底定时器。
      */
     const jump = (): void => {
-      if (jumped || !this.alive) { return; }
+      if (jumped || !this.alive || !this.active || !this.enabledByUser() || !this.prefs.foreground) { return; }
       jumped = true;
       if (this.slideTimer >= 0) { clearTimeout(this.slideTimer); this.slideTimer = -1; }
       // 跳位：位置直接换到对侧屏外，再从这里滑入，中间不经过内容区。
@@ -233,12 +239,17 @@ export struct FloatingCircleButton {
       // 下一帧再启动滑入，保证 `-out` 是起点而不是新的动画目标。
       this.slideTimer = setTimeout((): void => {
         this.slideTimer = -1;
-        if (!this.alive) { return; }
-        this.getUIContext().animateTo({ duration: motionDuration(240), curve: motionSpringCurve() }, (): void => {
+        if (!this.alive || !this.active) { this.slideOffset = 0; return; }
+        motionConfig.animate(this.getUIContext(), motionConfig.standardParam(), (): void => {
           this.slideOffset = 0;
         });
       }, 16);
     };
+    if (motionConfig.isOff) {
+      this.slideOffset = out;
+      jump();
+      return;
+    }
     // 完成回调走 `AnimateParam.onFinish`（本 SDK 的 `animateTo` 只有两个入参）。
     this.getUIContext().animateTo({ duration: motionDuration(150), curve: Curve.EaseIn, onFinish: jump }, (): void => {
       this.slideOffset = out;
@@ -273,14 +284,22 @@ export struct FloatingCircleButton {
     this.x = bestX; this.y = bestY;
   }
 
-  private finishMove(): void {
+  private finishMove(velocityX: number = 0): void {
     this.dragging = false; this.pressed = false; this.suppressClickUntil = Date.now() + 300;
     this.cancelPending();
     const b: FloatingBounds = this.bounds();
-    this.getUIContext().animateTo({ duration: motionDuration(220, MotionEffect.MOVE), curve: Curve.EaseOut }, (): void => {
-      this.x = dockFloatingX(this.x, b);
+    const targetX: number = Math.abs(velocityX) > 450
+      ? (velocityX < 0 ? b.minX : b.maxX)
+      : dockFloatingX(this.x, b);
+    const dx: number = targetX - this.x;
+    const denom: number = dx >= 0 ? Math.max(40, dx) : Math.min(-40, dx);
+    const rawV: number = Math.abs(dx) > 1 ? velocityX / denom : 0;
+    const normalizedV: number = Math.max(-14, Math.min(14, rawV));
+    motionConfig.animate(this.getUIContext(), motionConfig.interpolatingParam(normalizedV), (): void => {
+      this.x = targetX;
       this.avoidObstacle();
     });
+    haptics.edgeSnap();
     this.left = this.x < this.viewportWidth / 2;
     this.savePosition();
   }
@@ -305,7 +324,7 @@ export struct FloatingCircleButton {
       // 内层比外层小会出现"拖得到、按不出反馈"的夹心区。
       GlassCircleButton({ symbol: this.symbol, diameter: this.diameter, iconSize: this.iconSize,
         slot: this.slot, iconColor: Color.White, hitRegion: Math.min(this.diameter, 40),
-        composePressLight: this.pressed && motionStore.isOn(MotionEffect.HDS_POINT_LIGHT) ? LIGHT_INTENSITY : 0,
+        composePressLight: this.pressed ? materialAdapter.ambientLightIntensity(LIGHT_INTENSITY) : 0,
         onTap: (): void => {
           if (!this.dragging && Date.now() >= this.suppressClickUntil && !this.busy) { this.onTap(); }
         } })
@@ -318,25 +337,36 @@ export struct FloatingCircleButton {
       .translate({ x: this.slideOffset + this.externalOffsetX, y: 0 })
       // 入场从停靠侧边缘平移进来。不能改回 `.animation()` 隐式动画：它会把初始 (16,16)
       // 到记忆位置的跳变也做成动画，表现为"按钮从屏幕左上角飞过来"。
-      .transition(motionTransition(TransitionEffect.translate({ x: this.left ? -SLIDE_OUT_DISTANCE : SLIDE_OUT_DISTANCE }),
-        MotionEffect.MOVE).animation({ duration: motionDuration(300), curve: motionSpringCurve() }))
+      .transition(motionConfig.transition(
+        TransitionEffect.translate({ x: this.left ? -SLIDE_OUT_DISTANCE : SLIDE_OUT_DISTANCE })
+          .animation(motionConfig.standardParam())
+      ))
       .hitTestBehavior(this.active ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
+      .visibility(this.visible ? Visibility.Visible : Visibility.Hidden)
       .accessibilityLevel(this.active ? 'auto' : 'no-hide-descendants')
       .accessibilityText(this.label)
       .onTouch((event: TouchEvent): void => {
         // 材质 interactive 在悬浮按钮上不生效（官方生效区域限制），形变由 scale + 弹簧曲线自行模拟。
         if (event.type === TouchType.Down) {
           this.pressed = true; this.cancelPending();
-          this.getUIContext().animateTo({ curve: curves.springMotion(0.15, 0.86) }, (): void => {
-            this.pressScale = 0.9;
-          });
+          if (!motionConfig.isOff) {
+            motionConfig.animate(this.getUIContext(), motionConfig.responsiveParam(), (): void => {
+              this.pressScale = 0.9;
+            });
+          } else {
+            this.pressScale = 1;
+          }
         }
         else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
           this.pressed = false; this.scheduleMove();
-          // 欠阻尼回弹，带轻微过冲；Up 与 Cancel 都要恢复，避免中断后停在缩小态。
-          this.getUIContext().animateTo({ curve: curves.springMotion(0.55, 0.825) }, (): void => {
+          if (!motionConfig.isOff) {
+            // 欠阻尼回弹，带轻微过冲；Up 与 Cancel 都要恢复，避免中断后停在缩小态。
+            motionConfig.animate(this.getUIContext(), motionConfig.responsiveParam(), (): void => {
+              this.pressScale = 1;
+            });
+          } else {
             this.pressScale = 1;
-          });
+          }
         }
       })
       .scale({ x: this.pressScale, y: this.pressScale })
@@ -349,11 +379,15 @@ export struct FloatingCircleButton {
         })
         .onActionUpdate((event: GestureEvent): void => {
           const b: FloatingBounds = this.bounds();
-          this.x = clampFloating(this.originX + event.offsetX, b.minX, b.maxX);
-          this.y = clampFloating(this.originY + event.offsetY, b.minY, b.maxY);
+          const nextX: number = clampFloating(this.originX + event.offsetX, b.minX, b.maxX);
+          const nextY: number = clampFloating(this.originY + event.offsetY, b.minY, b.maxY);
+          motionConfig.animate(this.getUIContext(), motionConfig.responsiveParam(0), (): void => {
+            this.x = nextX;
+            this.y = nextY;
+          });
         })
-        .onActionEnd((): void => {
-          this.finishMove();
+        .onActionEnd((event: GestureEvent): void => {
+          this.finishMove(event.velocityX);
         })
         .onActionCancel((): void => {
           this.dragging = false; this.pressed = false; this.suppressClickUntil = Date.now() + 300;

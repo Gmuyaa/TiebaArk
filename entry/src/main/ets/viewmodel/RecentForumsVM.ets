@@ -1,4 +1,7 @@
-/** 进吧页「我的足迹」VM：从本地浏览历史聚合最近看过的吧，并复用既有补图通道补齐/自愈头像。 */
+/**
+ * 进吧页「我的足迹」VM：把帖子浏览历史与「直接进吧页」的足迹聚合成最近逛过的吧，
+ * 并复用既有补图通道补齐/自愈头像。
+ */
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { TiebaApi } from '../api/TiebaApi';
@@ -7,9 +10,11 @@ import { FollowForumItem } from '../model/FollowForum';
 import {
   forgetCachedForumAvatar, getForumAvatar, getForumAvatarId, putForumAvatar
 } from '../model/ForumAvatarStore';
-import { buildRecentForums, RECENT_FORUMS_MAX, RecentForumItem } from '../model/RecentForums';
+import {
+  buildRecentForums, mergeRecentSources, RECENT_FORUMS_MAX, RecentForumItem, RecentForumSource
+} from '../model/RecentForums';
 import { TiebaDevice } from '../net/TiebaParams';
-import { BrowseItem, loadBrowseHistory } from '../utils/BrowseHistory';
+import { BrowseItem, ForumVisitItem, loadBrowseHistory, loadForumVisits } from '../utils/BrowseHistory';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import {
   backfillForumAvatars, ForumAvatarBackfillPlan, ForumAvatarNeed
@@ -33,20 +38,33 @@ export class RecentForumsVM {
     this.retrying.clear();
   }
 
-  async load(context: common.UIAbilityContext): Promise<void> {
+  /** 读取并重排足迹；`quiet` 只读本地数据、不发补图请求，用于进吧页在后台时预排顺序。 */
+  async load(context: common.UIAbilityContext, quiet: boolean = false): Promise<void> {
     if (this.disposed) { return; }
     const epoch: number = ++this.readEpoch;
     try {
+      // 帖子历史（点开过帖子）与吧页足迹（只进吧没点帖）都要算，否则直接进吧页不会留下任何记录。
       const history: BrowseItem[] = await loadBrowseHistory(context);
+      const visits: ForumVisitItem[] = await loadForumVisits(context);
       if (this.disposed || epoch !== this.readEpoch) { return; }
+      const historySources: RecentForumSource[] = [];
+      for (const item of history) {
+        historySources.push({ forumName: item.forumName, forumAvatar: item.forumAvatar, timeMs: item.timeMs });
+      }
+      const visitSources: RecentForumSource[] = [];
+      for (const item of visits) {
+        visitSources.push({ forumName: item.forumName, forumAvatar: item.avatar, timeMs: item.timeMs });
+      }
       const items: RecentForumItem[] = buildRecentForums(
-        history,
+        mergeRecentSources(visitSources, historySources),
         RECENT_FORUMS_MAX,
         (name: string): string => getForumAvatar(name)
       );
       this.forums = items;
       this.loaded = true;
-      void this.resolveAvatars(context, epoch);
+      if (!quiet) {
+        void this.resolveAvatars(context, epoch);
+      }
     } catch {
       if (!this.disposed && epoch === this.readEpoch) {
         this.loaded = true;

@@ -102,6 +102,6 @@ export struct BlockManagePane {
     const parts: string[] = [];
     if (item.forumName.length > 0) { parts.push(`${item.forumName}吧`); }
     if (item.authorName.length > 0) { parts.push(item.authorName); }
-    return parts.join(' · ');
+    return parts.join('  ');
   }
 }

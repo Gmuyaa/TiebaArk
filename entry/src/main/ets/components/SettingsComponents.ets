@@ -6,7 +6,7 @@ import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
 import { SettingsOptionItem } from '../model/SettingsModel';
 import { materialManager } from '../common/material/MaterialManager';
 import { MaterialSlot } from '../common/material/MaterialConfig';
-import { popupMotion } from '../common/appearance/MotionPolicy';
+import { motionConfig, popupMotion, sliderMaterial } from '../common/appearance/MotionPolicy';
 import { LengthMetrics } from '@kit.ArkUI';
 import { ForumAvatarImage, forumAvatarRadius } from './ForumAvatarImage';
 
@@ -188,6 +188,8 @@ export struct SettingsEntryRow {
   @Param sub: string = '';
   @Param summary: string = '';
   @Param icon: Resource | undefined = undefined;
+  /** 独立单色图标染色（不传 badgeStart/badgeEnd 时生效）。 */
+  @Param iconColor: ResourceColor | undefined = undefined;
   /** 微渐变实彩徽章起止色（传非空串启用精致纯白图标徽章）。 */
   @Param badgeStart: string = '';
   @Param badgeEnd: string = '';
@@ -259,7 +261,7 @@ export struct SettingsEntryRow {
       Row() {
         SymbolGlyph(this.icon)
           .fontSize(22).maxFontScale(1)
-          .fontColor([AppTheme.ICON])
+          .fontColor([this.iconColor ?? AppTheme.ICON])
       }
       .width(SettingsLayout.ICON_BOX)
       .height(SettingsLayout.ICON_BOX)
@@ -296,7 +298,6 @@ export struct SettingsEntryRow {
         .height(26)
         .borderRadius(7)
         .objectFit(ImageFit.Cover)
-        .border({ width: 0.5, color: AppTheme.DIVIDER })
         .margin({ left: 8 })
     }
     if (this.summary.length > 0 && (this.sub.length > 0 || !summaryBelow(this.label, this.summary))) {
@@ -366,7 +367,7 @@ export struct SettingsOptionRow {
   }
 }
 
-/** 分段胶囊选择行：支持双排全宽或单行右侧紧凑模式（大字号自动回落双排防截断）。 */
+/** 分段胶囊选择行：支持双排全宽或单行右侧紧凑模式（大字号自动回落双排防截断），滑块高亮平滑跟随。 */
 @ComponentV2
 export struct SettingsSegmentRow {
   @Param label: string = '';
@@ -377,6 +378,7 @@ export struct SettingsSegmentRow {
   @Param interactionEnabled: boolean = true;
   @Param showDivider: boolean = true;
   @Event onSelect: (index: number) => void = (_index: number): void => {};
+  @Local private trackWidth: number = 0;
 
   private isOptionDisabled(index: number): boolean {
     return !this.interactionEnabled || this.disabledIndices.indexOf(index) >= 0;
@@ -386,43 +388,80 @@ export struct SettingsSegmentRow {
     return this.compact && this.options.length === 2 && settingsFontScale() <= 1.15;
   }
 
+  private compactSlotWidth(): number {
+    let maxChars: number = 0;
+    for (let i = 0; i < this.options.length; i++) {
+      if (this.options[i].length > maxChars) {
+        maxChars = this.options[i].length;
+      }
+    }
+    return maxChars >= 4 ? 72 : 58;
+  }
+
+  private slotWidth(fullWidth: boolean): number {
+    if (this.options.length === 0) {
+      return 0;
+    }
+    if (!fullWidth) {
+      return this.compactSlotWidth();
+    }
+    return this.trackWidth > 0 ? this.trackWidth / this.options.length : 0;
+  }
+
   @Builder
   private SegmentPill(fullWidth: boolean) {
-    Row({ space: 2 }) {
-      ForEach(this.options, (optionLabel: string, index: number) => {
-        Row() {
-          Text(optionLabel)
-            .fontSize(fullWidth ? SettingsLayout.VALUE_SIZE : 13)
-            .fontWeight(index === this.selectedIndex ? FontWeight.Medium : FontWeight.Regular)
-            .fontColor(this.isOptionDisabled(index)
-              ? AppTheme.NOTE_TEXT
-              : (index === this.selectedIndex ? AppTheme.ACCENT : AppTheme.TEXT_SUB))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+    Row() {
+      Stack({ alignContent: Alignment.Start }) {
+        if (this.options.length > 0 && this.selectedIndex >= 0
+          && this.selectedIndex < this.options.length && this.slotWidth(fullWidth) > 0) {
+          Row()
+            .width(this.slotWidth(fullWidth))
+            .height(fullWidth ? SettingsLayout.SEGMENT_H : 30)
+            .borderRadius(SettingsLayout.SEGMENT_RADIUS - 2)
+            .backgroundColor(AppTheme.CARD)
+            .shadow({ radius: 4, color: '#14000000', offsetX: 0, offsetY: 1 })
+            .translate({ x: this.selectedIndex * this.slotWidth(fullWidth), y: 0 })
+            .animation(motionConfig.responsiveParam())
+            .hitTestBehavior(HitTestMode.None)
         }
-        .layoutWeight(fullWidth ? 1 : 0)
-        .constraintSize({ minWidth: fullWidth ? 0 : 54, minHeight: fullWidth ? SettingsLayout.SEGMENT_H : 30 })
-        .padding({ left: fullWidth ? 6 : 12, right: fullWidth ? 6 : 12, top: 5, bottom: 5 })
-        .borderRadius(SettingsLayout.SEGMENT_RADIUS - 2)
-        .backgroundColor(index === this.selectedIndex ? AppTheme.CARD : Color.Transparent)
-        .opacity(this.isOptionDisabled(index) ? 0.42 : 1)
-        .border({
-          width: index === this.selectedIndex ? 0.5 : 0,
-          color: AppTheme.DIVIDER
-        })
-        .shadow(index === this.selectedIndex
-          ? { radius: 4, color: '#12000000', offsetX: 0, offsetY: 1 }
-          : { radius: 0, color: Color.Transparent })
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .enabled(!this.isOptionDisabled(index))
-        .onClick((): void => {
-          if (!this.isOptionDisabled(index) && index !== this.selectedIndex) {
-            this.onSelect(index);
-          }
-        })
-      }, (optionLabel: string, index: number) =>
-        `seg_${index}_${optionLabel}_${this.selectedIndex === index ? 1 : 0}_${this.disabledIndices.indexOf(index) >= 0 ? 1 : 0}`)
+
+        Row({ space: 0 }) {
+          ForEach(this.options, (optionLabel: string, index: number) => {
+            Row() {
+              Text(optionLabel)
+                .fontSize(fullWidth ? SettingsLayout.VALUE_SIZE : 13)
+                .fontWeight(index === this.selectedIndex ? FontWeight.Medium : FontWeight.Regular)
+                .fontColor(this.isOptionDisabled(index)
+                  ? AppTheme.NOTE_TEXT
+                  : (index === this.selectedIndex ? AppTheme.ACCENT : AppTheme.TEXT_SUB))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .width(fullWidth ? undefined : this.compactSlotWidth())
+            .layoutWeight(fullWidth ? 1 : 0)
+            .height(fullWidth ? SettingsLayout.SEGMENT_H : 30)
+            .padding({ left: fullWidth ? 6 : 4, right: fullWidth ? 6 : 4 })
+            .backgroundColor(Color.Transparent)
+            .opacity(this.isOptionDisabled(index) ? 0.42 : 1)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .enabled(!this.isOptionDisabled(index))
+            .onClick((): void => {
+              if (!this.isOptionDisabled(index) && index !== this.selectedIndex) {
+                this.onSelect(index);
+              }
+            })
+          }, (optionLabel: string, index: number) => `seg_${index}_${optionLabel}`)
+        }
+        .width(fullWidth ? '100%' : this.options.length * this.compactSlotWidth())
+      }
+      .width(fullWidth ? '100%' : this.options.length * this.compactSlotWidth())
+      .onAreaChange((_old: Area, area: Area): void => {
+        const w: number = Number(area.width);
+        if (w > 0 && Math.abs(w - this.trackWidth) > 0.5) {
+          this.trackWidth = w;
+        }
+      })
     }
     .width(fullWidth ? '100%' : undefined)
     .padding(SettingsLayout.SEGMENT_PAD)
@@ -697,5 +736,117 @@ export struct SettingsNote {
       .width('100%')
       .padding({ left: 12, right: 4 })
       .margin({ top: 10 })
+  }
+}
+
+/** 分组底部说明：位于分组卡片下方，解释上方选项的作用或边界。 */
+@ComponentV2
+export struct SettingsFooter {
+  @Param text: string = '';
+
+  build() {
+    if (this.text.length > 0) {
+      Text(this.text)
+        .fontSize(12)
+        .lineHeight(17)
+        .fontColor(AppTheme.NOTE_TEXT)
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 6, bottom: 2 })
+    }
+  }
+}
+
+/** 设置分组容器：可选顶部标题 + SettingsCard + 可选底部说明。 */
+@ComponentV2
+export struct PrefSection {
+  @Param title: string = '';
+  @Param footer: string = '';
+  @Param first: boolean = false;
+  @Param marginTop: number = 0;
+  @BuilderParam content: () => void = this.emptyContent;
+
+  @Builder
+  emptyContent() {
+  }
+
+  build() {
+    Column() {
+      if (this.title.length > 0) {
+        SettingsGroupTitle({ title: this.title, first: this.first })
+      }
+      SettingsCard({
+        marginTop: this.title.length > 0 ? 0 : this.marginTop,
+        content: (): void => { this.content(); }
+      })
+      if (this.footer.length > 0) {
+        SettingsFooter({ text: this.footer })
+      }
+    }
+    .width('100%')
+  }
+}
+
+/** 滑块设置行：左侧标题 + 右上角等宽数字值徽章 + 下方系统材质滑块。 */
+@ComponentV2
+export struct PrefSliderRow {
+  @Param label: string = '';
+  @Param valueText: string = '';
+  @Param value: number = 0;
+  @Param min: number = 0;
+  @Param max: number = 100;
+  @Param step: number = 1;
+  @Param showDivider: boolean = false;
+  @Event onChange: (value: number, mode: SliderChangeMode) => void = (_v: number, _m: SliderChangeMode): void => {};
+
+  build() {
+    Column() {
+      Column({ space: 6 }) {
+        Row({ space: 8 }) {
+          Text(this.label)
+            .fontSize(SettingsLayout.LABEL_SIZE)
+            .fontColor(AppTheme.TEXT_MAIN)
+            .layoutWeight(1)
+          if (this.valueText.length > 0) {
+            Text(this.valueText)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(AppTheme.ACCENT_DARK)
+              .fontFeature('"tnum" 1')
+              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+              .borderRadius(8)
+              .backgroundColor(AppTheme.ACCENT_LIGHT)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Slider({
+          value: this.value,
+          min: this.min,
+          max: this.max,
+          step: this.step,
+          style: SliderStyle.InSet
+        })
+          .systemMaterial(sliderMaterial())
+          .width('100%')
+          .selectedColor(AppTheme.ACCENT)
+          .onChange((value: number, mode: SliderChangeMode): void => {
+            this.onChange(value, mode);
+          })
+      }
+      .width('100%')
+      .padding({
+        left: SettingsLayout.ROW_PAD_L, right: SettingsLayout.ROW_PAD_R,
+        top: 12, bottom: 10
+      })
+
+      if (this.showDivider) {
+        Divider()
+          .color(AppTheme.DIVIDER)
+          .strokeWidth(0.5)
+          .margin({ left: SettingsLayout.ROW_PAD_L })
+      }
+    }
+    .width('100%')
   }
 }

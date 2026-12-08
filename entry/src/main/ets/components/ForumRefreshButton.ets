@@ -11,6 +11,7 @@ export struct ForumRefreshButton {
   @Param viewportHeight: number = 0;
   @Param topInset: number = 0;
   @Param active: boolean = true;
+  @Param visible: boolean = true;
   @Param busy: boolean = false;
   @Param obstacleX: number = 0;
   @Param obstacleY: number = 0;
@@ -27,6 +28,7 @@ export struct ForumRefreshButton {
       viewportHeight: this.viewportHeight,
       topInset: this.topInset,
       active: this.active,
+      visible: this.visible,
       busy: this.busy,
       symbol: $r('sys.symbol.arrow_clockwise'),
       diameter: 48,

@@ -1,4 +1,4 @@
-/** 设置 → 屏蔽与隐私 → 系统权限：按常见应用权限管理样式，写明权限名称、使用场景与真实状态，点击可直达系统设置。 */
+/** 设置 → 隐私 → 系统权限：按常见应用权限管理样式，写明权限名称、使用场景与真实状态，点击可直达系统设置。 */
 import { common } from '@kit.AbilityKit';
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
 import { AppPermission } from '../model/AppPermissions';
@@ -45,6 +45,7 @@ export struct AppPermissionsPane {
     switch (item.name) {
       case 'ohos.permission.INTERNET': return '网络访问权限';
       case 'ohos.permission.GET_NETWORK_INFO': return '网络状态权限';
+      case 'ohos.permission.VIBRATE': return '触感反馈权限';
       case 'ohos.permission.DETECT_GESTURE': return '智感握姿权限';
       case 'ohos.permission.CAMERA': return '相机权限';
       case 'ohos.permission.MICROPHONE': return '麦克风权限';
@@ -60,8 +61,10 @@ export struct AppPermissionsPane {
         return '用于连接贴吧服务，加载帖子图文、音视频内容及同步登录状态。';
       case 'ohos.permission.GET_NETWORK_INFO':
         return '用于识别当前 Wi-Fi 或移动数据环境，按你的设置切换图片画质与动图自动播放。';
+      case 'ohos.permission.VIBRATE':
+        return '用于点赞、收藏、下拉刷新过线、悬浮按钮贴边与字号默认刻度时的轻量线性马达微震反馈。';
       case 'ohos.permission.DETECT_GESTURE':
-        return '用于感知单手握持方向，自动将首页发帖按钮、分类胶囊与看图胶囊调整至顺手一侧。';
+        return '用于感知单手握持方向，自动将悬浮刷新按钮、吧页悬浮分区与看图悬浮工具栏调整至顺手一侧。';
       case 'ohos.permission.READ_IMAGEVIDEO':
         return '更换头像、发帖选图与保存图片均通过系统安全选择器按需完成，无需授予全盘相册读写权限。';
       case 'ohos.permission.CAMERA':

@@ -921,13 +921,22 @@ export function mergeAuthorFallback(primary: UserBrief, fallback: UserBrief | un
 
 /**
  * 一级回复排序。数值 0/1/2 与 `/c/f/pb/page` 的 `r` 参数一致；
- * ONLY_AUTHOR 通过独立的 `lz=1` 请求，不能作为 `r` 发送。
+ * ONLY_AUTHOR / ONLY_AUTHOR_DESC 通过独立的 `lz=1` 配合 `r=0/1` 请求，不能直接作为 `r` 发送。
  */
 export enum ReplySortType {
   ASC = 0,
   DESC = 1,
   HOT = 2,
-  ONLY_AUTHOR = 3
+  ONLY_AUTHOR = 3,
+  ONLY_AUTHOR_DESC = 4
+}
+
+export function isOnlyAuthorSort(type: ReplySortType): boolean {
+  return type === ReplySortType.ONLY_AUTHOR || type === ReplySortType.ONLY_AUTHOR_DESC;
+}
+
+export function isReverseReplySort(type: ReplySortType): boolean {
+  return type === ReplySortType.DESC || type === ReplySortType.ONLY_AUTHOR_DESC;
 }
 
 export function isReplySortSupported(type: ReplySortType): boolean {

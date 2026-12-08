@@ -1,4 +1,5 @@
 import { motionEdgeEffect } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
 import { PageState, ListFooter } from '../components/PageState';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
 import { common } from '@kit.AbilityKit';
@@ -14,6 +15,7 @@ import { VideoFeedVM } from '../viewmodel/VideoFeedVM';
 @ComponentV2
 export struct VideoFeedPage {
   @Local pullRefreshDragging: boolean = false;
+  private refreshHapticFired: boolean = false;
   @Local vm: VideoFeedVM = new VideoFeedVM();
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
   @Local refreshing: boolean = false;
@@ -45,7 +47,7 @@ export struct VideoFeedPage {
       Text(item.title.length > 0 ? item.title : '视频帖').fontSize(16).fontColor(AppTheme.TEXT_MAIN)
         .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
       if (item.authorName.length > 0 || item.forumName.length > 0) {
-        Text([item.authorName, item.forumName.length > 0 ? (item.forumName.endsWith('吧') ? item.forumName : `${item.forumName}吧`) : ''].filter((value: string) => value.length > 0).join(' · '))
+        Text([item.authorName, item.forumName.length > 0 ? (item.forumName.endsWith('吧') ? item.forumName : `${item.forumName}吧`) : ''].filter((value: string) => value.length > 0).join('  '))
           .fontSize(12).fontColor(AppTheme.TEXT_SUB).width('100%')
       }
     }.width('100%').padding(14).backgroundColor(AppTheme.CARD).borderRadius(16)
@@ -85,6 +87,14 @@ export struct VideoFeedPage {
         }.refreshOffset(PULL_REFRESH_OFFSET)
         .onStateChange((state: RefreshStatus) => {
           this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+          if (state === RefreshStatus.OverDrag) {
+            if (!this.refreshHapticFired) {
+              this.refreshHapticFired = true;
+              haptics.refreshThreshold();
+            }
+          } else {
+            this.refreshHapticFired = false;
+          }
         }).layoutWeight(1).onRefreshing(() => { void this.reload(); })
       }.width('100%').height('100%').padding({ top: this.statusBarH }).backgroundColor(AppTheme.BG)
     }.hideTitleBar(true)

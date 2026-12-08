@@ -1,5 +1,4 @@
 import { common } from '@kit.AbilityKit';
-import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AgreeResponse, TiebaApi } from '../api/TiebaApi';
 import { authSession } from '../auth/AuthSession';
 import { isAgreeSupported, resolveAgreeCount, resolveAgreeLiked, unsupportedAgreeTip } from '../model/ThreadDetail';
@@ -40,14 +39,13 @@ class AgreeWriteState {
   }
 }
 
-/** 串行发送同一目标的最后点击意图；读回位置及页面数据同步由调用方提供。 */
+/** 串行发送同一目标的最后点击意图；opAgree 成功后保留本地点赞态，仅在失败或超时时回滚。 */
 export class AgreeActionVM {
   private api: TiebaApi = new TiebaApi();
   private writes: Map<string, AgreeWriteState> = new Map();
-  private confirmations: Map<string, number> = new Map();
 
   async toggle(context: common.UIAbilityContext, target: AgreeTarget, state: AgreeState,
-    isCurrent: () => boolean, confirm: (current: () => boolean) => Promise<void>): Promise<string> {
+    isCurrent: () => boolean): Promise<string> {
     const session: TiebaSession = authSession.session();
     const owner: string = authSession.sessionKey();
     if (!session.hasBduss()) { return '需要登录后才能点赞'; }
@@ -63,7 +61,6 @@ export class AgreeActionVM {
       existing.desired = desired;
       return '';
     }
-    this.confirmations.set(key, (this.confirmations.get(key) ?? 0) + 1);
     const flight: AgreeWriteState = new AgreeWriteState(desired, before, state, target.generation);
     this.writes.set(key, flight);
     state.pending = true;
@@ -77,7 +74,8 @@ export class AgreeActionVM {
         const next: boolean = flight.desired;
         wrote = true;
         const response: AgreeResponse = await this.api.agreePost(device, session, target.tid, target.pid,
-          next, target.objType, target.objType === AgreeObjType.POST ? target.forumId : 0);
+          next, target.objType,
+          (target.objType === AgreeObjType.POST || target.objType === AgreeObjType.THREAD) ? target.forumId : 0);
         if (!current()) { return '账号或帖子已变化，请重新读取点赞结果'; }
         if (response.ok) {
           flight.expected = next;
@@ -94,19 +92,14 @@ export class AgreeActionVM {
       }
     } finally {
       if (this.writes.get(key) === flight) {
+        if (wrote && current() && flight.desired === flight.expected && state.toggled) {
+          const finalCount: number = state.displayCount();
+          state.isAgreed = flight.expected;
+          state.count = finalCount;
+          state.toggled = false;
+        }
         state.pending = false;
         this.writes.delete(key);
-      }
-      if (wrote && current()) {
-        const token: number = (this.confirmations.get(key) ?? 0) + 1;
-        this.confirmations.set(key, token);
-        const confirmedCurrent: () => boolean = (): boolean => current() && this.confirmations.get(key) === token;
-        setTimeout((): void => {
-          if (!confirmedCurrent()) { return; }
-          confirm(confirmedCurrent).catch((): void => {
-            hilog.warn(0x0000, 'AgreeFlow', 'source=confirm-unexpected-error');
-          });
-        }, 3000);
       }
     }
     return reason;

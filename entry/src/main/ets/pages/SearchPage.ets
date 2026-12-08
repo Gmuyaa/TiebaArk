@@ -1,13 +1,16 @@
-/** 搜索页：输入、历史记录与结果导航。 */
+/** 搜索页：输入、搜索历史管理与结果导航。 */
 
 import { UiLayout } from '../common/appearance/UiLayout';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { ForumLinearBlurParams, resolveLinearTopBarBlur } from '../common/appearance/TopBarBlurStyleBuilder';
 import { common } from '@kit.AbilityKit';
-import { promptAction } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AppTheme } from '../theme/Theme';
 import { SearchPageHeader } from '../components/SearchPageHeader';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
-import { addSearchHistory, clearSearchHistory, loadSearchHistory } from '../utils/SearchHistory';
+import {
+  SearchDraftState, addSearchHistory, clearSearchHistory, loadSearchHistory, removeSearchHistory
+} from '../utils/SearchHistory';
 import { NavigationService, SearchResultParams } from '../navigation/AppNavigation';
 
 @ComponentV2
@@ -15,15 +18,35 @@ export struct SearchPage {
   @Local input: string = '';
   /** 搜索历史，最近在前；进入页面与从结果页返回时都重新读一次 */
   @Local history: string[] = [];
+  /** 编辑模式：防误触清空，允许单条删除或二次点击全部清空 */
+  @Local private editingHistory: boolean = false;
   /** 跳转结果页期间防重复提交（连按搜索键会压两个同样的页面进栈） */
   private submitting: boolean = false;
   /** 状态栏高度（vp），见 SafeArea.ets */
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
-  @Local headerHeight: number = STATUS_BAR_FALLBACK_VP + 90;
+  @Local headerHeight: number = STATUS_BAR_FALLBACK_VP + 58;
+  @Local private scrollOffsetY: number = 0;
+  @Local private viewportHeight: number = 800;
+  private scroller: Scroller = new Scroller();
+
+  private topBarBlur(): ForumLinearBlurParams {
+    const contentH: number = Math.max(40, this.headerHeight - this.statusBarH);
+    return resolveLinearTopBarBlur(
+      topBarBlurStore.snapshot(),
+      true,
+      this.scrollOffsetY,
+      this.statusBarH,
+      contentH,
+      Math.max(400, this.viewportHeight)
+    );
+  }
+
+  private hostContext(): common.UIAbilityContext {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
 
   aboutToAppear(): void {
-    const context: common.UIAbilityContext =
-      this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const context: common.UIAbilityContext = this.hostContext();
     readStatusBarVp(context).then((vp: number) => {
       this.statusBarH = vp;
     }).catch(() => {
@@ -33,10 +56,11 @@ export struct SearchPage {
   }
 
   private reloadHistory(): void {
-    const context: common.UIAbilityContext =
-      this.getUIContext().getHostContext() as common.UIAbilityContext;
-    loadSearchHistory(context).then((words: string[]) => {
+    loadSearchHistory(this.hostContext()).then((words: string[]) => {
       this.history = words;
+      if (words.length === 0) {
+        this.editingHistory = false;
+      }
     }).catch(() => {
       // 读失败按无历史处理
     });
@@ -54,9 +78,8 @@ export struct SearchPage {
       return;
     }
     this.submitting = true;
-    const context: common.UIAbilityContext =
-      this.getUIContext().getHostContext() as common.UIAbilityContext;
-    addSearchHistory(context, word).then((words: string[]) => {
+    this.editingHistory = false;
+    addSearchHistory(this.hostContext(), word).then((words: string[]) => {
       this.history = words;
     }).catch(() => {
       // 历史落库失败照常搜索
@@ -71,14 +94,25 @@ export struct SearchPage {
     NavigationService.back();
   }
 
+  private removeHistoryWord(word: string): void {
+    removeSearchHistory(this.hostContext(), word).then((words: string[]) => {
+      this.history = words;
+      if (words.length === 0) {
+        this.editingHistory = false;
+      }
+    }).catch(() => {
+      this.getUIContext().getPromptAction().showToast({ message: '删除失败，请重试', duration: 1600 });
+    });
+  }
+
   private clearHistory(): void {
     if (this.history.length === 0) {
+      this.editingHistory = false;
       return;
     }
-    const context: common.UIAbilityContext =
-      this.getUIContext().getHostContext() as common.UIAbilityContext;
-    clearSearchHistory(context).then(() => {
+    clearSearchHistory(this.hostContext()).then(() => {
       this.history = [];
+      this.editingHistory = false;
     }).catch(() => {
       this.getUIContext().getPromptAction().showToast({ message: '清空失败，请重试', duration: 1600 });
     });
@@ -87,105 +121,161 @@ export struct SearchPage {
   build() {
     HdsNavDestination() {
       Stack({ alignContent: Alignment.Top }) {
-        if (this.history.length > 0) {
-          Scroll() {
-            Column() {
-              Row().height(this.headerHeight + UiLayout.SEARCH_CONTENT_GAP).width('100%')
-              this.HistorySection()
-            }.width('100%')
+        Column() {
+          if (this.history.length > 0) {
+            Scroll(this.scroller) {
+              Column() {
+                this.HistoryBlock()
+              }
+              .width('100%')
+              .padding({ top: this.headerHeight + 2, bottom: 24 })
+              .alignItems(HorizontalAlign.Start)
+            }
+            .width('100%')
+            .height('100%')
+            .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring)
+            .align(Alignment.TopStart)
+            .onDidScroll((): void => {
+              this.scrollOffsetY = Math.max(0, this.scroller.currentOffset().yOffset);
+            })
           }
-            .width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
-            .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER })
         }
-        // 无历史时整个历史区不渲染（不需要复杂空状态）
+        .width('100%')
+        .height('100%')
+        .backgroundColor(AppTheme.BG)
+        .onAreaChange((_old: Area, area: Area): void => {
+          const h: number = Number(area.height);
+          if (h > 100 && Math.abs(h - this.viewportHeight) > 0.5) {
+            this.viewportHeight = h;
+          }
+        })
+        .linearGradientBlur(this.topBarBlur().radius, {
+          fractionStops: this.topBarBlur().stops,
+          direction: GradientDirection.Bottom
+        })
         this.TopBar()
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(AppTheme.CARD)
+      .backgroundColor(AppTheme.BG)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     }
-    // 搜索栏与历史标题固定在同一片沉浸材质上，历史内容从后方经过。
     .hideTitleBar(true)
     // 搜索前后保持顶栏原位，避免整页滑动让搜索框跟着移动。
     .systemTransition(NavigationSystemTransitionType.NONE)
     .onBackPressed((): boolean => { this.goBack(); return true; })
     .onShown(() => {
+      this.editingHistory = false;
+      if (SearchDraftState.dirty) {
+        this.input = SearchDraftState.text;
+        SearchDraftState.dirty = false;
+      }
       this.reloadHistory();
     })
   }
 
   @Builder
   TopBar() {
-    SearchPageHeader({ text: this.input, statusBarHeight: this.statusBarH,
-      secondaryHeight: this.history.length > 0 ? 32 : 0,
-      secondary: (): void => { this.HistoryHeading(); },
+    SearchPageHeader({
+      text: this.input,
+      flatBackground: true,
+      statusBarHeight: this.statusBarH,
+      secondaryHeight: 0,
       onHeightChange: (height: number): void => { this.headerHeight = height; },
       onChange: (value: string): void => { this.input = value; },
       onSubmit: (): void => { this.submit(this.input); },
-      onBack: (): void => { this.goBack(); } })
+      onBack: (): void => { this.goBack(); }
+    })
   }
 
-  /** 历史标题与清空入口固定在整片材质内；无历史时一同收起。 */
+  /** 搜索历史区块：与整页统一底色，编辑态防误删。 */
   @Builder
-  HistoryHeading() {
-    if (this.history.length > 0) {
-      Column() {
-        Row() {
-          Text('搜索历史')
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(AppTheme.TEXT_MAIN)
-          Blank()
-          // 无历史时整个区不渲染，清空按钮不会空转。
+  HistoryBlock() {
+    Column({ space: 12 }) {
+      Row() {
+        Text('搜索历史')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(AppTheme.TEXT_MAIN)
+        Blank()
+        if (this.editingHistory) {
+          Row({ space: 14 }) {
+            Text('全部清空')
+              .fontSize(13)
+              .fontColor(AppTheme.TEXT_SUB)
+              .padding({ top: 4, bottom: 4 })
+              .accessibilityText('全部清空搜索历史')
+              .id('search-history-clear-all')
+              .onClick((): void => { this.clearHistory(); })
+            Text('完成')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(AppTheme.ACCENT)
+              .padding({ top: 4, bottom: 4 })
+              .id('search-history-done')
+              .onClick((): void => { this.editingHistory = false; })
+          }
+          .alignItems(VerticalAlign.Center)
+        } else {
           Row() {
             SymbolGlyph($r('sys.symbol.trash'))
               .fontSize(16).maxFontScale(1)
               .fontColor([AppTheme.TEXT_MUTED])
           }
-          .width(24).height(24)
+          .width(28).height(28)
           .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-          .responseRegion({ x: -8, y: -8, width: 40, height: 40 })
+          .responseRegion({ x: -6, y: -6, width: 40, height: 40 })
           .accessibilityGroup(true)
-          .accessibilityText('清空搜索历史')
-          .onClick(() => { this.clearHistory(); })
+          .accessibilityText('编辑搜索历史')
+          .id('search-history-edit')
+          .onClick((): void => { this.editingHistory = true; })
         }
-        .width('100%')
-        .constraintSize({ minHeight: 24 }).alignItems(VerticalAlign.Center)
-        .id('search-history-heading')
       }
       .width('100%')
-      .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER, bottom: 8 })
-    }
-  }
+      .constraintSize({ minHeight: 28 })
+      .alignItems(VerticalAlign.Center)
+      .id('search-history-heading')
 
-  /** 自动换行标签；首屏从顶栏材质下沿之外再留共同间距。 */
-  @Builder
-  HistorySection() {
-    // Flex 随文字换行；超长词单行省略，不会把页面撑破。
-    Flex({ wrap: FlexWrap.Wrap }) {
-      ForEach(this.history, (word: string) => {
-        Row() {
-          Text(word)
-            .fontSize(14)
-            .fontColor(AppTheme.TEXT_MAIN)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .flexShrink(1)
-        }
-        .constraintSize({ maxWidth: '100%', minHeight: 28 })
-        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-        .borderRadius(16)
-        .backgroundColor(AppTheme.BG)
-        .margin({ right: 10, bottom: 12 })
-        .id('search-history-tag')
-        .justifyContent(FlexAlign.Center)
-        .onClick(() => {
-          this.input = word;
-          this.submit(word);
-        })
-      }, (word: string) => word)
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.history, (word: string) => {
+          Row({ space: 6 }) {
+            Text(word)
+              .fontSize(14)
+              .fontColor(AppTheme.TEXT_MAIN)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+            if (this.editingHistory) {
+              SymbolGlyph($r('sys.symbol.xmark'))
+                .fontSize(11).maxFontScale(1)
+                .fontColor([AppTheme.TEXT_MUTED])
+                .flexShrink(0)
+            }
+          }
+          .constraintSize({ maxWidth: '100%', minHeight: 30 })
+          .padding({ left: 12, right: this.editingHistory ? 9 : 12, top: 5, bottom: 5 })
+          .borderRadius(15)
+          .backgroundColor(AppTheme.CARD)
+          .margin({ right: 10, bottom: 10 })
+          .id('search-history-tag')
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .accessibilityText(this.editingHistory ? `删除历史词 ${word}` : word)
+          .onClick((): void => {
+            if (this.editingHistory) {
+              this.removeHistoryWord(word);
+            } else {
+              this.input = word;
+              this.submit(word);
+            }
+          })
+        }, (word: string) => `${word}_${this.editingHistory ? 1 : 0}`)
+      }
+      .width('100%')
     }
     .width('100%')
+    .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER })
+    .alignItems(HorizontalAlign.Start)
   }
 }

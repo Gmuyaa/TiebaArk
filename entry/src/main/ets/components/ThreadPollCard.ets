@@ -52,8 +52,8 @@ export struct ThreadPollCard {
 
   private statusLabel(): string {
     const mode: string = this.poll.isMulti ? '多选' : '单选';
-    if (this.poll.isEnded()) { return `${mode} · 已结束`; }
-    if (this.poll.isPolled) { return `${mode} · 已投票`; }
+    if (this.poll.isEnded()) { return `${mode}  已结束`; }
+    if (this.poll.isPolled) { return `${mode}  已投票`; }
     return mode;
   }
 
@@ -99,7 +99,7 @@ export struct ThreadPollCard {
       .width('100%')
 
       Row({ space: 8 }) {
-        Text(`${this.poll.totalNum} 人参与${this.deadlineText().length > 0 ? ` · ${this.deadlineText()}` : ''}`)
+        Text(`${this.poll.totalNum} 人参与${this.deadlineText().length > 0 ? `  ${this.deadlineText()}` : ''}`)
           .fontSize(12)
           .fontColor(AppTheme.TEXT_MUTED)
           .layoutWeight(1)
@@ -156,7 +156,7 @@ export struct ThreadPollCard {
           }
           .layoutWeight(1)
 
-          Text(`${this.percentOf(option)}% · ${option.num}票`)
+          Text(`${this.percentOf(option)}%  ${option.num}票`)
             .fontSize(12)
             .fontWeight(option.isPolled ? FontWeight.Medium : FontWeight.Normal)
             .fontColor(option.isPolled ? AppTheme.ACCENT : AppTheme.TEXT_SUB)

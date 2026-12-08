@@ -21,6 +21,9 @@ export class DirectoryUser {
   avatar: string = '';
   intro: string = '';
   role: string = '';
+  /** 吧内等级（吧务团队接口返回 `user_level` / `level_id`），缺失为 0。 */
+  level: number = 0;
+  levelName: string = '';
   /** TA关注列表持有者的时间，服务端秒转毫秒；缺失/非法为0。 */
   followTimeMs: number = 0;
   /** 当前登录者是否关注TA；缺失不猜测。 */
@@ -63,6 +66,9 @@ interface RawDirectoryUser {
   portrait?: string;
   intro?: string;
   role_name?: string;
+  user_level?: number | string;
+  level_id?: number | string;
+  level_name?: string;
   follow_time?: number | string;
   has_concerned?: number | string;
 }
@@ -119,6 +125,8 @@ function userFromRaw(raw: RawDirectoryUser, role: string = ''): DirectoryUser {
   user.avatar = portraitUrl(user.portrait);
   user.intro = raw.intro ?? '';
   user.role = raw.role_name || role;
+  user.level = numberValue(raw.user_level ?? raw.level_id);
+  user.levelName = (raw.level_name ?? '').trim();
   const seconds: number = Number(raw.follow_time);
   if ((typeof raw.follow_time === 'number' || typeof raw.follow_time === 'string' && /^\d+$/.test(raw.follow_time)) &&
     Number.isSafeInteger(seconds) && seconds > 0 && Number.isSafeInteger(seconds * 1000)) {
@@ -208,7 +216,7 @@ export function parseDirectory(text: string, kind: DirectoryKind): DirectoryData
         out.forum.description = pieces.map((piece: RawContentItem) => piece.text ?? '').join('');
       }
       out.forum.category = [forum.lv1_name ?? '', forum.lv2_name ?? ''].filter(
-        (value: string) => value.length > 0).join(' · ');
+        (value: string) => value.length > 0).join('  ');
       out.forum.members = numberValue(forum.member_count);
       out.forum.threads = numberValue(forum.thread_count);
     }

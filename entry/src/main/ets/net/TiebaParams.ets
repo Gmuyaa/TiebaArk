@@ -19,19 +19,17 @@ import { CryptoUtil, SignParam, SignSalt } from '../utils/CryptoUtil';
 import { ProtoWriter } from '../proto/ProtoWire';
 import { encodeUtf8 } from '../utils/TextCodec';
 import { TransferStats, TransferStatsSnapshot } from './TransferStats';
+import { TiebaClientProfile } from './TiebaClientProfile';
 
-/** 客户端版本常量。不同端点要求不同版本，用错版本服务端会返回格式错误。 */
+/** 客户端版本常量。统一由 TiebaClientProfile 驱动，避免各接口混用旧版本。 */
 export class TiebaVersion {
-  static readonly LATEST: string = '22.6.5.1';
-  /** 楼中楼图片要求此版本；22.6.5.1 会把 type=3 降级为 [图片] 文本。 */
-  static readonly SUB_POST: string = '22.11.1.0';
-  /** 帖子详情 `/c/f/pb/page`。低版本（22.6.5.1）会把内联楼中楼的图片降级成 `[图片]` 文本，必须用 22.11.1.0。 */
-  static readonly DETAIL: string = '22.11.1.0';
+  static readonly LATEST: string = TiebaClientProfile.CLIENT_VERSION;
+  static readonly SUB_POST: string = TiebaClientProfile.CLIENT_VERSION;
+  static readonly DETAIL: string = TiebaClientProfile.CLIENT_VERSION;
   /** 部分依赖旧版响应格式的 API（如帖子列表）使用此版本 */
   static readonly LEGACY: string = '12.64.1.1';
   static readonly CHAT: string = '12.68.1.0';
-  /** 点赞接口客户端版本，取值尚无官方证据；UA 由 AgreeParams.CLIENT_VERSION 构造。 */
-  static readonly TIEBA_V12: string = '12.52.1.0';
+  static readonly TIEBA_V12: string = TiebaClientProfile.CLIENT_VERSION;
 }
 
 export class TiebaHost {
@@ -216,11 +214,11 @@ export class OfficialMessagesParams {
     const common: ProtoWriter = new ProtoWriter();
     common.writeInt32(1, 2); common.writeString(2, device.clientVersion);
     common.writeString(3, device.clientId); common.writeString(7, device.cuid);
-    common.writeInt64(8, BigInt(Date.now())); common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS');
+    common.writeInt64(8, BigInt(Date.now())); common.writeString(9, TiebaClientProfile.MODEL);
     common.writeString(10, session.bduss);
     if (session.tbs.length > 0) { common.writeString(11, session.tbs); }
     common.writeInt32(12, 1);
-    if (device.osVersion.length > 0) { common.writeString(25, device.osVersion); }
+    common.writeString(25, TiebaClientProfile.OS_VERSION);
     if (session.stoken.length > 0) { common.writeString(30, session.stoken); }
     if (device.cuidGalaxy2.length > 0) { common.writeString(32, device.cuidGalaxy2); }
     if (device.c3Aid.length > 0) { common.writeString(35, device.c3Aid); }
@@ -337,16 +335,20 @@ export class AntiSpamParams {
 
 /** opAgree 的字段与签名依据官方 TbConfig、HttpRequest、CommonReq 与 NetWork：未编码原值按 key 排序拼接后加盐取 MD5，最后追加 sign。mini 域、12.52.1.0、ka=open 尚无完整官方证据，不应视为已确认协议。 */
 export class AgreeParams {
-  /** 待定：官方缺省 host 是 `tiebac.baidu.com`，当前为本项目沿用的 mini 域取值 */
-  static readonly HOST: string = 'c.tieba.baidu.com';
+  /** 官方缺省 host：`tiebac.baidu.com` */
+  static readonly HOST: string = 'tiebac.baidu.com';
   /** 与官方 `PB_FLOOR_AGREE_URL` 一致（官方写作相对路径，无前导斜杠） */
   static readonly PATH: string = '/c/c/agree/opAgree';
-  /** 待定：本项目沿用的客户端版本号，尚无官方取值 */
-  static readonly CLIENT_VERSION: string = '12.52.1.0';
+  /** 统一读取虚拟安卓设备配置。 */
+  static readonly CLIENT_VERSION: string = TiebaClientProfile.CLIENT_VERSION;
   /** 官方设备标识回退值：固定 15 个 0（`DeviceInfoHelper.java:36-37`） */
   static readonly PHONE_IMEI: string = '000000000000000';
   /** 待定：本项目沿用的网络类型值，尚无官方取证 */
   static readonly NET_TYPE: string = '1';
+  static readonly OS_VERSION: string = TiebaClientProfile.OS_VERSION;
+  static readonly FROM: string = TiebaClientProfile.FROM;
+  static readonly BRAND: string = TiebaClientProfile.BRAND;
+  static readonly MODEL: string = TiebaClientProfile.MODEL;
   /** 待定：本项目沿用的 Cookie，尚无官方取证 */
   static readonly COOKIE: string = 'ka=open';
 
@@ -363,7 +365,7 @@ export class AgreeParams {
     params.push(new SignParam('agree_type', '2'));
     params.push(new SignParam('obj_type', String(objType)));
 
-    if (objType === AgreeObjType.POST && forumId > 0) {
+    if ((objType === AgreeObjType.POST || objType === AgreeObjType.THREAD) && forumId > 0) {
       params.push(new SignParam('forum_id', String(forumId)));
       params.push(new SignParam('is_long_press_agree', '0'));
       params.push(new SignParam('z_id', '000'));
@@ -381,10 +383,12 @@ export class AgreeParams {
     params.push(new SignParam('cuid', device.cuid));
     params.push(new SignParam('cuid_galaxy2', device.cuidGalaxy2));
     params.push(new SignParam('_client_id', device.clientId));
-    params.push(new SignParam('_client_type', '2'));
+    params.push(new SignParam('_client_type', TiebaClientProfile.CLIENT_TYPE));
     params.push(new SignParam('_client_version', AgreeParams.CLIENT_VERSION));
-    params.push(new SignParam('_os_version', device.osVersion));
-    params.push(new SignParam('model', device.model));
+    params.push(new SignParam('_os_version', AgreeParams.OS_VERSION));
+    params.push(new SignParam('brand', AgreeParams.BRAND));
+    params.push(new SignParam('from', AgreeParams.FROM));
+    params.push(new SignParam('model', AgreeParams.MODEL));
     params.push(new SignParam('net_type', AgreeParams.NET_TYPE));
     params.push(new SignParam('_phone_imei', AgreeParams.PHONE_IMEI));
 
@@ -410,7 +414,7 @@ export class AgreeParams {
   static headers(uid: number): Record<string, string> {
     const h: Record<string, string> = {};
     h['Content-Type'] = 'application/x-www-form-urlencoded';
-    h['User-Agent'] = `bdtb for Android ${AgreeParams.CLIENT_VERSION}`;
+    h['User-Agent'] = TiebaClientProfile.USER_AGENT;
     h['Accept'] = 'application/json, text/plain, */*';
     h['Accept-Language'] = 'zh-CN,en-US;q=0.9';
     h['Cookie'] = AgreeParams.COOKIE;
@@ -427,11 +431,12 @@ export class TiebaCommonParams {
   static build(device: TiebaDevice, session: TiebaSession): SignParam[] {
     const params: SignParam[] = [];
 
-    params.push(new SignParam('_client_type', '2'));
-    params.push(new SignParam('_client_version', device.clientVersion));
+    params.push(new SignParam('_client_type', TiebaClientProfile.CLIENT_TYPE));
+    params.push(new SignParam('_client_version', device.clientVersion.length > 0 ? device.clientVersion : TiebaClientProfile.CLIENT_VERSION));
     params.push(new SignParam('_phone_imei', device.androidId));
-    params.push(new SignParam('from', '1020011'));
-    params.push(new SignParam('model', 'HarmonyOS'));
+    params.push(new SignParam('brand', TiebaClientProfile.BRAND));
+    params.push(new SignParam('from', TiebaClientProfile.FROM));
+    params.push(new SignParam('model', TiebaClientProfile.MODEL));
 
     // 设备身份字段要与请求头、客户端版本保持一致
     if (device.cuid.length > 0) {
@@ -447,9 +452,7 @@ export class TiebaCommonParams {
     if (device.clientId.length > 0) {
       params.push(new SignParam('_client_id', device.clientId));
     }
-    if (device.osVersion.length > 0) {
-      params.push(new SignParam('_os_version', device.osVersion));
-    }
+    params.push(new SignParam('_os_version', TiebaClientProfile.OS_VERSION));
     if (device.netType.length > 0) {
       params.push(new SignParam('net_type', device.netType));
     }
@@ -487,13 +490,14 @@ export class SelfProfileParams {
   static readonly PROTO_HEADER: string = 'x_bd_data_type';
   static readonly PROTO_HEADER_VALUE: string = 'protobuf';
 
-  /** 构造 ProfileReqIdl；查询本人用 friend_uid_portrait，passport 的 open_uid 不等于贴吧 User.id。字段号依据官方 ProfileReqIdl、DataReq 与 CommonReq。 */
-  static buildRequest(portrait: string, device: TiebaDevice): Uint8Array {
-    return SelfProfileParams.buildForUser(0, portrait, device, 1);
+  /** 构造 ProfileReqIdl；查询本人用 friend_uid_portrait + BDUSS/is_from_usercenter/need_usergrowth_task。 */
+  static buildRequest(portrait: string, device: TiebaDevice, session?: TiebaSession): Uint8Array {
+    return SelfProfileParams.buildForUser(0, portrait, device, 1, session, true);
   }
 
-  /** 官方 Profile.DataReq：16=portrait、3=friend_uid；不使用 passport 的 open_uid。 */
-  static buildForUser(uid: number, portrait: string, device: TiebaDevice, page: number): Uint8Array {
+  /** 官方 Profile.DataReq：16=portrait、3=friend_uid、14=is_from_usercenter、19=need_usergrowth_task。 */
+  static buildForUser(uid: number, portrait: string, device: TiebaDevice, page: number,
+    session?: TiebaSession, fromUserCenter: boolean = false): Uint8Array {
     const common: ProtoWriter = new ProtoWriter();
     common.writeInt32(1, 2);                       // _client_type = 2（客户端）
     common.writeString(2, device.clientVersion);   // _client_version
@@ -507,12 +511,18 @@ export class SelfProfileParams {
       common.writeString(7, device.cuid);          // cuid
     }
     common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS'); // model
+    if (session !== undefined && session.bduss.length > 0) {
+      common.writeString(10, session.bduss);       // BDUSS
+    }
     const netType: number = Number.parseInt(device.netType, 10);
     if (!Number.isNaN(netType) && netType > 0) {
       common.writeInt32(12, netType);              // net_type
     }
     if (device.osVersion.length > 0) {
       common.writeString(25, device.osVersion);    // _os_version
+    }
+    if (session !== undefined && session.stoken.length > 0) {
+      common.writeString(30, session.stoken);      // stoken
     }
     if (device.cuidGalaxy2.length > 0) {
       common.writeString(32, device.cuidGalaxy2);  // cuid_galaxy2
@@ -530,6 +540,10 @@ export class SelfProfileParams {
     data.writeInt32(2, 1);                         // need_post_count = 1
     data.writeInt32(6, page);                      // pn
     data.writeMessage(9, common.toUint8Array());   // common
+    if (fromUserCenter) {
+      data.writeInt32(14, 1);                      // is_from_usercenter = 1
+      data.writeInt32(19, 1);                      // need_usergrowth_task = 1
+    }
 
     const root: ProtoWriter = new ProtoWriter();
     root.writeMessage(1, data.toUint8Array());     // data

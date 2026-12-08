@@ -7,6 +7,9 @@ import { TaggedThreadText } from './TaggedThreadText';
 import { imageLoadStore } from '../common/appearance/ImageLoadStore';
 import { feedPreviewSource, isGifFeedImage } from '../model/ImageLoadPolicy';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
+import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
+import { motionConfig } from '../common/appearance/MotionPolicy';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { feedImageInfo } from '../model/HomeFeedPresentation';
 import { ImageTransitionSource } from './ImageTransition';
 
@@ -19,6 +22,14 @@ export struct HelpThreadCard {
   @Event onOpenAnswer: () => void = (): void => {};
   @Event onOpenImage: () => void = (): void => {};
   @Local textHeight: number = 80;
+
+  private isFullBleed(): boolean {
+    return visualThemeStore.isPaper || feedCardStyleStore.isFullBleed;
+  }
+
+  private cardBackground(): ResourceColor {
+    return !visualThemeStore.isPaper && feedCardStyleStore.isFullBleed ? AppTheme.BG : AppTheme.CARD;
+  }
 
   /** 时间与全站一致（`model/TimeText`），不要另写一套相对时间口径。 */
   private coverPreviewUrl(): string {
@@ -33,7 +44,7 @@ export struct HelpThreadCard {
   PreviewText(text: string, answer: boolean) {
     TaggedThreadText({ text,
       labels: answer ? [this.item.answerIsHighQuality ? '高赞回答' : '回答'] : (this.item.isHelp ? ['求助'] : []),
-      textSize: answer ? 14 : 16, lineSize: answer ? 23 : 25, weight: answer ? FontWeight.Normal : FontWeight.Bold,
+      textSize: answer ? 15 : 16, lineSize: 22, weight: answer ? FontWeight.Normal : 600,
       textColor: answer ? AppTheme.TEXT_SUB : AppTheme.TEXT_MAIN, lines: 2 })
   }
 
@@ -56,9 +67,9 @@ export struct HelpThreadCard {
           }.flexShrink(0)
         }
         Text(this.item.replyCount >= 0 ? `${this.item.replyCount}个回答` : '回答数未知')
-          .fontSize(11).fontColor(AppTheme.TEXT_MUTED)
+          .fontSize(12).fontFeature('"tnum" 1').fontColor(AppTheme.TEXT_MUTED)
         if (this.item.lastTimeMs > 0) {
-          Text(`· ${this.timeText()}`).fontSize(11).fontColor(AppTheme.TEXT_MUTED)
+          Text(this.timeText()).fontSize(12).fontFeature('"tnum" 1').fontColor(AppTheme.TEXT_MUTED)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
         }
       }.width('100%').margin({ top: 10 })
@@ -96,9 +107,19 @@ export struct HelpThreadCard {
               (): void => { this.onOpenImage(); }, 0, preview.length > 0);
           })
       }
-    }.width('100%').alignItems(VerticalAlign.Top).padding(10)
-      .backgroundColor(AppTheme.CARD).borderRadius(ThreadCardLayout.RADIUS)
-      .border({ width: { bottom: visualThemeStore.isPaper ? 0.5 : 0 }, color: AppTheme.DIVIDER })
+    }.width('100%').alignItems(VerticalAlign.Top)
+      .padding({
+        left: feedCardStyleStore.isFullBleed && !visualThemeStore.isPaper ? ThreadCardLayout.FULL_BLEED_SIDE_PADDING : ThreadCardLayout.SIDE_PADDING,
+        right: feedCardStyleStore.isFullBleed && !visualThemeStore.isPaper ? ThreadCardLayout.FULL_BLEED_SIDE_PADDING : ThreadCardLayout.SIDE_PADDING,
+        top: feedCardStyleStore.isFullBleed && !visualThemeStore.isPaper ? ThreadCardLayout.FULL_BLEED_TOP_PADDING : ThreadCardLayout.TOP_PADDING,
+        bottom: feedCardStyleStore.isFullBleed && !visualThemeStore.isPaper ? ThreadCardLayout.FULL_BLEED_BOTTOM_PADDING : ThreadCardLayout.BOTTOM_PADDING
+      })
+      .backgroundColor(this.cardBackground())
+      .clickEffect(this.isFullBleed() ? null : motionConfig.clickEffect(ClickEffectLevel.LIGHT))
+      .borderRadius(this.isFullBleed() ? 0 : ThreadCardLayout.RADIUS)
+      .border({ width: { bottom: visualThemeStore.isPaper || feedCardStyleStore.isFullBleed ? 0.5 : 0 },
+        color: !visualThemeStore.isPaper && feedCardStyleStore.isFullBleed
+          ? (themeModeStore.isDark ? '#18FFFFFF' : '#14000000') : AppTheme.DIVIDER })
       .onClick(() => { this.onOpenThread(); })
   }
 }

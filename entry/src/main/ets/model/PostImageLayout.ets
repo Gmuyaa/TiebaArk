@@ -1,9 +1,9 @@
 import { BODY_FALLBACK_ASPECT, BODY_MIN_BOX_W, FeedImageBox, FeedImageInfo,
-  PREVIEW_LONG_RATIO } from './HomeFeedPresentation';
+  PREVIEW_LONG_HEIGHT_RATIO, PREVIEW_LONG_RATIO } from './HomeFeedPresentation';
 import { ContentKind, ContentPiece } from './ThreadDetail';
 
-/** 正文单图的高度上限（× 内容宽，约一屏）；超过就顶部裁切。 */
-export const POST_IMAGE_MAX_H_RATIO: number = 2;
+/** 正文单图的高度上限（× 内容宽）；超过就顶部裁切。 */
+export const POST_IMAGE_MAX_H_RATIO: number = PREVIEW_LONG_HEIGHT_RATIO;
 /** 正文长图的显示宽度占内容宽的比例；整块按这个比例同比缩小。 */
 export const POST_LONG_WIDTH_RATIO: number = 0.8;
 /** 正文图片未测到尺寸时的占位高度上限。 */

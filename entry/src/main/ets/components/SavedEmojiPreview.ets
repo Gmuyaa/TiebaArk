@@ -1,8 +1,6 @@
 import { ComponentContent, LevelMode, LevelOrder, UIContext, window } from '@kit.ArkUI';
-import { animateImageTransition, imageFadeDuration } from './ImageTransition';
-import { motionGeometryId } from '../common/appearance/MotionPolicy';
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionStore } from '../common/appearance/MotionStore';
+import { animateImageTransition, imageFadeParam } from './ImageTransition';
+import { motionConfig } from '../common/appearance/MotionPolicy';
 
 /** 仅持有当前按压的一张预览；抬手收回后释放，不新增文件缓存。 */
 @ObservedV2
@@ -31,13 +29,13 @@ struct SavedEmojiPreviewLayer {
           }
         }
         .width(this.state.width).height(this.state.height)
-        .geometryTransition(motionGeometryId(this.state.transitionId)).renderFit(RenderFit.RESIZE_FILL).clip(true)
+        .geometryTransition(motionConfig.geometryId(this.state.transitionId)).renderFit(RenderFit.RESIZE_FILL).clip(true)
         .id('saved-emoji-preview-image').accessibilityText('收藏表情放大预览')
       }
     }
     .width('100%').height('100%')
     .backgroundColor(this.state.visible ? '#55000000' : Color.Transparent)
-    .animation({ duration: imageFadeDuration(), curve: Curve.EaseOut })
+    .animation(imageFadeParam())
     .hitTestBehavior(HitTestMode.None)
     .focusable(false)
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
@@ -98,10 +96,22 @@ export class SavedEmojiPreview {
     this.held = false; this.suppressUntil = Date.now() + 450;
     const context: UIContext | undefined = this.context;
     if (context === undefined) { return; }
-    animateImageTransition(context, (): void => { this.state.visible = false; });
-    const duration: number = Math.max(motionStore.isOn(MotionEffect.SHARED_ELEMENT) ? 300 : 0, imageFadeDuration());
-    if (duration === 0) { this.dispose(); }
-    else { this.cleanupTimer = setTimeout((): void => { this.dispose(); }, duration + 40); }
+    const mine: number = this.generation;
+    if (motionConfig.isOff) {
+      this.state.visible = false;
+      this.dispose();
+      return;
+    }
+    animateImageTransition(context, (): void => { this.state.visible = false; }, (): void => {
+      if (mine !== this.generation) { return; }
+      context.runScopedTask((): void => {
+        if (mine === this.generation) { this.dispose(); }
+      });
+    });
+    // 兜底定时器：防止弹簧回调在窗口销毁等异常路径下未触发导致 Overlay 残留。
+    this.cleanupTimer = setTimeout((): void => {
+      if (mine === this.generation) { this.dispose(); }
+    }, 650);
   }
 
   dispose(): void {

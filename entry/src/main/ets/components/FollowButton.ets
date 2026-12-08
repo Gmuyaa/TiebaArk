@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { router } from '@kit.ArkUI';
 import { authSession } from '../auth/AuthSession';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { FollowKind } from '../model/FollowOperation';
 import { AppTheme } from '../theme/Theme';
 import { followAction, FollowActionVM } from '../viewmodel/FollowActionVM';
@@ -21,6 +22,8 @@ export struct FollowButton {
   @Param fansStyle: boolean = false;
   /** 与头像底边对齐等几何约束场景传 32：布局高度即视觉高度，触控仍由内部 responseRegion 补到 44。 */
   @Param minTouchHeight: number = 44;
+  /** 扁平无阴影胶囊态（吧资料页等纯色卡片内使用）。 */
+  @Param flatStyle: boolean = false;
   @Event onChanged: () => void = (): void => {};
   @Local vm: FollowActionVM = new FollowActionVM('user', 0, '', '');
   private auth = authSession;
@@ -71,15 +74,55 @@ export struct FollowButton {
   private followedAppearance(): boolean {
     return this.vm.known && this.vm.following && !this.vm.pending;
   }
+  private flatForeground(): ResourceColor {
+    return this.followedAppearance() || (!this.vm.known && !this.busy()) ? AppTheme.TEXT_SUB : '#FFFFFF';
+  }
+
+  private flatBackground(): ResourceColor {
+    if (this.followedAppearance() || (!this.vm.known && !this.busy())) {
+      return themeModeStore.isDark ? '#14FFFFFF' : '#0D000000';
+    }
+    return AppTheme.ACCENT;
+  }
+
+  @Builder
+  FlatFollowCapsule() {
+    Column() {
+      Row({ space: 4 }) {
+        if (this.busy()) {
+          LoadingProgress().width(12).height(12).color(this.flatForeground()).accessibilityLevel('no')
+        } else {
+          SymbolGlyph(!this.vm.known ? $r('sys.symbol.arrow_clockwise') :
+            (this.followedAppearance() ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus')))
+            .fontSize(12).fontWeight(FontWeight.Medium)
+            .fontColor([this.flatForeground()]).accessibilityLevel('no')
+        }
+        Text(this.label()).fontSize(13).fontWeight(FontWeight.Medium)
+          .fontColor(this.flatForeground()).maxLines(1)
+      }
+      .constraintSize({ minWidth: 74 }).height(32).padding({ left: 12, right: 12 })
+      .borderRadius(16).backgroundColor(this.flatBackground())
+      .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+    }
+    .constraintSize({ minHeight: this.minTouchHeight }).justifyContent(FlexAlign.Center).flexShrink(0)
+    .responseRegion({ x: 0, y: (this.minTouchHeight - 44) / 2, width: '100%', height: 44 })
+    .accessibilityGroup(true).accessibilityText(`${this.targetName}，${this.label()}`)
+    .onClick((): void => { void this.activate(); })
+  }
+
   build() {
     if (this.kind === 'forum') {
-      ForumFollowButton({ targetId: this.targetId, targetName: this.targetName })
+      ForumFollowButton({ targetId: this.targetId, targetName: this.targetName, flatStyle: this.flatStyle })
     } else if (!this.vm.self && (this.targetId > 0 || this.portrait.length > 0)) {
-      ForumActionButton({ label: this.label(), busy: this.busy(), completed: this.followedAppearance(),
-        retry: !this.vm.known && !this.busy(),
-        accessibilityLabel: `${this.targetName}，${this.label()}`,
-        minTouchHeight: this.minTouchHeight,
-        onTap: (): void => { void this.activate(); } })
+      if (this.flatStyle) {
+        this.FlatFollowCapsule()
+      } else {
+        ForumActionButton({ label: this.label(), busy: this.busy(), completed: this.followedAppearance(),
+          retry: !this.vm.known && !this.busy(),
+          accessibilityLabel: `${this.targetName}，${this.label()}`,
+          minTouchHeight: this.minTouchHeight,
+          onTap: (): void => { void this.activate(); } })
+      }
     }
   }
 }

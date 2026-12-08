@@ -25,9 +25,14 @@ import { AppTheme } from '../theme/Theme';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 import { NavigationService } from '../navigation/AppNavigation';
 import { SignStrategyStore, signStrategyStore } from '../common/appearance/SignStrategyStore';
-import { FollowLayoutStore, followLayoutStore } from '../common/appearance/FollowLayoutStore';
-import { MotionEffect } from '../common/appearance/MotionConfig';
-import { motionStore } from '../common/appearance/MotionStore';
+import {
+  FOLLOW_LAYOUT_CAPSULE, FOLLOW_LAYOUT_CARD, FOLLOW_LAYOUT_LIST, FOLLOW_SORT_LEVEL, FOLLOW_SORT_NAME,
+  FollowLayoutStore, followLayoutStore
+} from '../common/appearance/FollowLayoutStore';
+import { MaterialSlot } from '../common/material/MaterialConfig';
+import { materialManager } from '../common/material/MaterialManager';
+import { motionConfig, motionGeometryId, popupMotion } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
 import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
@@ -37,10 +42,23 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { UiLayout } from '../common/appearance/UiLayout';
 
 const FOLLOW_NAV_BAR_HEIGHT: number = 56;
-const RECENT_AVATAR_SIZE: number = 48;
-const RECENT_TILE_WIDTH: number = 68;
+const RECENT_AVATAR_SIZE: number = 44;
+const RECENT_AVATAR_COMPACT_SIZE: number = 38;
+const RECENT_TILE_WIDTH: number = 58;
+const RECENT_TILE_COMPACT_WIDTH: number = 52;
 const CAPSULE_AVATAR_SIZE: number = 22;
 const CAPSULE_LEVEL_SIZE: number = 18;
+const LAYOUT_TAB_W: number = 42;
+const LAYOUT_TAB_H: number = 26;
+
+function followAvatarTransitionId(item: FollowForumItem): string {
+  const key: string = item.fid > 0 ? `${item.fid}` : item.fname;
+  return key.length > 0 ? motionGeometryId(`follow-forum-avatar-${key}`) : '';
+}
+
+function recentAvatarTransitionId(forumName: string): string {
+  return forumName.length > 0 ? motionGeometryId(`recent-forum-avatar-${forumName}`) : '';
+}
 
 @ComponentV2
 export struct FollowView {
@@ -52,6 +70,7 @@ export struct FollowView {
   private foregroundAccount: string = '';
   @Local refreshing: boolean = false;
   @Local pullRefreshDragging: boolean = false;
+  private overDragLatched: boolean = false;
   private navStack: NavPathStack = new NavPathStack();
   private listScroller: ListScroller = new ListScroller();
   private recentScroller: Scroller = new Scroller();
@@ -67,6 +86,7 @@ export struct FollowView {
     this.refreshSequence++;
     this.refreshing = false;
     this.pullRefreshDragging = false;
+    this.overDragLatched = false;
     this.consumedRefreshGestureId = -1;
   }
 
@@ -111,13 +131,19 @@ export struct FollowView {
   onForegroundRefresh(): void {
     if (!this.active) {
       this.wasActive = false;
+      this.cancelLayoutTransition();
+      this.navTransitioning = true;
+      this.clearNavTransitionTimer();
+      this.sortMenuOpen = false;
       this.clearTransitionDefer();
       this.foregroundRefreshPending = false; this.foregroundExperiencePending = false;
       this.resetPullRefresh();
       return;
     }
+    this.cancelLayoutTransition();
     if (!this.wasActive) {
       this.wasActive = true;
+      this.scheduleNavTransitionEnd(450);
       this.deferForTransition(550);
     }
     if (this.foregroundRevision === this.foreground.revision) { return; }
@@ -147,7 +173,12 @@ export struct FollowView {
   syncSignFromStore(): void { this.vm.syncFromStore(); }
   @Monitor('historyChanges.revision', 'active')
   syncRecentForums(): void {
-    if (!this.active || this.historyRevision === this.historyChanges.revision) { return; }
+    if (this.historyRevision === this.historyChanges.revision) { return; }
+    if (!this.active) {
+      // 后台先静默重排（不消费 revision），回前台仍是完整加载，顺序不会滞后到"回来才补上"。
+      void this.recentVm.load(this.hostContext(), true);
+      return;
+    }
     if (this.transitionDeferring) { return; }
     this.historyRevision = this.historyChanges.revision;
     void this.recentVm.load(this.hostContext());
@@ -182,18 +213,92 @@ export struct FollowView {
     }
     this.transitionDeferring = false;
   }
+  /** 进出子页转场期间给进吧页内容层开启离屏缓存，避免双页视差滑动时每帧重复光栅化底层列表。 */
+  @Local private navTransitioning: boolean = false;
+  private navTransitionTimer: number = -1;
+  private clearNavTransitionTimer(): void {
+    if (this.navTransitionTimer >= 0) {
+      clearTimeout(this.navTransitionTimer);
+      this.navTransitionTimer = -1;
+    }
+  }
+  private scheduleNavTransitionEnd(durationMs: number): void {
+    this.navTransitioning = true;
+    this.clearNavTransitionTimer();
+    this.navTransitionTimer = setTimeout((): void => {
+      this.navTransitionTimer = -1;
+      this.navTransitioning = false;
+    }, durationMs);
+  }
+  /** 仅在切换布局动画期间临时挂载首屏共享元素锚点，平时与进出吧页转场期间保持关闭，避免跨页几何扫描与同帧重绘卡顿。 */
+  @Local private layoutTransitionActive: boolean = false;
+  /** 布局切换动画期间临时将 List cachedCount 置 0，避免 LazyForEach 预创建离屏行参与 geometryTransition 导致头像卡在左上角。 */
+  @Local private layoutTransitioning: boolean = false;
+  private layoutTransitionEpoch: number = 0;
+  private layoutTransitionStartTimer: number = -1;
+  private cancelLayoutTransition(): void {
+    this.layoutTransitionEpoch++;
+    if (this.layoutTransitionStartTimer >= 0) {
+      clearTimeout(this.layoutTransitionStartTimer);
+      this.layoutTransitionStartTimer = -1;
+    }
+    this.layoutTransitioning = false;
+    this.layoutTransitionActive = false;
+  }
+  @Local private selectedLayoutIndex: number = 0;
+  @Local private sortMenuOpen: boolean = false;
+  private sortMenuVisible: boolean = false;
+  private layoutToIndex(layout: number): number {
+    if (layout === FOLLOW_LAYOUT_CARD) { return 1; }
+    if (layout === FOLLOW_LAYOUT_CAPSULE) { return 2; }
+    return 0;
+  }
+  @Monitor('layoutStore.layout')
+  syncSelectedLayoutIndex(): void {
+    this.selectedLayoutIndex = this.layoutToIndex(this.layoutStore.layout);
+  }
   private readonly handleOpenForum: (fname: string) => void = (fname: string): void => {
     if (fname.length === 0) { return; }
-    this.deferForTransition(800);
+    this.cancelLayoutTransition();
+    this.navTransitioning = true;
+    this.clearNavTransitionTimer();
     NavigationService.openForum({ forumName: fname });
   };
   private readonly handleSignTapBound: (target: FollowForumItem) => void = (target: FollowForumItem): void => {
     this.handleSignTap(target);
   };
-  @Monitor('vm.forums')
+  private compareForumName(a: string, b: string): number {
+    try {
+      return a.localeCompare(b, 'zh-Hans-CN');
+    } catch (_) {
+      return a.localeCompare(b);
+    }
+  }
+  private sortedForums(): FollowForumItem[] {
+    const copy: FollowForumItem[] = this.vm.forums.slice();
+    const field: number = this.layoutStore.sortField;
+    const asc: boolean = this.layoutStore.sortAscending;
+    copy.sort((a: FollowForumItem, b: FollowForumItem): number => {
+      if (field === FOLLOW_SORT_NAME) {
+        const nameDiff: number = this.compareForumName(a.fname, b.fname);
+        if (nameDiff !== 0) {
+          return asc ? nameDiff : -nameDiff;
+        }
+        return b.level - a.level;
+      }
+      const levelDiff: number = a.level - b.level;
+      if (levelDiff !== 0) {
+        return asc ? levelDiff : -levelDiff;
+      }
+      return this.compareForumName(a.fname, b.fname);
+    });
+    return copy;
+  }
+  @Monitor('vm.forums', 'layoutStore.sortField', 'layoutStore.sortAscending')
   private syncForumSource(): void {
-    const changed: boolean = this.forumSource.sync(this.vm.forums);
-    if (changed || this.capsuleForums.length !== this.vm.forums.length) {
+    const ordered: FollowForumItem[] = this.sortedForums();
+    const changed: boolean = this.forumSource.sync(ordered);
+    if (changed || this.capsuleForums.length !== ordered.length) {
       this.capsuleForums = this.forumSource.snapshot();
     }
   }
@@ -254,7 +359,9 @@ export struct FollowView {
       // 拿不到就保持兜底值
     });
     this.wasActive = this.active;
+    this.layoutTransitionActive = false;
     this.historyRevision = this.historyChanges.revision;
+    this.selectedLayoutIndex = this.layoutToIndex(this.layoutStore.layout);
     void this.layoutStore.load(context);
     void this.recentVm.load(context);
     // 切回先显示缓存，过期后台刷新；跨日不复用昨天的签到标记。
@@ -267,6 +374,10 @@ export struct FollowView {
   }
   aboutToDisappear(): void {
     this.listScrolling = false;
+    this.cancelLayoutTransition();
+    this.clearNavTransitionTimer();
+    this.navTransitioning = false;
+    this.sortMenuOpen = false;
     this.clearTransitionDefer();
     this.resetPullRefresh();
     this.vm.dispose();
@@ -281,11 +392,12 @@ export struct FollowView {
       .width('100%')
       .height('100%')
       .backgroundColor(AppTheme.BG)
+      .renderGroup(this.navTransitioning)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM],
         [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     }
     .titleBar({
-      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), motionStore.isOn(MotionEffect.HDS_SCROLL_BLUR)),
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
       content: {
         stackBuilder: (): void => { this.FollowNavBar(); }
       }
@@ -320,11 +432,13 @@ export struct FollowView {
       .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER })
       .alignItems(VerticalAlign.Center)
       .clip(false)
+      .onClick((): void => {})
     }
     .width('100%')
     .height('100%')
     .alignItems(HorizontalAlign.Start)
     .clip(false)
+    .onClick((): void => {})
   }
 
   @Builder
@@ -334,10 +448,14 @@ export struct FollowView {
 
   @Builder
   ForumSquareEntry() {
-    GlassCircleButton({ symbol: $r('sys.symbol.compass'), diameter: 40, iconSize: 22,
-      iconWeight: FontWeight.Regular, accessibilityLabel: '吧广场',
-      onTap: (): void => { this.deferForTransition(800); NavigationService.openForumSquare(); } })
-      .id('follow-square-entry').margin(4)
+    Stack() {
+      GlassCircleButton({ symbol: $r('sys.symbol.compass'), diameter: 40, iconSize: 22,
+        iconWeight: FontWeight.Regular, accessibilityLabel: '吧广场',
+        onTap: (): void => { this.deferForTransition(800); NavigationService.openForumSquare(); } })
+        .id('follow-square-entry')
+    }
+    .margin(4)
+    .onClick((): void => {})
   }
 
   @Builder
@@ -367,6 +485,14 @@ export struct FollowView {
       .pullToRefresh(!this.vm.loading && !this.vm.signingAll && this.vm.signingFname.length === 0)
       .onStateChange((state: RefreshStatus): void => {
         this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+        if (state === RefreshStatus.OverDrag) {
+          if (!this.overDragLatched) {
+            this.overDragLatched = true;
+            haptics.refreshThreshold();
+          }
+        } else {
+          this.overDragLatched = false;
+        }
       })
       .onTouch((event: TouchEvent): void => { this.handleRefreshTouch(event); })
       .onRefreshing((): void => { void this.refreshForums(true); })
@@ -396,24 +522,154 @@ export struct FollowView {
     LoadingProgress().width(20).height(20).color(AppTheme.TEXT_SUB)
   }
 
-  private toggleLayout(): void {
-    if (!this.layoutStore.isCapsule) {
-      this.visibleStartIndex = -1;
-      this.visibleEndIndex = -1;
-      this.visibleForums.clear();
+  private selectLayout(layout: number): void {
+    const targetIndex: number = this.layoutToIndex(layout);
+    if (this.layoutStore.layout === layout && this.selectedLayoutIndex === targetIndex) { return; }
+    this.selectedLayoutIndex = targetIndex;
+    this.visibleStartIndex = -1;
+    this.visibleEndIndex = -1;
+    this.visibleForums.clear();
+    if (motionConfig.isOff) {
+      this.cancelLayoutTransition();
+      void this.layoutStore.setLayout(layout, this.hostContext());
+      return;
     }
-    void this.layoutStore.toggle(this.hostContext());
+    const epoch: number = ++this.layoutTransitionEpoch;
+    if (this.layoutTransitionStartTimer >= 0) {
+      clearTimeout(this.layoutTransitionStartTimer);
+      this.layoutTransitionStartTimer = -1;
+    }
+    this.layoutTransitionActive = true;
+    this.layoutTransitioning = true;
+    // 先让旧布局首屏头像挂载 geometryTransition 锚点，下一帧再触发布局切换动画，保证共享元素配对成功；动画结束后自动卸载锚点。
+    this.layoutTransitionStartTimer = setTimeout((): void => {
+      this.layoutTransitionStartTimer = -1;
+      if (epoch !== this.layoutTransitionEpoch || !this.active) { return; }
+      const param: AnimateParam = motionConfig.standardParam();
+      param.onFinish = (): void => {
+        if (epoch === this.layoutTransitionEpoch) {
+          this.layoutTransitioning = false;
+          this.layoutTransitionActive = false;
+        }
+      };
+      motionConfig.animate(this.getUIContext(), param, (): void => {
+        void this.layoutStore.setLayout(layout, this.hostContext());
+      });
+    }, 16);
+  }
+
+  private selectSort(field: number): void {
+    this.sortMenuOpen = false;
+    let nextAsc: boolean;
+    if (this.layoutStore.sortField === field) {
+      nextAsc = !this.layoutStore.sortAscending;
+    } else {
+      nextAsc = field === FOLLOW_SORT_NAME;
+    }
+    void this.layoutStore.setSort(field, nextAsc, this.hostContext());
+  }
+
+  private sortLevelIcon(): Resource {
+    if (this.layoutStore.sortField === FOLLOW_SORT_LEVEL && this.layoutStore.sortAscending) {
+      return $r('sys.symbol.text_and_arrow_up');
+    }
+    return $r('sys.symbol.text_and_arrow_down');
+  }
+
+  private sortNameIcon(): Resource {
+    if (this.layoutStore.sortField === FOLLOW_SORT_NAME && !this.layoutStore.sortAscending) {
+      return $r('sys.symbol.text_and_arrow_up');
+    }
+    return $r('sys.symbol.text_and_arrow_down');
+  }
+
+  private cardRowPairs(): FollowForumItem[][] {
+    const pairs: FollowForumItem[][] = [];
+    for (let i: number = 0; i < this.capsuleForums.length; i += 2) {
+      if (i + 1 < this.capsuleForums.length) {
+        pairs.push([this.capsuleForums[i], this.capsuleForums[i + 1]]);
+      } else {
+        pairs.push([this.capsuleForums[i]]);
+      }
+    }
+    return pairs;
   }
 
   @Builder
-  LayoutToggleEntry() {
-    GlassCircleButton({
-      symbol: this.layoutStore.isCapsule ? $r('sys.symbol.list_bullet') : $r('sys.symbol.square_grid_2x2'),
-      diameter: 40, iconSize: 22, iconWeight: FontWeight.Regular,
-      accessibilityLabel: this.layoutStore.isCapsule ? '切换为列表布局' : '切换为胶囊布局',
-      onTap: (): void => { this.toggleLayout(); }
+  SortMenuRow(icon: Resource, label: string, selected: boolean) {
+    Row({ space: 8 }) {
+      SymbolGlyph(icon)
+        .fontSize(16)
+        .maxFontScale(1)
+        .fontColor([selected ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB])
+      Text(label)
+        .fontSize(14.5)
+        .fontWeight(selected ? FontWeight.Medium : FontWeight.Regular)
+        .fontColor(selected ? AppTheme.ACCENT_DARK : AppTheme.TEXT_MAIN)
+        .layoutWeight(1)
+      if (selected) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(16)
+          .maxFontScale(1)
+          .fontColor([AppTheme.ACCENT])
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  SortMenu() {
+    Menu() {
+      MenuItem(this.SortMenuRow(this.sortLevelIcon(), '按等级', this.layoutStore.sortField === FOLLOW_SORT_LEVEL))
+        .padding(0)
+        .onClick((): void => { this.selectSort(FOLLOW_SORT_LEVEL); })
+      MenuItem(this.SortMenuRow(this.sortNameIcon(), '按名称', this.layoutStore.sortField === FOLLOW_SORT_NAME))
+        .padding(0)
+        .onClick((): void => { this.selectSort(FOLLOW_SORT_NAME); })
+    }
+    .width(164)
+    .radius(16)
+    .menuItemDivider({
+      strokeWidth: LengthMetrics.vp(0.5),
+      color: AppTheme.DIVIDER,
+      startMargin: LengthMetrics.vp(14),
+      endMargin: LengthMetrics.vp(14)
     })
-      .id('follow-layout-toggle').margin(4)
+  }
+
+  @Builder
+  SortToggleEntry() {
+    Stack() {
+      GlassCircleButton({
+        symbol: $r('sys.symbol.swap'),
+        diameter: 40, iconSize: 21, iconWeight: FontWeight.Regular,
+        accessibilityLabel: '排序方式',
+        onTap: (): void => { this.sortMenuOpen = !this.sortMenuOpen; }
+      })
+        .id('follow-sort-toggle')
+    }
+    .margin(4)
+    .onClick((): void => {})
+    .bindMenu(this.sortMenuOpen, this.SortMenu, {
+      placement: Placement.BottomRight,
+      enableArrow: false,
+      mask: false,
+      borderRadius: 16,
+      targetSpace: LengthMetrics.vp(8),
+      systemMaterial: materialManager.officialOf(MaterialSlot.SHEET),
+      transition: popupMotion(),
+      onAppear: (): void => { this.sortMenuVisible = true; },
+      onDisappear: (): void => {
+        const wasVisible: boolean = this.sortMenuVisible;
+        this.sortMenuVisible = false;
+        if (wasVisible && this.sortMenuOpen) {
+          this.sortMenuOpen = false;
+        }
+      }
+    })
   }
 
   /** 顶栏圆形动作保持同尺寸；列表单吧签到仍沿用小型胶囊。 */
@@ -422,55 +678,103 @@ export struct FollowView {
     Row({ space: 4 }) {
       this.ForumSquareEntry()
       if (authSession.snapshot.isLoggedIn()) {
-        this.LayoutToggleEntry()
-        GlassCircleButton({
-          symbol: this.allSigned() ? $r('sys.symbol.checkmark') : $r('sys.symbol.calendar'),
-          diameter: 40, iconSize: 22, iconWeight: FontWeight.Regular,
-          useCustomIcon: this.vm.signingAll, customIcon: (): void => { this.SignAllProgress(); },
-          accessibilityLabel: this.vm.signingAll ? '正在签到' :
-            (this.allSigned() ? '所有关注的吧已签到' :
-              (this.signStrategy.strategy === 2 ? '混合签到' : (this.signStrategy.strategy === 1 ? '官方批量签到' : '一键签到'))),
-          onTap: (): void => { this.signAll(); }
-        }).id('follow-sign-all').margin(4).enabled(!this.signAllDisabled())
-          .opacity(this.signAllDisabled() && !this.vm.signingAll ? 0.5 : 1)
+        this.SortToggleEntry()
+        Stack() {
+          GlassCircleButton({
+            symbol: this.allSigned() ? $r('sys.symbol.checkmark') : $r('sys.symbol.calendar'),
+            diameter: 40, iconSize: 22, iconWeight: FontWeight.Regular,
+            useCustomIcon: this.vm.signingAll, customIcon: (): void => { this.SignAllProgress(); },
+            accessibilityLabel: this.vm.signingAll ? '正在签到' :
+              (this.allSigned() ? '所有关注的吧已签到' :
+                (this.signStrategy.strategy === 2 ? '混合签到' : (this.signStrategy.strategy === 1 ? '官方批量签到' : '一键签到'))),
+            onTap: (): void => { this.signAll(); }
+          }).id('follow-sign-all').enabled(!this.signAllDisabled())
+            .opacity(this.signAllDisabled() && !this.vm.signingAll ? 0.5 : 1)
+        }
+        .margin(4)
+        .onClick((): void => {})
       }
-    }.id('follow-header-actions')
+    }
+    .id('follow-header-actions')
+    .onClick((): void => {})
   }
 
   @Builder
-  SectionHeader(title: string) {
-    Row() {
+  SectionHeader(title: string, showLayoutSwitch: boolean = false) {
+    Row({ space: 8 }) {
       Text(title)
-        .fontSize(16)
+        .fontSize(13)
         .fontWeight(FontWeight.Medium)
-        .fontColor(AppTheme.TEXT_MAIN)
+        .fontColor(AppTheme.TEXT_SUB)
+        .layoutWeight(1)
+
+      if (showLayoutSwitch) {
+        Stack({ alignContent: Alignment.Start }) {
+          Row()
+            .width(LAYOUT_TAB_W)
+            .height(LAYOUT_TAB_H)
+            .borderRadius(12)
+            .backgroundColor(AppTheme.CARD)
+            .shadow({ radius: 4, color: '#14000000', offsetX: 0, offsetY: 1 })
+            .translate({ x: this.selectedLayoutIndex * LAYOUT_TAB_W })
+            .animation(motionConfig.responsiveParam())
+          Row() {
+            this.LayoutSwitchTab('列表', FOLLOW_LAYOUT_LIST, 0)
+            this.LayoutSwitchTab('卡片', FOLLOW_LAYOUT_CARD, 1)
+            this.LayoutSwitchTab('胶囊', FOLLOW_LAYOUT_CAPSULE, 2)
+          }
+          .alignItems(VerticalAlign.Center)
+        }
+        .padding(2)
+        .borderRadius(14)
+        .backgroundColor(AppTheme.SURFACE_MUTED)
+      }
     }
     .width('100%')
-    .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER, top: 12, bottom: 8 })
+    .padding({
+      left: 20,
+      right: UiLayout.PAGE_GUTTER,
+      top: showLayoutSwitch ? (this.layoutStore.compact ? 4 : 6) : (this.layoutStore.compact ? 6 : 10),
+      bottom: this.layoutStore.compact ? 5 : 7
+    })
     .alignItems(VerticalAlign.Center)
   }
 
   @Builder
+  LayoutSwitchTab(label: string, target: number, tabIndex: number) {
+    Text(label)
+      .width(LAYOUT_TAB_W)
+      .height(LAYOUT_TAB_H)
+      .textAlign(TextAlign.Center)
+      .fontSize(11.5)
+      .fontWeight(this.selectedLayoutIndex === tabIndex ? FontWeight.Medium : FontWeight.Regular)
+      .fontColor(this.selectedLayoutIndex === tabIndex ? AppTheme.TEXT_MAIN : AppTheme.TEXT_MUTED)
+      .onClick((): void => { this.selectLayout(target); })
+  }
+
+  @Builder
   RecentForumTile(item: RecentForumItem) {
-    Column({ space: 6 }) {
+    Column({ space: this.layoutStore.compact ? 4 : 5 }) {
       ForumAvatarImage({
         url: item.avatar,
         forumName: item.forumName,
-        avatarSize: RECENT_AVATAR_SIZE,
-        radius: forumAvatarRadius(RECENT_AVATAR_SIZE),
+        avatarSize: this.layoutStore.compact ? RECENT_AVATAR_COMPACT_SIZE : RECENT_AVATAR_SIZE,
+        radius: forumAvatarRadius(this.layoutStore.compact ? RECENT_AVATAR_COMPACT_SIZE : RECENT_AVATAR_SIZE),
         onLoadError: (): void => {
           void this.recentVm.retryAvatar(this.hostContext(), item.forumName);
         }
       })
+        .geometryTransition(this.layoutTransitionActive ? recentAvatarTransitionId(item.forumName) : '',
+          { follow: true })
       Text(displayForumName(item.forumName))
-        .fontSize(12)
+        .fontSize(this.layoutStore.compact ? 11 : 12)
         .fontColor(AppTheme.TEXT_MAIN)
-        .maxLines(2)
+        .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .textAlign(TextAlign.Center)
         .width('100%')
     }
-    .width(RECENT_TILE_WIDTH)
+    .width(this.layoutStore.compact ? RECENT_TILE_COMPACT_WIDTH : RECENT_TILE_WIDTH)
     .alignItems(HorizontalAlign.Center)
     .accessibilityGroup(true)
     .accessibilityText(`进入${displayForumName(item.forumName)}`)
@@ -514,6 +818,7 @@ export struct FollowView {
           fallbackAvatar: item.avatar,
           flowMargin: false,
           maxCapsuleWidth: 220,
+          avatarTransitionId: this.layoutTransitionActive ? recentAvatarTransitionId(item.forumName) : '',
           onAvatarError: (): void => {
             void this.recentVm.retryAvatar(this.hostContext(), item.forumName);
           },
@@ -530,21 +835,21 @@ export struct FollowView {
       this.SectionHeader('我的足迹')
       Scroll(this.recentScroller) {
         if (this.layoutStore.isCapsule) {
-          Column({ space: 10 }) {
+          Column({ space: this.layoutStore.compact ? 6 : 8 }) {
             this.RecentCapsuleRow(splitRecentTwoRows(this.recentVm.forums)[0])
             if (splitRecentTwoRows(this.recentVm.forums)[1].length > 0) {
               this.RecentCapsuleRow(splitRecentTwoRows(this.recentVm.forums)[1])
             }
           }
-          .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER, top: 2, bottom: 6 })
+          .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER, top: 0, bottom: 2 })
           .alignItems(HorizontalAlign.Start)
         } else {
-          Row({ space: 12 }) {
+          Row({ space: this.layoutStore.compact ? 6 : 8 }) {
             ForEach(this.recentVm.forums, (item: RecentForumItem) => {
               this.RecentForumTile(item)
             }, (item: RecentForumItem): string => `${item.forumName}-${item.avatar}`)
           }
-          .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER, top: 4, bottom: 10 })
+          .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER, top: 2, bottom: 4 })
           .alignItems(VerticalAlign.Top)
         }
       }
@@ -617,17 +922,36 @@ export struct FollowView {
       this.visibleForums.clear();
       return;
     }
-    const total: number = this.vm.forums.length;
+    const ordered: FollowForumItem[] = this.capsuleForums;
+    const total: number = ordered.length;
     const startIdx: number = this.forumStartIndex();
-    if (total === 0 || this.visibleEndIndex < startIdx || this.visibleStartIndex >= startIdx + total) {
+    if (total === 0 || this.visibleEndIndex < startIdx) {
       this.visibleForums.clear();
       return;
     }
+    this.visibleForums.clear();
+    if (this.layoutStore.isCard) {
+      const rowCount: number = Math.ceil(total / 2);
+      if (this.visibleStartIndex >= startIdx + rowCount) { return; }
+      const firstRow: number = Math.max(0, this.visibleStartIndex - startIdx);
+      const lastRow: number = Math.min(rowCount - 1, this.visibleEndIndex - startIdx);
+      for (let r: number = firstRow; r <= lastRow; r++) {
+        const leftIdx: number = r * 2;
+        if (leftIdx < total) {
+          this.visibleForums.set(ordered[leftIdx].fid, ordered[leftIdx]);
+        }
+        const rightIdx: number = leftIdx + 1;
+        if (rightIdx < total) {
+          this.visibleForums.set(ordered[rightIdx].fid, ordered[rightIdx]);
+        }
+      }
+      return;
+    }
+    if (this.visibleStartIndex >= startIdx + total) { return; }
     const first: number = Math.max(0, this.visibleStartIndex - startIdx);
     const last: number = Math.min(total - 1, this.visibleEndIndex - startIdx);
-    this.visibleForums.clear();
     for (let i: number = first; i <= last && i < total; i++) {
-      const row: FollowForumItem = this.vm.forums[i];
+      const row: FollowForumItem = ordered[i];
       this.visibleForums.set(row.fid, row);
     }
   }
@@ -666,15 +990,20 @@ export struct FollowView {
   @Builder
   FollowCapsuleFlow() {
     Flex({ wrap: FlexWrap.Wrap }) {
-      ForEach(this.capsuleForums, (item: FollowForumItem) => {
+      ForEach(this.capsuleForums, (item: FollowForumItem, index: number) => {
         FollowForumCapsule({
           item: item,
+          signingAll: this.vm.signingAll,
+          cascadeIndex: index,
+          avatarTransitionId: this.layoutTransitionActive && index < 12 ? followAvatarTransitionId(item) : '',
           onOpenForum: this.handleOpenForum
         })
       }, (item: FollowForumItem): string => followForumRowId(item))
     }
     .width('100%')
     .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER, top: 2 })
+    .transition(motionConfig.transition(
+      TransitionEffect.OPACITY.animation(motionConfig.fadeParam(220, 120))))
   }
 
   @Builder
@@ -691,7 +1020,7 @@ export struct FollowView {
         }.id('follow-recent-section')
       }
       ListItem() {
-        this.SectionHeader('我的关注')
+        this.SectionHeader('我的关注', true)
       }.id('follow-section-title')
       if (this.vm.loading && !this.vm.loadedOnce) {
         ListItem() {
@@ -717,16 +1046,44 @@ export struct FollowView {
           ListItem() {
             this.FollowCapsuleFlow()
           }.id('follow-capsule-flow')
+        } else if (this.layoutStore.isCard) {
+          ForEach(this.cardRowPairs(), (pair: FollowForumItem[], rowIndex: number) => {
+            ListItem() {
+              Row({ space: this.layoutStore.compact ? 8 : 10 }) {
+                FollowForumCard({
+                  item: pair[0],
+                  transitionActive: this.layoutTransitionActive && (rowIndex * 2) < 12,
+                  onOpenForum: this.handleOpenForum
+                })
+                  .layoutWeight(1)
+                if (pair.length > 1) {
+                  FollowForumCard({
+                    item: pair[1],
+                    transitionActive: this.layoutTransitionActive && (rowIndex * 2 + 1) < 12,
+                    onOpenForum: this.handleOpenForum
+                  })
+                    .layoutWeight(1)
+                } else {
+                  Blank().layoutWeight(1)
+                }
+              }
+              .width('100%')
+              .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER,
+                top: rowIndex === 0 ? 0 : (this.layoutStore.compact ? 8 : 10) })
+            }
+          }, (pair: FollowForumItem[]): string => pair.map((it: FollowForumItem): string => followForumRowId(it)).join('|'))
         } else {
           LazyForEach(this.forumSource, (item: FollowForumItem, index: number) => {
             ListItem() {
               FollowForumRow({
                 item: item,
-                showTopDivider: index > 0,
-                scrolling: this.listScrolling || !this.active || this.transitionDeferring,
+                compact: this.layoutStore.compact,
+                transitionActive: this.layoutTransitionActive && index < 12,
+                isFirst: index === 0,
                 signingFname: this.vm.signingFname,
                 vmLoading: this.vm.loading,
                 signingAll: this.vm.signingAll,
+                cascadeIndex: index,
                 onOpenForum: this.handleOpenForum,
                 onSignTap: this.handleSignTapBound
               })
@@ -743,7 +1100,7 @@ export struct FollowView {
     .layoutWeight(1)
     .clip(true)
     .scrollBar(BarState.Off)
-    .cachedCount(6)
+    .cachedCount(this.layoutTransitioning ? 0 : 6)
     .onScrollStart((): void => { this.listScrolling = true; })
     .onScrollStop((): void => {
       this.listScrolling = false;
@@ -757,15 +1114,16 @@ export struct FollowView {
 
 }
 
-@ReusableV2
 @ComponentV2
 export struct FollowForumRow {
   @Param @Require item: FollowForumItem;
-  @Param showTopDivider: boolean = false;
-  @Param scrolling: boolean = false;
+  @Param compact: boolean = false;
+  @Param transitionActive: boolean = false;
+  @Param isFirst: boolean = false;
   @Param signingFname: string = '';
   @Param vmLoading: boolean = false;
   @Param signingAll: boolean = false;
+  @Param cascadeIndex: number = 0;
   @Event onOpenForum: (fname: string) => void = (_fname: string): void => {};
   @Event onSignTap: (item: FollowForumItem) => void = (_item: FollowForumItem): void => {};
   private readonly handleSignButtonTap: () => void = (): void => { this.onSignTap(this.item); };
@@ -778,60 +1136,112 @@ export struct FollowForumRow {
     return this.item.isSigned ? '已签到' : '签到';
   }
 
+  private signCascadeDelay(): number {
+    return this.signingAll ? Math.min(this.cascadeIndex, 12) * 38 : 0;
+  }
+
+  private signCascadeAnimParam(): AnimateParam {
+    const param: AnimateParam = motionConfig.responsiveParam();
+    if (!motionConfig.isOff) {
+      param.delay = this.signCascadeDelay();
+    }
+    return param;
+  }
+
   build() {
     Column() {
-      if (this.showTopDivider) {
-        Divider()
-          .strokeWidth(0.5)
-          .color(AppTheme.DIVIDER)
-          .margin({ left: 66, right: 16 })
-      }
-      Row({ space: 10 }) {
+      Row({ space: this.compact ? 9 : 10 }) {
         ForumAvatarImage({ url: this.item.avatar, forumName: this.item.fname,
-          avatarSize: 40, radius: 40 * 14 / 64 })
+          avatarSize: this.compact ? 34 : 40, radius: (this.compact ? 34 : 40) * 14 / 64 })
+          .geometryTransition(this.transitionActive ? followAvatarTransitionId(this.item) : '', { follow: true })
 
-        Column({ space: 3 }) {
+        Column({ space: this.compact ? 2 : 3 }) {
           Text(displayForumName(this.item.fname))
-            .fontSize(16)
+            .fontSize(this.compact ? 14.5 : 15.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(AppTheme.TEXT_MAIN)
-            .maxLines(2)
+            .maxLines(this.compact ? 1 : 2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-          Row({ space: 6 }) {
-            ForumLevelBadge({ level: this.item.level, levelName: this.item.levelName }).flexShrink(0)
-            if (this.item.continuousCount >= 0) {
-              Text(`连签 ${this.item.continuousCount} 天`)
-                .fontSize(UiLayout.META).fontColor(AppTheme.TEXT_SUB)
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1)
-            }
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
+          ForumLevelBadge({ level: this.item.level, levelName: this.item.levelName })
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
 
-        ForumActionButton({
-          label: this.signLabel(),
-          actionSymbol: $r('sys.symbol.calendar'),
-          busy: this.signingFname === this.item.fname || (!this.item.signKnown && this.vmLoading),
-          completed: this.item.signKnown && this.item.isSigned,
-          retry: !this.item.signKnown && !this.vmLoading,
-          disabled: (this.item.signKnown && this.item.isSigned) || this.vmLoading || this.signingAll ||
-            this.signingFname.length > 0,
-          deferMaterial: this.scrolling,
-          accessibilityLabel: `${this.item.fname}，${this.signLabel()}`,
-          onTap: this.handleSignButtonTap
-        })
+        Row() {
+          ForumActionButton({
+            label: this.signLabel(),
+            actionSymbol: $r('sys.symbol.calendar'),
+            showActionSymbol: false,
+            minTouchHeight: this.compact ? 34 : 44,
+            useMaterial: false,
+            busy: this.signingFname === this.item.fname || (!this.item.signKnown && this.vmLoading),
+            completed: this.item.signKnown && this.item.isSigned,
+            retry: !this.item.signKnown && !this.vmLoading,
+            disabled: (this.item.signKnown && this.item.isSigned) || this.vmLoading || this.signingAll ||
+              this.signingFname.length > 0,
+            accessibilityLabel: `${this.item.fname}，${this.signLabel()}`,
+            onTap: this.handleSignButtonTap
+          })
+        }
+        .scale(this.signingAll && !(this.item.signKnown && this.item.isSigned)
+          ? { x: 0.96, y: 0.96 } : { x: 1, y: 1 })
+        .opacity(this.signingAll && !(this.item.signKnown && this.item.isSigned) ? 0.78 : 1)
+        .animation(this.signCascadeAnimParam())
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+      .padding({ left: 14, right: 14, top: this.compact ? 7 : 10, bottom: this.compact ? 7 : 10 })
       .alignItems(VerticalAlign.Center)
+      .backgroundColor(AppTheme.CARD)
+      .borderRadius(16)
+      .clip(true)
+      .onClick(this.handleRowClick)
     }
     .width('100%')
-    .onClick(this.handleRowClick)
+    .padding({ left: 16, right: 16, top: this.isFirst ? 0 : (this.compact ? 8 : 10) })
+  }
+}
+
+@ComponentV2
+export struct FollowForumCard {
+  @Param @Require item: FollowForumItem;
+  @Param transitionActive: boolean = false;
+  @Event onOpenForum: (fname: string) => void = (_fname: string): void => {};
+  private readonly handleCardClick: () => void = (): void => { this.onOpenForum(this.item.fname); };
+
+  build() {
+    Row({ space: 10 }) {
+      ForumAvatarImage({ url: this.item.avatar, forumName: this.item.fname,
+        avatarSize: 38, radius: 38 * 14 / 64 })
+        .geometryTransition(this.transitionActive ? followAvatarTransitionId(this.item) : '', { follow: true })
+      Column({ space: 4 }) {
+        Text(displayForumName(this.item.fname))
+          .fontSize(14.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(AppTheme.TEXT_MAIN)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: 5 }) {
+          ForumLevelBadge({ level: this.item.level, levelName: this.item.levelName }).flexShrink(1)
+          if (this.item.signKnown && this.item.isSigned) {
+            SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+              .fontSize(15).maxFontScale(1)
+              .fontColor([AppTheme.FOLLOW_LEVEL_SIGNED_BG])
+              .flexShrink(0)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .padding(12)
+    .alignItems(VerticalAlign.Center)
+    .borderRadius(16)
+    .backgroundColor(AppTheme.CARD)
+    .onClick(this.handleCardClick)
   }
 }
 
@@ -841,6 +1251,9 @@ export struct FollowForumCapsule {
   @Param fallbackAvatar: string = '';
   @Param flowMargin: boolean = true;
   @Param maxCapsuleWidth: Length = '100%';
+  @Param avatarTransitionId: string = '';
+  @Param signingAll: boolean = false;
+  @Param cascadeIndex: number = 0;
   @Event onAvatarError: () => void = (): void => {};
   @Event onOpenForum: (fname: string) => void = (_fname: string): void => {};
 
@@ -861,6 +1274,14 @@ export struct FollowForumCapsule {
     return `${name}，${this.item.level}级${signPart}`;
   }
 
+  private signCascadeAnimParam(): AnimateParam {
+    const param: AnimateParam = motionConfig.responsiveParam();
+    if (!motionConfig.isOff) {
+      param.delay = this.signingAll ? Math.min(this.cascadeIndex, 12) * 38 : 0;
+    }
+    return param;
+  }
+
   build() {
     Row({ space: 6 }) {
       ForumAvatarImage({
@@ -870,6 +1291,7 @@ export struct FollowForumCapsule {
         radius: CAPSULE_AVATAR_SIZE / 2,
         onLoadError: (): void => { this.onAvatarError(); }
       })
+        .geometryTransition(this.avatarTransitionId, { follow: true })
       Text(displayForumName(this.item.fname))
         .fontSize(14)
         .fontColor(AppTheme.TEXT_MAIN)
@@ -882,11 +1304,14 @@ export struct FollowForumCapsule {
           .maxFontScale(1)
           .fontWeight(FontWeight.Bold)
           .fontColor(Color.White)
+          .fontFeature('"tnum" 1')
           .textAlign(TextAlign.Center)
           .width(CAPSULE_LEVEL_SIZE)
           .height(CAPSULE_LEVEL_SIZE)
           .borderRadius(CAPSULE_LEVEL_SIZE / 2)
           .backgroundColor(this.signed() ? AppTheme.FOLLOW_LEVEL_SIGNED_BG : AppTheme.FOLLOW_LEVEL_UNSIGNED_BG)
+          .scale(this.signingAll && !this.signed() ? { x: 0.92, y: 0.92 } : { x: 1, y: 1 })
+          .animation(this.signCascadeAnimParam())
           .flexShrink(0)
       }
     }

@@ -1,4 +1,5 @@
 import { motionEdgeEffect } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
 import { PageState, ListFooter } from '../components/PageState';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
 import { FollowButton } from '../components/FollowButton';
@@ -9,6 +10,7 @@ import { common } from '@kit.AbilityKit';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { PageHeader } from '../components/PageHeader';
 import { AvatarComponent } from '../components/AvatarComponent';
+import { ForumLevelBadge } from '../components/ForumLevelBadge';
 import { ForumAvatarImage, forumAvatarRadius } from '../components/ForumAvatarImage';
 import { PostContentInline } from '../components/PostContentInline';
 import { DirectoryKind, DirectoryRoleGroup, DirectoryUser, ForumRuleSection, fanFollowTime, groupUsersByRole } from '../model/PageDirectory';
@@ -23,6 +25,7 @@ import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 @ComponentV2
 export struct DirectoryPage {
   @Local pullRefreshDragging: boolean = false;
+  private refreshHapticFired: boolean = false;
   @Param routeParams: DirectoryPageParams | undefined = undefined;
   @Local vm: DirectoryVM = new DirectoryVM();
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
@@ -122,7 +125,7 @@ export struct DirectoryPage {
       Column() {
         PageHeader({ title: this.title(), onBack: (): void => { NavigationService.back(); } })
         Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
-          List({ space: this.kind() === 'fans' ? 0 : 12 }) {
+          List({ space: (this.kind() === 'fans' || this.kind() === 'following') ? 0 : (this.kind() === 'team' ? 8 : 12) }) {
             if (this.vm.error.length > 0) {
               ListItem() {
                 PageState({ compact: true, title: '加载失败', message: this.vm.error, actionLabel: '重试',
@@ -134,12 +137,35 @@ export struct DirectoryPage {
             } else if (this.vm.loaded) {
               if (this.kind() === 'forum' && this.vm.data.forum.id > 0) {
                 ListItem() { this.ForumCard() }
-                ListItem() { this.EntryRow('吧规', (): void => { this.openForumPart('rules'); }) }
-                ListItem() { this.EntryRow('吧务团队', (): void => { this.openForumPart('team'); }) }
                 ListItem() {
-                  this.EntryRow('进入吧页', (): void => {
-                    NavigationService.openForum({ forumName: this.vm.data.forum.name });
-                  })
+                  Column() {
+                    this.GroupedEntryRow($r('sys.symbol.doc_plaintext'), '吧规', (): void => { this.openForumPart('rules'); })
+                    Divider().color(AppTheme.DIVIDER).strokeWidth(0.5).margin({ left: 48 })
+                    this.GroupedEntryRow($r('sys.symbol.person_2'), '吧务团队', (): void => { this.openForumPart('team'); })
+                  }
+                  .width('100%')
+                  .borderRadius(16)
+                  .backgroundColor(AppTheme.CARD)
+                  .clip(true)
+                }
+                if (this.routeParams?.fromForum !== true) {
+                  ListItem() {
+                    Row() {
+                      Text('进入吧页')
+                        .fontSize(15.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(AppTheme.ACCENT)
+                    }
+                    .width('100%')
+                    .height(48)
+                    .borderRadius(16)
+                    .backgroundColor(AppTheme.CARD)
+                    .justifyContent(FlexAlign.Center)
+                    .alignItems(VerticalAlign.Center)
+                    .onClick((): void => {
+                      NavigationService.openForum({ forumName: this.vm.data.forum.name });
+                    })
+                  }
                 }
               } else if (this.kind() === 'rules') {
                 if (this.vm.data.title.length > 0 || this.vm.data.preface.length > 0) {
@@ -157,17 +183,35 @@ export struct DirectoryPage {
                   ListItem() { PageState({ message: '该吧暂未公布吧规' }) }
                 }
               } else if (this.kind() === 'team') {
-
                 ForEach(groupUsersByRole(this.vm.data.users), (group: DirectoryRoleGroup) => {
                   ListItem() {
-                    Text(this.roleLabel(group.role)).fontSize(17).fontWeight(FontWeight.Medium)
-                      .fontColor(AppTheme.TEXT_MAIN).maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .width('100%').padding({ left: 4, top: 6, bottom: 2 })
+                    Column() {
+                      Text(`${this.roleLabel(group.role)}  ${group.users.length}`)
+                        .fontSize(13)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(AppTheme.NOTE_TEXT)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .width('100%')
+                        .padding({ left: 16, top: 10, bottom: 6 })
+                      Column() {
+                        ForEach(group.users, (user: DirectoryUser, index: number) => {
+                          Column() {
+                            this.TeamMemberRow(user)
+                            if (index < group.users.length - 1) {
+                              Divider().color(AppTheme.DIVIDER).strokeWidth(0.5).margin({ left: 68 })
+                            }
+                          }
+                        }, (user: DirectoryUser) => `${user.uid}-${user.portrait}`)
+                      }
+                      .width('100%')
+                      .borderRadius(16)
+                      .backgroundColor(AppTheme.CARD)
+                      .clip(true)
+                    }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.Start)
                   }
-                  ForEach(group.users, (user: DirectoryUser) => {
-                    ListItem() { this.UserRow(user) }
-                  }, (user: DirectoryUser) => `${user.uid}-${user.portrait}`)
                 }, (group: DirectoryRoleGroup) => this.roleLabel(group.role))
                 if (this.vm.data.users.length === 0 && this.vm.error.length === 0) {
                   ListItem() { PageState({ message: '暂无可展示的内容' }) }
@@ -176,10 +220,10 @@ export struct DirectoryPage {
                 if (this.listPreface().length > 0) {
                   ListItem() { Text(this.listPreface()).fontColor(AppTheme.TEXT_SUB).fontSize(13).padding(16) }
                 }
-                ForEach(this.vm.data.users, (user: DirectoryUser) => {
+                ForEach(this.vm.data.users, (user: DirectoryUser, index: number) => {
                   ListItem() {
                     if (this.kind() === 'fans') { this.FanRow(user) }
-                    else { this.UserRow(user) }
+                    else { this.FollowingRow(user, index, this.vm.data.users.length) }
                   }.swipeAction({ end: this.ownFans() && user.uid > 0 ? (): void => { this.RemoveFanAction(user); } : undefined,
                     edgeEffect: SwipeEdgeEffect.None })
                 }, (user: DirectoryUser) => `${user.uid}-${user.portrait}-${user.role}`)
@@ -203,6 +247,14 @@ export struct DirectoryPage {
         }.refreshOffset(PULL_REFRESH_OFFSET)
         .onStateChange((state: RefreshStatus) => {
           this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+          if (state === RefreshStatus.OverDrag) {
+            if (!this.refreshHapticFired) {
+              this.refreshHapticFired = true;
+              haptics.refreshThreshold();
+            }
+          } else {
+            this.refreshHapticFired = false;
+          }
         }).layoutWeight(1).onRefreshing(async () => {
           await this.reload(); this.refreshing = false;
         })
@@ -211,28 +263,60 @@ export struct DirectoryPage {
   }
 
   @Builder
-  EntryRow(label: string, onTap: () => void) {
-    Row() {
-      Text(label).fontSize(15).fontColor(AppTheme.TEXT_MAIN).layoutWeight(1)
+  GroupedEntryRow(icon: Resource, label: string, onTap: () => void) {
+    Row({ space: 14 }) {
+      SymbolGlyph(icon).fontSize(18).fontColor([AppTheme.TEXT_SUB])
+      Text(label).fontSize(15.5).fontColor(AppTheme.TEXT_MAIN).layoutWeight(1)
       SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([AppTheme.ARROW_ROW])
-    }.width('100%').padding(20).borderRadius(AppTheme.CARD_RADIUS).backgroundColor(AppTheme.CARD)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 52 })
+    .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+    .alignItems(VerticalAlign.Center)
     .onClick(onTap)
   }
 
   @Builder
   ForumCard() {
-    Column({ space: 16 }) {
+    Column({ space: 14 }) {
       Row({ space: 14 }) {
         ForumAvatarImage({ url: this.vm.data.forum.avatar, forumName: this.vm.data.forum.name,
           avatarSize: 64, radius: forumAvatarRadius(64) })
-        Column({ space: 8 }) {
-          Text(this.vm.data.forum.name.endsWith('吧') ? this.vm.data.forum.name : `${this.vm.data.forum.name}吧`).fontSize(22).fontWeight(FontWeight.Bold).fontColor(AppTheme.TEXT_MAIN)
-          Text(this.vm.data.forum.category).fontSize(12).fontColor(AppTheme.TEXT_SUB)
+        Column({ space: 6 }) {
+          Text(this.vm.data.forum.name.endsWith('吧') ? this.vm.data.forum.name : `${this.vm.data.forum.name}吧`)
+            .fontSize(22).fontWeight(FontWeight.Bold).fontColor(AppTheme.TEXT_MAIN)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.vm.data.forum.category.length > 0) {
+            Text(this.vm.data.forum.category)
+              .fontSize(11.5)
+              .fontColor(AppTheme.TEXT_SUB)
+              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+              .borderRadius(8)
+              .backgroundColor(AppTheme.SURFACE_MUTED)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        FollowButton({ kind: 'forum', targetId: this.vm.data.forum.id, targetName: this.vm.data.forum.name })
-      }.width('100%')
-      Text(`关注 ${formatCount(this.vm.data.forum.members)} · 主题 ${formatCount(this.vm.data.forum.threads)}`)
-        .fontSize(13).fontColor(AppTheme.TEXT_SUB)
+        FollowButton({ kind: 'forum', targetId: this.vm.data.forum.id, targetName: this.vm.data.forum.name,
+          flatStyle: true })
+      }.width('100%').alignItems(VerticalAlign.Center)
+      Row({ space: 14 }) {
+        Row({ space: 4 }) {
+          Text('关注').fontSize(13).fontColor(AppTheme.TEXT_SUB)
+          Text(formatCount(this.vm.data.forum.members))
+            .fontSize(14).fontWeight(FontWeight.Bold).fontColor(AppTheme.TEXT_MAIN)
+            .fontFeature('"tnum" 1')
+        }.alignItems(VerticalAlign.Center)
+        Row({ space: 4 }) {
+          Text('主题').fontSize(13).fontColor(AppTheme.TEXT_SUB)
+          Text(formatCount(this.vm.data.forum.threads))
+            .fontSize(14).fontWeight(FontWeight.Bold).fontColor(AppTheme.TEXT_MAIN)
+            .fontFeature('"tnum" 1')
+        }.alignItems(VerticalAlign.Center)
+      }.width('100%').alignItems(VerticalAlign.Center)
+      if (this.vm.data.forum.slogan.length > 0 || this.vm.data.forum.description.length > 0) {
+        Divider().color(AppTheme.DIVIDER).strokeWidth(0.5)
+      }
       if (this.vm.data.forum.slogan.length > 0) {
         Text(this.vm.data.forum.slogan).fontSize(16).fontColor(AppTheme.TEXT_MAIN)
       }
@@ -281,20 +365,76 @@ export struct DirectoryPage {
     .onClick(() => { void this.confirmRemoveFan(user); })
   }
 
+  private teamExtraText(user: DirectoryUser): string {
+    const intro: string = user.intro.trim();
+    if (intro.length === 0) { return ''; }
+    if (intro === user.role || intro === this.roleLabel(user.role)) { return ''; }
+    return intro;
+  }
+
   @Builder
-  UserRow(user: DirectoryUser) {
+  TeamMemberRow(user: DirectoryUser) {
     Row({ space: 14 }) {
-      AvatarComponent({ url: user.avatar, avatarSize: 46, fallbackName: user.name })
-      Column({ space: 7 }) {
-        Text(user.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
+      AvatarComponent({ url: user.avatar, avatarSize: 40, fallbackName: user.name })
+      Column({ space: 4 }) {
+        Text(user.name).fontSize(15.5).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (user.role.length > 0 || user.intro.length > 0) {
-          Text(this.roleLabel(user.role) || user.intro).fontSize(12).fontColor(AppTheme.TEXT_SUB).maxLines(2)
+        if (user.level > 0 || this.teamExtraText(user).length > 0) {
+          Row({ space: 6 }) {
+            if (user.level > 0) {
+              ForumLevelBadge({ level: user.level, levelName: user.levelName })
+            }
+            if (this.teamExtraText(user).length > 0) {
+              Text(this.teamExtraText(user)).fontSize(12).fontColor(AppTheme.TEXT_SUB)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+            }
+          }
+          .alignItems(VerticalAlign.Center)
         }
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([AppTheme.ARROW_ROW])
-    }.width('100%').padding(16).borderRadius(AppTheme.CARD_RADIUS).backgroundColor(AppTheme.CARD)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 58 })
+    .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+    .alignItems(VerticalAlign.Center)
     .onClick(() => { this.openUser(user); })
+  }
+
+  @Builder
+  FollowingRow(user: DirectoryUser, index: number, total: number) {
+    Column() {
+      Row({ space: 14 }) {
+        AvatarComponent({ url: user.avatar, avatarSize: 40, fallbackName: user.name })
+        Column({ space: 4 }) {
+          Text(user.name).fontSize(15.5).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (user.intro.length > 0) {
+            Text(user.intro).fontSize(12).fontColor(AppTheme.TEXT_SUB)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([AppTheme.ARROW_ROW])
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 58 })
+      .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => { this.openUser(user); })
+
+      if (index < total - 1) {
+        Divider().color(AppTheme.DIVIDER).strokeWidth(0.5).margin({ left: 68 })
+      }
+    }
+    .width('100%')
+    .backgroundColor(AppTheme.CARD)
+    .borderRadius({
+      topLeft: index === 0 ? 16 : 0,
+      topRight: index === 0 ? 16 : 0,
+      bottomLeft: index === total - 1 ? 16 : 0,
+      bottomRight: index === total - 1 ? 16 : 0
+    })
+    .clip(true)
   }
 
   @Builder

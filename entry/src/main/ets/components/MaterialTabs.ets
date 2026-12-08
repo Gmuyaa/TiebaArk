@@ -22,6 +22,7 @@ export struct MaterialTabs {
   @Param animationDuration: number = 0;
   @Param animationCurve: Curve | ICurve | undefined = undefined;
   @Param animationMode: AnimationMode = AnimationMode.CONTENT_FIRST;
+  @Param customContentTransition: TabsCustomContentTransitionCallback | undefined = undefined;
   private contentWidth: number = 0;
   private componentBarModifier: CommonModifier = new CommonModifier();
   @Event onChange: (index: number) => void = (_index: number): void => {};
@@ -69,6 +70,7 @@ export struct MaterialTabs {
         .animationDuration(this.animationDuration)
         .animationCurve(this.animationCurve ?? Curve.EaseOut)
         .animationMode(this.animationMode)
+        .customContentTransition(this.customContentTransition)
         // 不带隐式动画标志：宿主逐帧驱动 barHeight（scale 每帧变），收尾的 collapsed 切换时栏体 alpha 已为 0，
         // 隐式动画会把浮面→贴底的锚点切换也播出来，收起尾巴看起来像"换了个位置接着收"。
         .barHeight(this.barVisible ? this.barHeight : 0)

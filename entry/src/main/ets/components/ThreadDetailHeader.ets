@@ -1,12 +1,12 @@
 import { openUserByIdentity } from '../navigation/UserNavigation';
 import { POST_NICKNAME_SIZE } from '../common/appearance/PostTypography';
-import { forumLevelStore } from '../common/appearance/ForumLevelStore';
-import { ReplySortType, UserBrief } from '../model/ThreadDetail';
+import { isOnlyAuthorSort, ReplySortType, UserBrief } from '../model/ThreadDetail';
 import { AppTheme as BrandTheme, DetailTheme as AppTheme } from '../theme/Theme';
 import { AvatarComponent } from './AvatarComponent';
 import { FollowButton } from './FollowButton';
 import { ForumLevelBadge } from './ForumLevelBadge';
 import { ThreadBawuBadge } from './ThreadBawuBadge';
+import { UserGrowthBadge } from './UserGrowthBadge';
 
 @ComponentV2
 export struct ThreadAuthorBar {
@@ -18,6 +18,8 @@ export struct ThreadAuthorBar {
   LevelChip(text: string) {
     Text(text)
       .fontSize(10)
+      .fontWeight(FontWeight.Medium)
+      .constraintSize({ minHeight: 16 })
       .fontColor(AppTheme.ACCENT_DARK)
       .backgroundColor(AppTheme.ACCENT_LIGHT)
       .borderRadius(5)
@@ -38,6 +40,7 @@ export struct ThreadAuthorBar {
           Text(this.author.displayName.length > 0 ? this.author.displayName : '匿名用户')
             .fontSize(POST_NICKNAME_SIZE)
             .fontWeight(FontWeight.Medium)
+            .lineHeight('17fp')
             .fontColor(AppTheme.TEXT_MAIN)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -47,9 +50,19 @@ export struct ThreadAuthorBar {
             })
             .margin({ right: 6 })
 
+          if (this.author.growthLevel >= 0) {
+            Row() {
+              UserGrowthBadge({ level: this.author.growthLevel })
+            }
+            .margin({ right: 6 })
+          }
+
           if (this.levelText.length > 0) {
-            if (forumLevelStore.style === 1 && this.author.level > 0) {
-              ForumLevelBadge({ level: this.author.level, levelName: this.author.levelName })
+            if (this.author.level > 0) {
+              Row() {
+                ForumLevelBadge({ level: this.author.level, levelName: this.author.levelName })
+              }
+              .margin({ right: 6 })
             } else {
               this.LevelChip(this.levelText)
             }
@@ -72,6 +85,8 @@ export struct ThreadAuthorBar {
         if (this.metaLine.length > 0) {
           Text(this.metaLine)
             .fontSize(12)
+            .lineHeight('15fp')
+            .fontFeature('"tnum" 1')
             .fontColor(AppTheme.TEXT_SUB)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -112,7 +127,7 @@ export struct ThreadMoreMenu {
 
   build() {
     Column({ space: 2 }) {
-      Text(this.sortType === ReplySortType.ONLY_AUTHOR ? '显示全部回复' : '只看楼主')
+      Text(isOnlyAuthorSort(this.sortType) ? '显示全部回复' : '只看楼主')
         .fontSize(14)
         .textAlign(TextAlign.Center)
         .fontColor(AppTheme.TEXT_MAIN)

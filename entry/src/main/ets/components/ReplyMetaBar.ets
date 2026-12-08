@@ -2,6 +2,8 @@
 
 import { AgreeState } from '../viewmodel/AgreeActionVM';
 import { DetailTheme } from '../theme/Theme';
+import { motionConfig, motionLikeBounceEffect } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
 
 @ComponentV2
 export struct ReplyMetaBar {
@@ -9,12 +11,15 @@ export struct ReplyMetaBar {
   @Param detailLayout: boolean = false;
   /** 一级评论楼层号；缺失时不补占位。 */
   @Param floor: number = 0;
+  @Param showFloor: boolean = true;
+  @Param showReply: boolean = false;
   @Param hasAuthorReply: boolean = false;
 
   @Require @Param agreeState: AgreeState;
   @Event onToggleLike: () => void = (): void => {};
   /** 详情模式的文字入口回复当前评论，由调用方区分父楼层与子评论。 */
   @Event onReply: () => void = (): void => {};
+  @Local likeEffectTrigger: number = 0;
 
   @Builder
   AuthorReplyPill() {
@@ -35,10 +40,13 @@ export struct ReplyMetaBar {
         : $r('sys.symbol.hand_thumbsup'))
         .fontSize(18)
         .fontColor([this.agreeState.liked() ? DetailTheme.ACCENT : DetailTheme.COMMENT_ACTION])
+        .symbolEffect(motionLikeBounceEffect(), this.likeEffectTrigger)
       if (this.agreeState.displayCount() > 0) {
         Text(`${this.agreeState.displayCount()}`)
-          .fontSize(13)
+          .fontSize(12)
+          .fontFeature('"tnum" 1')
           .fontColor(this.agreeState.liked() ? DetailTheme.ACCENT : DetailTheme.COMMENT_ACTION)
+          .contentTransition(motionConfig.numericTransition(`${this.agreeState.displayCount()}`))
       }
     }
     .alignItems(VerticalAlign.Center)
@@ -48,29 +56,36 @@ export struct ReplyMetaBar {
       ? [{ x: 0, y: 0, width: '100%', height: '100%' }, { x: 0, y: -6, width: '100%', height: 44 }]
       : { x: 0, y: 0, width: '100%', height: '100%' })
     .borderRadius(8)
+    .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
     .accessibilityGroup(true)
     .accessibilityText(this.agreeState.liked() ? '取消点赞' : '点赞')
     .onClick(() => {
+      haptics.tapLight();
+      if (!this.agreeState.liked()) {
+        this.likeEffectTrigger++;
+      }
       this.onToggleLike();
     })
   }
 
   build() {
-    Row({ space: 8 }) {
-      if (this.detailLayout) {
+    Row({ space: 6 }) {
+      if (this.detailLayout || this.showReply) {
         Text('回复')
-          .fontSize(12)
+          .fontSize(12.5)
           .fontColor(DetailTheme.COMMENT_ACTION)
-          .constraintSize({ minWidth: 48, minHeight: 32 })
+          .constraintSize({ minHeight: this.detailLayout ? 32 : 24 })
           .textAlign(TextAlign.Start)
-          .responseRegion([{ x: 0, y: 0, width: '100%', height: '100%' },
-            { x: 0, y: -6, width: '100%', height: 44 }])
+          .responseRegion([{ x: -4, y: -8, width: 44, height: 44 }])
           .borderRadius(8)
+          .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
+          .accessibilityText('回复')
           .onClick(() => { this.onReply(); })
       }
-      if (this.floor > 0) {
+      if (this.showFloor && this.floor > 0) {
         Text(`${this.floor}楼`)
           .fontSize(12)
+          .fontFeature('"tnum" 1')
           .fontColor(DetailTheme.COMMENT_META)
       }
       if (this.hasAuthorReply) {

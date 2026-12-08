@@ -22,6 +22,8 @@ export class SmartReachStore {
   @Trace homeComposeEnabled: boolean = true;
   /** 首页发帖按钮是否渲染（设置 → 外观与布局 → 导航布局 → 悬浮按钮）。与跟随握姿独立。 */
   @Trace homeComposeVisible: boolean = true;
+  /** 吧页刷新按钮是否渲染（设置 → 外观与布局 → 导航布局）。与跟随握姿独立。 */
+  @Trace forumRefreshVisible: boolean = true;
   @Trace homeXRatio: number = -1;
   @Trace homeYRatio: number = -1;
   @Trace enabled: boolean = true;
@@ -56,6 +58,8 @@ export class SmartReachStore {
       this.homeComposeEnabled = typeof homeEnabled === 'boolean' ? homeEnabled : true;
       const homeVisible = store.getSync('home_compose_visible', true);
       this.homeComposeVisible = typeof homeVisible === 'boolean' ? homeVisible : true;
+      const forumRefreshVisible = store.getSync('forum_refresh_visible', true);
+      this.forumRefreshVisible = typeof forumRefreshVisible === 'boolean' ? forumRefreshVisible : true;
       const hx = store.getSync('home_compose_x', -1);
       const hy = store.getSync('home_compose_y', -1);
       this.homeXRatio = typeof hx === 'number' && Number.isFinite(hx) && hx >= 0 && hx <= 1 ? hx : -1;
@@ -103,6 +107,10 @@ export class SmartReachStore {
   /** 与握姿总开关、跟随握姿开关互相独立。 */
   async setHomeComposeVisible(value: boolean, context: common.UIAbilityContext): Promise<void> {
     this.homeComposeVisible = value; await this.save(context);
+  }
+  /** 吧页刷新按钮显隐，与握姿总开关互相独立。 */
+  async setForumRefreshVisible(value: boolean, context: common.UIAbilityContext): Promise<void> {
+    this.forumRefreshVisible = value; await this.save(context);
   }
   async setHomePosition(x: number, y: number, context: common.UIAbilityContext): Promise<void> {
     this.homeXRatio = Math.max(0, Math.min(1, x));
@@ -160,6 +168,7 @@ export class SmartReachStore {
   private async save(context: common.UIAbilityContext): Promise<void> {
     const homeEnabled = this.homeComposeEnabled;
     const homeVisible = this.homeComposeVisible;
+    const forumRefreshVisible = this.forumRefreshVisible;
     const hx = this.homeXRatio;
     const hy = this.homeYRatio;
     const imageEnabled = this.imageMenuEnabled;
@@ -178,6 +187,7 @@ export class SmartReachStore {
       const store = await preferences.getPreferences(context, 'tieba_smart_reach_prefs');
       await store.put('home_compose_enabled', homeEnabled);
       await store.put('home_compose_visible', homeVisible);
+      await store.put('forum_refresh_visible', forumRefreshVisible);
       await store.put('home_compose_x', hx);
       await store.put('home_compose_y', hy);
       await store.put('image_menu_enabled', imageEnabled);
