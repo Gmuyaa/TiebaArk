@@ -13,8 +13,8 @@ import { addSearchHistory } from '../utils/SearchHistory';
 import { SearchForumAvatarDone, SearchPostAvatarsVM, SearchPostMetricsDone } from './SearchPostAvatarsVM';
 import { SearchUsersVM } from './SearchUsersVM';
 
-/** 搜帖结果每页条数；搜吧与搜人沿用各自接口的分页规格。 */
-const SEARCH_PAGE_SIZE: number = 30;
+/** 搜帖结果每页条数；与首页实际单页条数接近，减轻单页补全压力。 */
+const SEARCH_PAGE_SIZE: number = 15;
 
 /** 搜索请求与分页状态；页面只负责输入、结果分类及展示。 */
 @ObservedV2
@@ -39,6 +39,7 @@ export class SearchResultVM {
   private requestEpoch: number = 0;
   private disposed: boolean = false;
   private api: TiebaApi = new TiebaApi();
+  private context: common.UIAbilityContext | undefined = undefined;
 
   private current(epoch: number): boolean {
     return !this.disposed && epoch === this.requestEpoch;
@@ -51,11 +52,18 @@ export class SearchResultVM {
   /** 每次改词独立补图；旧查询与旧账号的结果不能回填当前卡片。 */
   private prepareAvatars(context: common.UIAbilityContext, epoch: number): void {
     const owner: string = authSession.sessionKey();
+    let devicePromise: Promise<TiebaDevice> | undefined = undefined;
+    const ensureDevice = (): Promise<TiebaDevice> => {
+      if (devicePromise === undefined) {
+        devicePromise = DeviceIdentity.ensure(context);
+      }
+      return devicePromise;
+    };
     this.postAvatars.reset(async (name: string, forum: boolean, tid: number, pid: number,
       onForumAvatar: SearchForumAvatarDone, onMetrics?: SearchPostMetricsDone): Promise<string> => {
       if (!this.currentOwner(epoch, owner)) { return ''; }
       const avatarApi: TiebaApi = new TiebaApi();
-      const device: TiebaDevice = await DeviceIdentity.ensure(context);
+      const device: TiebaDevice = await ensureDevice();
       if (!this.currentOwner(epoch, owner)) { return ''; }
       if (!forum) {
         const url: string = await avatarApi.fetchSearchPostAuthorAvatar(device, authSession.session(), tid, pid,
@@ -95,6 +103,7 @@ export class SearchResultVM {
     searchUsers: boolean = false): Promise<void> {
     const word: string = input.trim();
     if (this.disposed || word.length === 0) { return; }
+    this.context = context;
     const epoch: number = ++this.requestEpoch;
     this.prepareAvatars(context, epoch);
     this.scopeForum = scopeForum;
@@ -108,13 +117,13 @@ export class SearchResultVM {
     this.page = 0;
     this.items = [];
     this.hasMore = false;
-    this.users.reset(word);
+    this.users.reset(word, authSession.session());
     // 历史保持去重置顶；落库失败不影响搜索。
     await addSearchHistory(context, word).catch(() => {});
     if (!this.current(epoch)) { return; }
-    // 公开搜吧与搜帖并行，失败状态互不影响；吧内只搜索帖子。
+    // App 端搜吧与搜帖并行，失败状态互不影响；吧内只搜索帖子。
     if (this.scopeForum.length === 0) {
-      void this.fetchForums(word, epoch);
+      void this.fetchForums(context, word, epoch);
       if (searchUsers) { void this.users.load(); }
     }
     await this.fetchPage(context, word, epoch);
@@ -122,16 +131,20 @@ export class SearchResultVM {
   }
 
   async retryForums(): Promise<void> {
-    if (this.disposed || this.word.length === 0 || this.scopeForum.length > 0 || this.forumLoading) { return; }
-    await this.fetchForums(this.word, this.requestEpoch);
+    if (this.disposed || this.word.length === 0 || this.scopeForum.length > 0 || this.forumLoading
+      || this.context === undefined) { return; }
+    await this.fetchForums(this.context, this.word, this.requestEpoch);
   }
 
-  private async fetchForums(word: string, epoch: number): Promise<void> {
+  private async fetchForums(context: common.UIAbilityContext, word: string, epoch: number): Promise<void> {
     this.forumLoading = true;
     this.forumErrorText = '';
+    const owner: string = authSession.sessionKey();
     try {
-      const response = await this.api.searchForums(word, 1, 20);
-      if (!this.current(epoch)) { return; }
+      const device: TiebaDevice = await DeviceIdentity.ensure(context);
+      if (!this.currentOwner(epoch, owner)) { return; }
+      const response = await this.api.searchForums(device, authSession.session(), word, 1);
+      if (!this.currentOwner(epoch, owner)) { return; }
       if (!response.ok) {
         this.forumErrorText = response.describeFailure();
         return;
@@ -139,7 +152,7 @@ export class SearchResultVM {
       this.forumItems = response.data.items;
     } catch (err) {
       const e: Error = err as Error;
-      if (this.current(epoch)) { this.forumErrorText = `加载失败：${e.message}`; }
+      if (this.currentOwner(epoch, owner)) { this.forumErrorText = `加载失败：${e.message}`; }
     } finally {
       if (this.current(epoch)) { this.forumLoading = false; }
     }
@@ -189,13 +202,18 @@ export class SearchResultVM {
       const next: SearchPostItem[] = requested === 1 ? [] : this.items.slice();
       for (const item of next) { seen.add(`${item.tid}:${item.pid}`); }
       const before: number = next.length;
+      const added: SearchPostItem[] = [];
       for (const item of response.data.items) {
         const key: string = `${item.tid}:${item.pid}`;
-        if (!seen.has(key)) { seen.add(key); next.push(item); }
+        if (!seen.has(key)) { seen.add(key); next.push(item); added.push(item); }
       }
       this.items = next;
       this.page = requested;
       this.hasMore = response.data.hasMore && next.length > before;
+      // 拿到本页结果后立即倒序入队预加载（配合 LIFO 队列，按从上到下顺序提前拉完本页计数与头像）。
+      for (let i: number = added.length - 1; i >= 0; i--) {
+        this.requestAvatar(added[i]);
+      }
     } catch (err) {
       const e: Error = err as Error;
       if (this.currentOwner(epoch, owner)) { this.setPageError(requested, `加载失败：${e.message}`); }
@@ -210,6 +228,11 @@ export class SearchResultVM {
     if (this.disposed) { return; }
     const cached: string = isForumAvatarFetched(item.forumName) ? getForumAvatar(item.forumName) : '';
     this.postAvatars.request(item.tid, item.pid, item.forumName, cached);
+  }
+
+  cancelAvatar(item: SearchPostItem): void {
+    if (this.disposed) { return; }
+    this.postAvatars.cancel(item.tid, item.pid);
   }
 
   dispose(): void {

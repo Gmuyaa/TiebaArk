@@ -1,5 +1,5 @@
 import { ThreadBrief } from '../model/ThreadList';
-import { formatTimeText } from '../model/TimeText';
+import { formatFeedTime } from '../model/TimeFormatter';
 import { AppTheme } from '../theme/Theme';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { AvatarComponent } from './AvatarComponent';
@@ -37,7 +37,7 @@ export struct HelpThreadCard {
   }
 
   private timeText(): string {
-    return formatTimeText(this.item.lastTimeMs, Date.now());
+    return formatFeedTime(this.item.lastTimeMs, Date.now());
   }
 
   @Builder

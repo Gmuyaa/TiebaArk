@@ -207,6 +207,63 @@ export class VideoFeedParams {
   }
 }
 
+/** 官方 SearchPostForumRequestMessage：cmd=309466，POST /c/f/forum/searchPostForum，multipart protobuf。 */
+export class SearchPostForumParams {
+  static readonly PATH: string = '/c/f/forum/searchPostForum';
+  static readonly CMD: string = '309466';
+
+  static buildRequest(word: string, device: TiebaDevice, session: TiebaSession): Uint8Array {
+    const common: ProtoWriter = new ProtoWriter();
+    common.writeInt32(1, 2);
+    common.writeString(2, device.clientVersion.length > 0 ? device.clientVersion : TiebaClientProfile.CLIENT_VERSION);
+    if (device.clientId.length > 0) {
+      common.writeString(3, device.clientId);
+    }
+    if (device.androidId.length > 0) {
+      common.writeString(5, device.androidId);
+    }
+    if (device.cuid.length > 0) {
+      common.writeString(7, device.cuid);
+    }
+    common.writeString(9, device.model.length > 0 ? device.model : TiebaClientProfile.MODEL);
+    if (session.bduss.length > 0) {
+      common.writeString(10, session.bduss);
+    }
+    const netType: number = Number.parseInt(device.netType, 10);
+    common.writeInt32(12, !Number.isNaN(netType) && netType > 0 ? netType : 1);
+    common.writeString(25, device.osVersion.length > 0 ? device.osVersion : TiebaClientProfile.OS_VERSION);
+    if (session.stoken.length > 0) {
+      common.writeString(30, session.stoken);
+    }
+    if (device.cuidGalaxy2.length > 0) {
+      common.writeString(32, device.cuidGalaxy2);
+    }
+    if (device.c3Aid.length > 0) {
+      common.writeString(35, device.c3Aid);
+    }
+
+    const data: ProtoWriter = new ProtoWriter();
+    data.writeMessage(1, common.toUint8Array());
+    data.writeString(2, word);
+
+    const root: ProtoWriter = new ProtoWriter();
+    root.writeMessage(1, data.toUint8Array());
+    return root.toUint8Array();
+  }
+
+  static wrapMultipart(pb: Uint8Array): Uint8Array {
+    return SelfProfileParams.wrapMultipart(pb);
+  }
+
+  static url(host: string): string {
+    return `https://${host}${SearchPostForumParams.PATH}?cmd=${SearchPostForumParams.CMD}`;
+  }
+
+  static headers(session: TiebaSession): Record<string, string> {
+    return SelfProfileParams.headers(session);
+  }
+}
+
 /** 官方 SettingStatic/OfficialAccountPushRequestMessage：cmd=309620，请求体只有 common。 */
 export class OfficialMessagesParams {
   static url(): string { return `https://${TiebaHost.APP}/c/u/user/getOfficialSwitch?cmd=309620`; }
@@ -492,12 +549,30 @@ export class SelfProfileParams {
 
   /** 构造 ProfileReqIdl；查询本人用 friend_uid_portrait + BDUSS/is_from_usercenter/need_usergrowth_task。 */
   static buildRequest(portrait: string, device: TiebaDevice, session?: TiebaSession): Uint8Array {
-    return SelfProfileParams.buildForUser(0, portrait, device, 1, session, true);
+    return SelfProfileParams.build(0, 3, portrait, device, 1, session, true);
   }
 
-  /** 官方 Profile.DataReq：16=portrait、3=friend_uid、14=is_from_usercenter、19=need_usergrowth_task。 */
+  /**
+   * 本人资料：**用真实 uid 定位**（`1 = uid`，不带 16）。
+   *
+   * 2026-12-09 真机实测（同一账号、同一时刻、只换定位参数）：`16 friend_uid_portrait` 只回
+   * `user_growth.level_id`，`1 uid` 才回 `score` / `target_score` / `tmoney`。uid 只接受
+   * `User.id` 那一套编号 —— `json_userinfo.open_uid` 与贴吧号 `tieba_uid` 都不是它，
+   * 用错会命中空壳 user（社交计数全 0）。
+   */
+  static buildByUid(uid: number, device: TiebaDevice, session?: TiebaSession): Uint8Array {
+    return SelfProfileParams.build(uid, 1, '', device, 1, session, true);
+  }
+
+  /** 官方 Profile.DataReq：1=uid、16=portrait、3=friend_uid、14=is_from_usercenter、19=need_usergrowth_task。 */
   static buildForUser(uid: number, portrait: string, device: TiebaDevice, page: number,
     session?: TiebaSession, fromUserCenter: boolean = false): Uint8Array {
+    return SelfProfileParams.build(uid, 3, portrait, device, page, session, fromUserCenter);
+  }
+
+  /** @param uidField 定位字段号：1 真实 uid、3 friend_uid（他人）；portrait 非空时走 16，忽略它 */
+  private static build(uid: number, uidField: number, portrait: string, device: TiebaDevice,
+    page: number, session?: TiebaSession, fromUserCenter: boolean = false): Uint8Array {
     const common: ProtoWriter = new ProtoWriter();
     common.writeInt32(1, 2);                       // _client_type = 2（客户端）
     common.writeString(2, device.clientVersion);   // _client_version
@@ -535,13 +610,15 @@ export class SelfProfileParams {
     if (portrait.length > 0) {
       data.writeString(16, portrait);              // friend_uid_portrait 优先定位
     } else if (uid > 0) {
-      data.writeInt64(3, BigInt(uid));             // friend_uid，真实贴吧 uid
+      data.writeInt64(uidField, BigInt(uid));      // 1=真实 uid（带成长经验）／3=friend_uid
     }
     data.writeInt32(2, 1);                         // need_post_count = 1
     data.writeInt32(6, page);                      // pn
     data.writeMessage(9, common.toUint8Array());   // common
     if (fromUserCenter) {
       data.writeInt32(14, 1);                      // is_from_usercenter = 1
+      // 实测 303012 在两种定位参数下都不下发 task_info(5)，成长任务明细只能走 H5
+      // （mo/q/hybrid-main-user/taskCenter）。保留此参数是为对齐官方请求，不为取任务。
       data.writeInt32(19, 1);                      // need_usergrowth_task = 1
     }
 

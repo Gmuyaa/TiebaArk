@@ -25,6 +25,17 @@ export function rawSessionKey(): string {
   return authSession.sessionKey();
 }
 
+/**
+ * 私信本地历史库的账号作用域：只用**服务端确认过的账号 uid**，不用进程内的会话代次——代次每次启动
+ * 都从 1 重新计数，拿它当落盘键会让重启后的新账号读进上一个账号的会话桶。
+ * 取 `forumCacheUid()` 而不是 `snapshot.uid`：后者在资料降级时可能是 `json_userinfo.open_uid`
+ * （与贴吧 uid 不是一套编号），同一账号会在两个桶之间来回跳。uid 未确认时为空串，此时不落盘。
+ */
+export function chatHistoryOwner(): string {
+  const uid: number = authSession.forumCacheUid();
+  return uid > 0 ? `u${uid}` : '';
+}
+
 /** `sessionKey:uid:portrait`；未登录为空串。 */
 export function sessionWithPortrait(): string {
   return authSession.isLoggedIn()

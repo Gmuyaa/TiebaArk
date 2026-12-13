@@ -7,13 +7,20 @@ import {
   ThreadDetailResponse, TiebaApi
 } from '../api/TiebaApi';
 import {
-  applyLocalPollVote, copyPostItem, isOnlyAuthorSort, isReverseReplySort, markSubPostThreadAuthor, PostItem, ReplySortType,
+  applyLocalPollVote, ContentKind, ContentPiece, copyPostItem, emojiCodeFromReplyToken, emojiImageUrl,
+  isOnlyAuthorSort, isReverseReplySort, markSubPostThreadAuthor, portraitUrl, PostItem, ReplySortType,
   resolveForumName, SubPostItem, SubPostPage, SubPostThreadState, ThreadDetail, ThreadPollInfo,
-  ThreadReplyPermission, replyPermissionWriteValue, syncSubPostThreadStates
+  ThreadReplyPermission, replyPermissionWriteValue, syncSubPostThreadStates, UserBrief
 } from '../model/ThreadDetail';
+import {
+  CommentViewportAnchor, createDefaultViewportAnchor, resolveCommentInsertIndex
+} from '../model/CommentInsertAnchor';
 import { MemePicItem } from '../model/MemeEmoji';
 import { FloorDataSource } from '../model/FloorDataSource';
 import { subReplyContent } from '../model/ReplyEditor';
+import {
+  DEFAULT_WAPPASS_VERIFY_URL, RiskAction, RiskDecision, ShadowBanStatus, replyRiskFuse, riskMonitorStore
+} from '../model/RiskControl';
 import { EmojiPickerVM } from './EmojiPickerVM';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { AddPostTarget, AgreeObjType, TiebaDevice, TiebaSession } from '../net/TiebaParams';
@@ -28,6 +35,18 @@ const SUB_POST_PAGE_SIZE: number = 30;
 const SUB_POST_SLOW_MS: number = 1500;
 const DEFAULT_FLOOR_PAGE_SIZE: number = 30;
 const MAX_JUMP_SEARCH_STEPS: number = 16;
+
+export class FrozenReplyDraft {
+  content: string = '';
+  targetPid: number = 0;
+  withTail: boolean | undefined = undefined;
+  subPost: SubPostItem | undefined = undefined;
+  sessionKey: string = '';
+  retryCount: number = 0;
+  challengeUrl: string = DEFAULT_WAPPASS_VERIFY_URL;
+  titleText: string = '百度安全验证';
+  reasonText: string = '';
+}
 
 export enum FloorJumpStatus {
   FOUND = 0,
@@ -105,6 +124,10 @@ export class ThreadDetailVM {
   /** 切换排序时只清空并刷新回复，主帖保持原对象不动。 */
   @Trace isSwitchingSort: boolean = false;
   @Trace isJumpingFloor: boolean = false;
+  /** 当前处于入场高亮态的本地插入评论 pid 列表（1800ms 后自动移除）。 */
+  @Trace highlightedPostPids: number[] = [];
+  /** 最近一次主帖发评的局部插入下标（相对于回复列表 visibleReplies），供页面做可视兜底。 */
+  lastInsertedReplyIndex: number = -1;
 
   @Trace emojiPicker: EmojiPickerVM = new EmojiPickerVM();
   get memePics(): MemePicItem[] { return this.emojiPicker.memePics; }
@@ -161,6 +184,76 @@ export class ThreadDetailVM {
   private deletedParentPid: number = 0;
   private deletedPage: number = 1;
   private deletedSort: ReplySortType = ReplySortType.ASC;
+  /** 本次会话临时中间插入的真实 pid 集合，用于翻页去重与刷新接管。 */
+  private localInsertedIds: Set<number> = new Set<number>();
+  /** 高亮淡出定时器表（pid -> timerId），页面销毁/刷新时统一 clearTimeout。 */
+  private highlightTimers: Map<number, number> = new Map<number, number>();
+  /** 页面实时上报的视口游标；提交回包瞬间按最新游标计算插入位。 */
+  private viewportAnchor: CommentViewportAnchor = createDefaultViewportAnchor();
+  /** 各楼层楼中楼详情页的实时视口游标（parentPid -> anchor），与主评论区共用同一套锚点规则。 */
+  private subViewportAnchors: Map<number, CommentViewportAnchor> = new Map<number, CommentViewportAnchor>();
+
+  updateViewportAnchor(anchor: CommentViewportAnchor): void {
+    this.viewportAnchor = anchor;
+  }
+
+  updateSubViewportAnchor(parentPid: number, anchor: CommentViewportAnchor): void {
+    if (parentPid > 0) {
+      this.subViewportAnchors.set(parentPid, anchor);
+    }
+  }
+
+  currentViewportAnchor(): CommentViewportAnchor {
+    return this.viewportAnchor;
+  }
+
+  isPostHighlighted(pid: number): boolean {
+    return pid > 0 && this.highlightedPostPids.indexOf(pid) >= 0;
+  }
+
+  private clearPostHighlight(pid: number): void {
+    const timer: number | undefined = this.highlightTimers.get(pid);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.highlightTimers.delete(pid);
+    }
+    const post: PostItem | undefined = this.postIndex.get(pid);
+    if (post !== undefined) {
+      post.isHighlight = false;
+    }
+    const idx: number = this.highlightedPostPids.indexOf(pid);
+    if (idx >= 0) {
+      this.highlightedPostPids = this.highlightedPostPids.filter((id: number): boolean => id !== pid);
+    }
+  }
+
+  private schedulePostHighlightFade(pid: number): void {
+    this.clearPostHighlight(pid);
+    this.highlightedPostPids = this.highlightedPostPids.concat([pid]);
+    const timer: number = setTimeout((): void => {
+      this.highlightTimers.delete(pid);
+      if (this.disposed) {
+        return;
+      }
+      const post: PostItem | undefined = this.postIndex.get(pid);
+      if (post !== undefined) {
+        post.isHighlight = false;
+      }
+      this.highlightedPostPids = this.highlightedPostPids.filter((id: number): boolean => id !== pid);
+    }, 1800);
+    this.highlightTimers.set(pid, timer);
+  }
+
+  private clearLocalInsertedState(): void {
+    this.highlightTimers.forEach((timer: number): void => {
+      clearTimeout(timer);
+    });
+    this.highlightTimers.clear();
+    this.localInsertedIds.clear();
+    this.subViewportAnchors.clear();
+    this.highlightedPostPids = [];
+    this.lastInsertedReplyIndex = -1;
+  }
 
   forumNameHint: string = '';
 
@@ -232,6 +325,7 @@ export class ThreadDetailVM {
     this.isJumpingFloor = false;
     this.threadDeleted = false;
     this.rereadPageAfterDelete = 0;
+    this.clearLocalInsertedState();
     this.tid = tid;
     this.loading = true;
     this.errorText = '';
@@ -407,6 +501,7 @@ export class ThreadDetailVM {
         return;
       }
 
+      this.clearLocalInsertedState();
       if (this.sortType === ReplySortType.ASC) {
         this.detail = this.absorbDetail(response.data);
         this.posts = response.data.posts;
@@ -509,8 +604,9 @@ export class ThreadDetailVM {
       knownPids.add(existing[i].pid);
     }
     for (let i = 0; i < incoming.length; i++) {
-      if (!knownPids.has(incoming[i].pid)) {
-        knownPids.add(incoming[i].pid);
+      const pid: number = incoming[i].pid;
+      if (!knownPids.has(pid) && !this.localInsertedIds.has(pid)) {
+        knownPids.add(pid);
         merged.push(incoming[i]);
       }
     }
@@ -594,6 +690,7 @@ export class ThreadDetailVM {
         return;
       }
 
+      this.clearLocalInsertedState();
       this.replaceRepliesKeepingMain(response.data.posts);
       this.focusedReplyPid = 0;
       this.focusedSubPostPid = 0;
@@ -1304,6 +1401,8 @@ export class ThreadDetailVM {
     this.setSubStates(this.subStates.filter((item: SubPostThreadState): boolean => item.pid !== pid));
     this.postPages.delete(pid);
     this.agreeStates.delete(pid);
+    this.localInsertedIds.delete(pid);
+    this.clearPostHighlight(pid);
     if (this.focusedReplyPid === pid) {
       this.focusedReplyPid = 0;
       this.focusedSubPostPid = 0;
@@ -1423,6 +1522,7 @@ export class ThreadDetailVM {
     this.replyPermissionPending = false;
     this.deletedPid = 0;
     this.deletedParentPid = 0;
+    this.clearLocalInsertedState();
   }
 
   /** 页面只提供目标身份与读回位置，写入串行化由共享状态机负责。 */
@@ -1619,8 +1719,67 @@ export class ThreadDetailVM {
   }
 
   /** 发送回复。成功后更新对应列表，失败保留输入；不把请求已发送视为回复已发布。 */
+  @Trace pendingRiskDraft: FrozenReplyDraft | undefined = undefined;
+  /** 匿名态双态差分回查未命中的 pid（疑似“仅自己可见”或系统屏蔽） */
+  @Trace suspectedHiddenPids: number[] = [];
+
+  isSuspectedHidden(pid: number): boolean {
+    return pid > 0 && this.suspectedHiddenPids.includes(pid);
+  }
+
+  /** 发评受理后延迟执行匿名态双态差分探测，不阻塞主流程。 */
+  private scheduleShadowBanProbe(device: TiebaDevice, tid: number, pid: number, parentPid: number): void {
+    if (tid <= 0 || pid <= 0) {
+      return;
+    }
+    setTimeout(() => {
+      if (this.disposed || this.tid !== tid) {
+        return;
+      }
+      this.api.probeReplyPublicVisibility(device, tid, pid, parentPid)
+        .then((status: ShadowBanStatus) => {
+          if (this.disposed || this.tid !== tid) {
+            return;
+          }
+          const summary: string = status === ShadowBanStatus.PUBLIC_VISIBLE
+            ? '匿名回查可见'
+            : (status === ShadowBanStatus.SUSPECTED_HIDDEN ? '匿名回查缺失（疑似仅自己可见）' : '匿名回查失败');
+          riskMonitorStore.record('shadow_ban', tid, pid, parentPid, 0, status, summary);
+          hilog.info(FLOW_DOMAIN, FLOW_TAG,
+            'source=shadowBanProbe tid=%{public}d pid=%{public}d parentPid=%{public}d status=%{public}d',
+            tid, pid, parentPid, status);
+          if (status === ShadowBanStatus.SUSPECTED_HIDDEN && !this.suspectedHiddenPids.includes(pid)) {
+            this.suspectedHiddenPids = [...this.suspectedHiddenPids, pid];
+          }
+        })
+        .catch(() => {});
+    }, 3500);
+  }
+
+  dismissRiskVerify(): void {
+    this.pendingRiskDraft = undefined;
+  }
+
+  /** 验证完成后自动重发冻结的评论草稿（有界最多重试 2 次，防止无限撞风控）。 */
+  async retryFrozenReplyAfterVerify(context: common.UIAbilityContext): Promise<string> {
+    const draft: FrozenReplyDraft | undefined = this.pendingRiskDraft;
+    this.pendingRiskDraft = undefined;
+    if (draft === undefined) {
+      return '';
+    }
+    if (authSession.sessionKey() !== draft.sessionKey) {
+      return '当前账号已切换，已取消自动重发，请重新确认回复';
+    }
+    if (draft.retryCount >= 2) {
+      const account: string = `${authSession.snapshot.uid}:${authSession.snapshot.portrait}`;
+      replyRiskFuse.recordCooldown(account, 30 * 60 * 1000);
+      return '连续验证后仍受风控限制，已暂停自动重发并保留草稿，建议稍后再试';
+    }
+    return this.submitReply(context, draft.content, draft.targetPid, draft.withTail, draft.subPost, draft.retryCount + 1);
+  }
+
   async submitReply(context: common.UIAbilityContext, content: string,
-    targetPid: number = 0, withTail?: boolean, subPost?: SubPostItem): Promise<string> {
+    targetPid: number = 0, withTail?: boolean, subPost?: SubPostItem, retryCount: number = 0): Promise<string> {
     if (this.disposed || this.threadDeleted) { return '页面已关闭或帖子已删除'; }
     if (this.deletePending) { return '删除处理中，请稍候'; }
     const text: string = content.trim();
@@ -1655,20 +1814,80 @@ export class ThreadDetailVM {
     const session: TiebaSession = this.currentSession();
     const tid: number = this.tid;
     const account: string = `${authSession.snapshot.uid}:${authSession.snapshot.portrait}`;
+    const remainingCooldown: number = replyRiskFuse.remainingMs(account);
+    if (remainingCooldown > 0) {
+      const mins: number = Math.max(1, Math.ceil(remainingCooldown / 60000));
+      return `当前账号处于风控保护冷却期（约剩 ${mins} 分钟），已暂停发送并保留草稿`;
+    }
+    const sessionKey: string = authSession.sessionKey();
     const current: () => boolean = (): boolean => this.tid === tid &&
       `${authSession.snapshot.uid}:${authSession.snapshot.portrait}` === account &&
       this.currentSession().bduss === session.bduss;
     this.replyPending = true;
     hilog.info(FLOW_DOMAIN, FLOW_TAG,
-      'source=replySubmit tid=%{public}d fid=%{public}d targetPid=%{public}d len=%{public}d',
-      this.tid, fid, targetPid, text.length);
+      'source=replySubmit tid=%{public}d fid=%{public}d targetPid=%{public}d len=%{public}d retry=%{public}d',
+      this.tid, fid, targetPid, text.length, retryCount);
     try {
       const device: TiebaDevice = await DeviceIdentity.ensure(context);
       if (!current()) { return '账号或帖子已变化，请重新确认回复'; }
-      const response: ReplyResponse = await this.api.replyToThread(
+      let response: ReplyResponse = await this.api.replyToThread(
         device, session, tid, fid, forumName, body, target, withTail);
       if (!current()) { return '账号或帖子已变化，已发出的回复需在原账号确认'; }
+
+      // 显性风控自愈：遇 tbs 失效或 110001 时先刷新 tbs 重试一次；若仍 110001 则降级探测一次 Web 表单接口
+      if (!response.ok && response.risk.action === RiskAction.REFRESH_TBS) {
+        const refreshed = await authSession.refreshTbs(context);
+        if (!current()) { return '账号或帖子已变化，请重新确认回复'; }
+        if (refreshed.ok) {
+          const freshSession: TiebaSession = this.currentSession();
+          response = await this.api.replyToThread(
+            device, freshSession, tid, fid, forumName, body, target, withTail);
+          if (!current()) { return '账号或帖子已变化，已发出的回复需在原账号确认'; }
+        }
+        if (!response.ok && response.risk.shouldFallbackWebProbe) {
+          const probeRes: ReplyResponse = await this.api.replyToThreadWebFallback(
+            this.currentSession(), tid, fid, forumName, body, target);
+          if (!current()) { return '账号或帖子已变化，已发出的回复需在原账号确认'; }
+          if (probeRes.ok || probeRes.risk.action !== RiskAction.NONE) {
+            response = probeRes;
+          }
+        }
+      }
+
       if (!response.ok) {
+        const decision: RiskDecision = response.risk;
+        if (decision.action === RiskAction.COOLDOWN_FUSE) {
+          if (decision.cooldownMs > 0) {
+            replyRiskFuse.recordCooldown(account, decision.cooldownMs);
+          }
+          riskMonitorStore.record('fuse', tid, 0, targetPid, response.errorCode,
+            ShadowBanStatus.NONE, decision.userMessage);
+          hilog.warn(FLOW_DOMAIN, FLOW_TAG, 'source=replyFused tid=%{public}d code=%{public}d',
+            this.tid, response.errorCode);
+          return decision.userMessage.length > 0 ? decision.userMessage : response.describeFailure();
+        }
+        if (decision.needsWebVerify()) {
+          riskMonitorStore.record('explicit', tid, 0, targetPid, response.errorCode,
+            ShadowBanStatus.NONE, decision.userMessage);
+          if (retryCount >= 2) {
+            replyRiskFuse.recordCooldown(account, 30 * 60 * 1000);
+            return '多次验证后仍触发安全拦截，已触发 30 分钟风控熔断并保留草稿';
+          }
+          const draft: FrozenReplyDraft = new FrozenReplyDraft();
+          draft.content = text;
+          draft.targetPid = targetPid;
+          draft.withTail = withTail;
+          draft.subPost = subPost;
+          draft.sessionKey = sessionKey;
+          draft.retryCount = retryCount;
+          draft.challengeUrl = decision.challengeUrl.length > 0 ? decision.challengeUrl : DEFAULT_WAPPASS_VERIFY_URL;
+          draft.titleText = decision.action === RiskAction.IDENTITY_VERIFY ? '身份与短信核验' : '百度安全验证';
+          draft.reasonText = decision.userMessage;
+          this.pendingRiskDraft = draft;
+          hilog.info(FLOW_DOMAIN, FLOW_TAG, 'source=replyChallengeFrozen tid=%{public}d action=%{public}d',
+            this.tid, decision.action);
+          return '';
+        }
         hilog.info(FLOW_DOMAIN, FLOW_TAG, 'source=replyFailed tid=%{public}d reason=%{public}s',
           this.tid, response.describeFailure());
         return response.describeFailure();
@@ -1676,13 +1895,21 @@ export class ThreadDetailVM {
       this.lastReplyPid = response.result.pid;
       hilog.info(FLOW_DOMAIN, FLOW_TAG,
         'source=replyAccepted tid=%{public}d pid=%{public}d', this.tid, response.result.pid);
+      if (response.result.pid > 0) {
+        this.scheduleShadowBanProbe(device, tid, response.result.pid, targetPid);
+      }
       if (targetPid > 0) {
-        // 回复该楼和回复子评论都落在同一楼中楼，不重建主列表或切换全帖排序。
-        await this.refreshRepliedFloor(context, targetPid);
-        if (!current()) { return '账号或帖子已变化，回复已受理，请在原账号查看'; }
+        // 回复该楼和回复子评论：立即构造本地楼中楼插入，保证预览区与楼中楼详情页立刻可见。
+        if (response.result.pid > 0) {
+          this.insertLocalSubReply(targetPid, response.result.pid, text, subPost);
+        }
         return '';
       }
-      // 主帖评论受理后保留阅读现场；由用户主动刷新读取新评论，不重建列表或改变排序。
+      // 主帖评论受理后按方案 A 在当前视口锚点下方单点局部插入，不重建列表或改变排序。
+      this.lastInsertedReplyIndex = -1;
+      if (response.result.pid > 0 && this.posts.length > 0 && this.focusedReplyPid === 0) {
+        this.lastInsertedReplyIndex = this.insertLocalReply(response.result.pid, text);
+      }
       return '';
     } catch (err) {
       const e: Error = err as Error;
@@ -1700,6 +1927,170 @@ export class ThreadDetailVM {
       return false;
     }
     return this.postByPid(pid) !== undefined;
+  }
+
+  /** 构造当前登录用户的 UserBrief，供本地临时插入的一级评论和楼中楼共用。 */
+  private buildCurrentUserBrief(): UserBrief {
+    const author: UserBrief = new UserBrief();
+    const snap = authSession.snapshot;
+    author.id = snap.uid;
+    author.displayName = snap.nickname.length > 0 ? snap.nickname : '我';
+    author.portraitUrl = /^https?:\/\//i.test(snap.portrait) ? snap.portrait : portraitUrl(snap.portrait);
+    return author;
+  }
+
+  /** 将发评文本中的内置/收藏表情 token `#(...)` 解析为 EMOJI + TEXT 片段，避免本地插入显示代号。 */
+  private parseLocalReplyContents(text: string): ContentPiece[] {
+    const pieces: ContentPiece[] = [];
+    let start: number = 0;
+    let cursor: number = 0;
+    while (cursor < text.length) {
+      const open: number = text.indexOf('#(', cursor);
+      if (open < 0) {
+        break;
+      }
+      const close: number = text.indexOf(')', open + 2);
+      if (close < 0) {
+        break;
+      }
+      const token: string = text.substring(open, close + 1);
+      const code: string = emojiCodeFromReplyToken(token);
+      let url: string = code.length > 0 ? emojiImageUrl(code) : '';
+      if (url.length === 0) {
+        url = this.memeUrlFor(token);
+      }
+      if (url.length > 0) {
+        if (open > start) {
+          const textPiece: ContentPiece = new ContentPiece();
+          textPiece.kind = ContentKind.TEXT;
+          textPiece.text = text.substring(start, open);
+          pieces.push(textPiece);
+        }
+        const emojiPiece: ContentPiece = new ContentPiece();
+        emojiPiece.kind = ContentKind.EMOJI;
+        emojiPiece.text = token;
+        emojiPiece.emojiUrl = url;
+        pieces.push(emojiPiece);
+        start = close + 1;
+      }
+      cursor = close + 1;
+    }
+    if (start < text.length || pieces.length === 0) {
+      const tail: ContentPiece = new ContentPiece();
+      tail.kind = ContentKind.TEXT;
+      tail.text = text.substring(start);
+      pieces.push(tail);
+    }
+    return pieces;
+  }
+
+  /** 按当前登录态与提交正文构造本地临时插入楼层。 */
+  private buildLocalInsertedPost(pid: number, text: string): PostItem {
+    const post: PostItem = new PostItem();
+    post.pid = pid;
+    post.floor = 0;
+    post.timeMs = Date.now();
+    post.timeText = '刚刚';
+    post.isLocalInserted = true;
+    post.isHighlight = true;
+    post.author = this.buildCurrentUserBrief();
+    post.contents = this.parseLocalReplyContents(text);
+    return post;
+  }
+
+  /** 楼中楼发布成功后立即本地插入到目标楼层的 subStates 和内联预览中。 */
+  private insertLocalSubReply(parentPid: number, subPid: number, text: string, replyTo?: SubPostItem): void {
+    const sub: SubPostItem = new SubPostItem();
+    sub.pid = subPid;
+    sub.timeMs = Date.now();
+    sub.timeText = '刚刚';
+    sub.author = this.buildCurrentUserBrief();
+    sub.contents = this.parseLocalReplyContents(text);
+    if (replyTo !== undefined) {
+      sub.replyToName = replyTo.author.displayName;
+    }
+
+    let state: SubPostThreadState | undefined = this.findSubState(parentPid);
+    const isNewState: boolean = state === undefined;
+    if (state === undefined) {
+      state = new SubPostThreadState();
+      state.pid = parentPid;
+      state.expanded = false;
+      state.loadedOnce = false;
+      state.previewOnly = true;
+      state.subPosts = [sub];
+      state.page.totalCount = 1;
+      markSubPostThreadAuthor(state.subPosts, this.detail.author.id, this.detail.author.displayName);
+      this.setSubStates(this.subStates.concat([state]));
+    } else {
+      // 原地更新已有实例的 @Trace 字段，保证已订阅该实例的 ReplyItem 与 SubReplyDetailSheet 立刻重绘；
+      // 与主评论区共用 resolveCommentInsertIndex 视口锚点规则计算插入位置。
+      if (!state.subPosts.some((item: SubPostItem): boolean => item.pid === subPid)) {
+        const subAnchor: CommentViewportAnchor = this.subViewportAnchors.get(parentPid) ?? createDefaultViewportAnchor();
+        const targetIdx: number = resolveCommentInsertIndex(
+          state.subPosts.length, subAnchor, ReplySortType.ASC, state.hasMore);
+        const insertIdx: number = Math.max(0, Math.min(targetIdx, state.subPosts.length));
+        const nextSubs: SubPostItem[] = state.subPosts.slice();
+        nextSubs.splice(insertIdx, 0, sub);
+        state.subPosts = nextSubs;
+        const nextPage: SubPostPage = new SubPostPage();
+        nextPage.currentPage = state.page.currentPage;
+        nextPage.totalPage = state.page.totalPage;
+        nextPage.totalCount = Math.max(state.page.totalCount + 1, state.subPosts.length);
+        nextPage.hasMore = state.page.hasMore;
+        nextPage.subPosts = state.subPosts;
+        state.page = nextPage;
+      }
+      markSubPostThreadAuthor(state.subPosts, this.detail.author.id, this.detail.author.displayName);
+      this.touchSubStates();
+    }
+
+    const nextTotal: number = Math.max(state.page.totalCount, state.subPosts.length);
+    const parentPost: PostItem | undefined = this.postIndex.get(parentPid);
+    if (parentPost !== undefined) {
+      const updated: PostItem = copyPostItem(parentPost);
+      updated.subPostCount = Math.max(updated.subPostCount + 1, nextTotal);
+      if (!updated.inlineSubPosts.some((item: SubPostItem): boolean => item.pid === subPid)) {
+        updated.inlineSubPosts = [sub].concat(updated.inlineSubPosts);
+      }
+      this.postIndex.set(parentPid, updated);
+      this.posts = this.posts.map((p: PostItem): PostItem => p.pid === parentPid ? updated : p);
+      this.detail.posts = this.posts;
+      this.visiblePosts = this.posts;
+      this.visibleReplies = this.posts.length > 1 ? this.posts.slice(1) : [];
+      if (isNewState) {
+        this.floors.replaceByPid(parentPid, updated);
+      }
+    }
+  }
+
+  /**
+   * 方案 A 单点局部插入：在接口成功回包瞬间动态计算视口锚点下标，
+   * 仅通过 `floors.insertAt` 通知新增一项，严禁整表 reload。
+   */
+  private insertLocalReply(pid: number, text: string): number {
+    if (this.postIndex.has(pid)) {
+      return this.visibleReplies.findIndex((item: PostItem): boolean => item.pid === pid);
+    }
+    const newItem: PostItem = this.buildLocalInsertedPost(pid, text);
+    const replyCount: number = this.visibleReplies.length;
+    const targetIndex: number = resolveCommentInsertIndex(
+      replyCount, this.viewportAnchor, this.sortType, this.hasMore);
+    const insertIndex: number = Math.max(0, Math.min(targetIndex, replyCount));
+
+    const nextPosts: PostItem[] = this.posts.slice();
+    nextPosts.splice(insertIndex + 1, 0, newItem);
+    this.posts = nextPosts;
+    this.detail.posts = nextPosts;
+    this.detail.replyCount = Math.max(this.detail.replyCount + 1, nextPosts.length - 1);
+    this.postIndex.set(pid, newItem);
+    this.localInsertedIds.add(pid);
+
+    this.visiblePosts = nextPosts;
+    this.visibleReplies = nextPosts.length > 1 ? nextPosts.slice(1) : [];
+    const actualIndex: number = this.floors.insertAt(insertIndex, newItem);
+    this.schedulePostHighlightFade(pid);
+    return actualIndex;
   }
 
   /** 把"回复某楼层"包成 pb 请求需要的目标对象（空值一律不传，避免发出畸形的 post_id） */

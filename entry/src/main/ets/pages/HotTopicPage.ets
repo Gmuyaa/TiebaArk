@@ -34,7 +34,7 @@ import { ThreadBrief } from '../model/ThreadList';
 import { visibleThreads } from '../model/ThreadBlock';
 import { ContentPiece } from '../model/ThreadDetail';
 import { feedImageInfo } from '../model/HomeFeedPresentation';
-import { formatTimeText } from '../model/TimeText';
+import { formatFeedTime } from '../model/TimeFormatter';
 import { formatCount } from '../model/UserProfile';
 import { NavigationService, HotTopicParams } from '../navigation/AppNavigation';
 import { openContentPiece } from '../navigation/ContentNavigation';
@@ -288,7 +288,7 @@ export struct HotTopicPage {
       authorAvatar: this.cardInfo(item, this.cards.revision).authorAvatar,
       forumName: item.sourceForum, forumAvatar: this.cardInfo(item, this.cards.revision).sourceForumAvatar,
       forumAvatarRevision: this.cardInfo(item, this.cards.revision).avatarStamp,
-      postedTime: formatTimeText(this.cardInfo(item, this.cards.revision).postedMs, Date.now()),
+      postedTime: formatFeedTime(this.cardInfo(item, this.cards.revision).postedMs, Date.now()),
       title: item.title, summary: item.summary, images: this.threadImages(item),
       isTop: item.isTop, isGood: item.isGood, isHelp: item.isHelp,
       agreeCount: this.cardInfo(item, this.cards.revision).agreeCount, replyCount: item.replyCount,

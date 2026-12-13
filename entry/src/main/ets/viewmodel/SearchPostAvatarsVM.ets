@@ -42,7 +42,7 @@ export class SearchPostAvatarsVM {
   @Trace metrics: Map<number, SearchPostMetrics> = new Map();
   private fetcher: SearchAvatarFetcher | undefined = undefined;
   private epoch: number = 0;
-  private queue: InflightQueue<AvatarTask> = new InflightQueue<AvatarTask>(2);
+  private queue: InflightQueue<AvatarTask> = new InflightQueue<AvatarTask>(6);
   private pending: Set<string> = new Set();
   private failedAt: Map<string, number> = new Map();
 
@@ -71,13 +71,44 @@ export class SearchPostAvatarsVM {
     this.pump();
   }
 
+  /** 卡片滚出视野时移除尚未派发的作者任务，避免离屏卡片积压队列导致当前视野迟迟拿不到计数。 */
+  cancel(tid: number, pid: number): void {
+    if (!Number.isSafeInteger(tid) || tid <= 0 || !Number.isSafeInteger(pid) || pid <= 0) { return; }
+    const authorKey: string = `author:${tid}:${pid}`;
+    const removed: AvatarTask | undefined = this.queue.takeWhere(
+      (value: AvatarTask): boolean => !value.forum && value.key === authorKey);
+    if (removed === undefined) { return; }
+    this.pending.delete(authorKey);
+    const sameForumAuthor: AvatarTask | undefined = this.queue.pending().find(
+      (value: AvatarTask): boolean => !value.forum && value.name === removed.name);
+    for (const queued of this.queue.pending()) {
+      if (queued.forum && queued.afterAuthorKey === authorKey) {
+        if (sameForumAuthor !== undefined) {
+          queued.afterAuthorKey = sameForumAuthor.key;
+        } else {
+          this.queue.takeWhere((value: AvatarTask): boolean => value === queued);
+          this.pending.delete(queued.key);
+        }
+        break;
+      }
+    }
+  }
+
   private enqueue(name: string, forum: boolean, tid: number, pid: number, afterAuthorKey: string = ''): void {
     const clean: string = name.trim();
     if ((forum && clean.length === 0) || this.fetcher === undefined) { return; }
     const task: AvatarTask = new AvatarTask(clean, forum, this.epoch, tid, pid, afterAuthorKey);
     const failed: number | undefined = this.failedAt.get(task.key);
-    if (this.urls.has(task.key) || this.pending.has(task.key)
-      || (failed !== undefined && Date.now() - failed < 60000)) { return; }
+    if (this.urls.has(task.key) || (failed !== undefined && Date.now() - failed < 60000)) { return; }
+    if (this.pending.has(task.key)) {
+      // 已在等待队列中的作者任务再次被视野请求时，提到队尾以优先派发。
+      if (!forum) {
+        const queued: AvatarTask | undefined = this.queue.takeWhere(
+          (value: AvatarTask): boolean => !value.forum && value.key === task.key);
+        if (queued !== undefined) { this.queue.enqueue(queued); }
+      }
+      return;
+    }
     this.pending.add(task.key); this.queue.enqueue(task);
   }
 
@@ -86,12 +117,12 @@ export class SearchPostAvatarsVM {
     this.queue.pump(
       (): boolean => this.fetcher !== undefined,
       (): AvatarTask | undefined => {
-        // 优先派发「已能独立回退」的吧图任务，其次作者任务；只等作者的留在队列里。
+        // 优先派发「已能独立回退」的吧图任务，其次按 LIFO 派发最新滚入视野的作者/计数任务；只等作者的留在队列里。
         while (true) {
           let task: AvatarTask | undefined = this.queue.takeWhere(
             (value: AvatarTask): boolean => value.forum && value.afterAuthorKey.length === 0);
           if (task === undefined) {
-            task = this.queue.takeWhere((value: AvatarTask): boolean => !value.forum);
+            task = this.queue.takeLastWhere((value: AvatarTask): boolean => !value.forum);
           }
           if (task === undefined) { return undefined; }
           if (!this.urls.has(task.key)) { return task; }

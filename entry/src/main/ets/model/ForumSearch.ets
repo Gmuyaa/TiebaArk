@@ -8,6 +8,7 @@
 
 import { RawForumMatch, RawForumSearchResponse } from './RawForumSearch';
 import { wireString, wireNumber } from './Wire';
+import { ProtoReader } from '../proto/ProtoWire';
 
 
 function displayStr(value: string | number | undefined): string {
@@ -106,4 +107,96 @@ export class ForumSearchPage {
     item.isOfficial = raw.is_official_forum === 1;
     return item;
   }
+}
+
+export class SearchPostForumProtoResult {
+  errorCode: number = 0;
+  errorMessage: string = '';
+  page: ForumSearchPage = new ForumSearchPage();
+}
+
+function parseSearchForumProto(bytes: Uint8Array): ForumSearchItem {
+  const item: ForumSearchItem = new ForumSearchItem();
+  let slogan: string = '';
+  let intro: string = '';
+  const reader: ProtoReader = new ProtoReader(bytes);
+  while (reader.hasMore()) {
+    const field: number = reader.readTag();
+    switch (field) {
+      case 1:
+        item.forumId = Number(reader.readVarint());
+        break;
+      case 2:
+        item.forumName = reader.readString();
+        break;
+      case 3:
+        item.avatar = reader.readString();
+        break;
+      case 4:
+        item.postNum = reader.readString();
+        break;
+      case 5:
+        item.concernNum = reader.readString();
+        break;
+      case 6:
+        slogan = reader.readString();
+        break;
+      case 7:
+        intro = reader.readString();
+        break;
+      default:
+        reader.skipField();
+        break;
+    }
+  }
+  item.slogan = slogan.length > 0 ? slogan : intro;
+  return item;
+}
+
+/** 解析 App 端 SearchPostForumResIdl（cmd=309466）。 */
+export function parseSearchPostForumProto(bytes: Uint8Array): SearchPostForumProtoResult {
+  const result: SearchPostForumProtoResult = new SearchPostForumProtoResult();
+  result.page.page = 1;
+  result.page.hasMore = false;
+  const root: ProtoReader = new ProtoReader(bytes);
+  while (root.hasMore()) {
+    const field: number = root.readTag();
+    if (field === 1) {
+      const errReader: ProtoReader = new ProtoReader(root.readBytes());
+      while (errReader.hasMore()) {
+        const ef: number = errReader.readTag();
+        if (ef === 1) {
+          result.errorCode = Number(errReader.readVarint());
+        } else if (ef === 2) {
+          const msg: string = errReader.readString();
+          if (msg.length > 0 && result.errorMessage.length === 0) { result.errorMessage = msg; }
+        } else if (ef === 3) {
+          const userMsg: string = errReader.readString();
+          if (userMsg.length > 0) { result.errorMessage = userMsg; }
+        } else {
+          errReader.skipField();
+        }
+      }
+    } else if (field === 2) {
+      const dataReader: ProtoReader = new ProtoReader(root.readBytes());
+      const matches: ForumSearchItem[] = [];
+      while (dataReader.hasMore()) {
+        const df: number = dataReader.readTag();
+        if (df === 1 || df === 2) {
+          matches.push(parseSearchForumProto(dataReader.readBytes()));
+        } else {
+          dataReader.skipField();
+        }
+      }
+      const seen: Set<number> = new Set<number>();
+      for (const item of matches) {
+        if (!item.usable() || (item.forumId > 0 && seen.has(item.forumId))) { continue; }
+        seen.add(item.forumId);
+        result.page.items.push(item);
+      }
+    } else {
+      root.skipField();
+    }
+  }
+  return result;
 }

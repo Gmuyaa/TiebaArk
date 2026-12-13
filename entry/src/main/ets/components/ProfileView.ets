@@ -95,6 +95,17 @@ export struct ProfileView {
     return Math.round(ratio * 100);
   }
 
+  /**
+   * 经验条底轨色：用**中性叠加色**，不用 `SURFACE_MUTED`。
+   *
+   * 这一格直接落在页面背景上（`AppTheme.BG`），而 `SURFACE_MUTED`（浅色 #F0F0F4、纸色 #EFEAE0）
+   * 与背景（#F2F2F7 / #F3EEE4）几乎是同一个灰，整条底轨看不出来、右端边界也糊。
+   * 0.09 黑 / 0.14 白在深浅两套背景下都能压出可见边界，且不随主题色偏移。
+   */
+  private expTrackColor(): ResourceColor {
+    return themeModeStore.isDark ? '#24FFFFFF' : '#17000000';
+  }
+
   /** 未登录/失效时的一句话提示；已登录时返回空串（不占用渲染） */
   private noteLine(snapshot: AuthSnapshot): string {
     if (snapshot.isLoggedIn()) {
@@ -120,11 +131,17 @@ export struct ProfileView {
     return this.countText(snapshot, value);
   }
 
+  /*
+   * 等级与经验条**不接收参数**：@Builder 的按值参数在被替换的对象上不会触发内部刷新（快照整体替换时
+   * 昵称会变、这里的 Lv. 与经验却停在上一个账号，切号后只有重启才正常），所以和 statValue 一样，
+   * 在本 Builder 自己体内读 @Trace 源。
+   */
   @Builder
-  ProfileExperienceBar(snapshot: AuthSnapshot) {
+  ProfileExperienceBar() {
     Column({ space: 5 }) {
       Row({ space: 6 }) {
-        Text(snapshot.socialLoaded && snapshot.levelId > 0 ? `Lv.${snapshot.levelId}` : 'Lv.—')
+        Text(authSession.snapshot.socialLoaded && authSession.snapshot.levelId > 0
+          ? `Lv.${authSession.snapshot.levelId}` : 'Lv.—')
           .fontSize(12.5)
           .fontWeight(FontWeight.Bold)
           .fontStyle(FontStyle.Italic)
@@ -132,9 +149,9 @@ export struct ProfileView {
           .fontFeature('"tnum" 1')
           .flexShrink(0)
         Blank().layoutWeight(1)
-        Text(this.expValueText(snapshot))
+        Text(this.expValueText(authSession.snapshot))
           .fontSize(11)
-          .fontColor(AppTheme.TEXT_MUTED)
+          .fontColor(AppTheme.TEXT_SUB)
           .fontFeature('"tnum" 1')
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -145,19 +162,19 @@ export struct ProfileView {
       Stack({ alignContent: Alignment.Start }) {
         Row()
           .width('100%')
-          .height(4)
-          .borderRadius(2)
-          .backgroundColor(AppTheme.SURFACE_MUTED)
-        if (this.expProgressPercent(snapshot) > 0) {
+          .height(5)
+          .borderRadius(2.5)
+          .backgroundColor(this.expTrackColor())
+        if (this.expProgressPercent(authSession.snapshot) > 0) {
           Row()
-            .width(`${this.expProgressPercent(snapshot)}%`)
-            .height(4)
-            .borderRadius(2)
+            .width(`${this.expProgressPercent(authSession.snapshot)}%`)
+            .height(5)
+            .borderRadius(2.5)
             .backgroundColor(AppTheme.ACCENT)
         }
       }
       .width('100%')
-      .height(4)
+      .height(5)
     }
     .width('100%')
     .margin({ top: 2 })
@@ -320,7 +337,7 @@ export struct ProfileView {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
               if (authSession.snapshot.isLoggedIn()) {
-                this.ProfileExperienceBar(authSession.snapshot)
+                this.ProfileExperienceBar()
               } else if (this.noteLine(authSession.snapshot).length > 0) {
                 Text(this.noteLine(authSession.snapshot))
                   .fontSize(12.5)
@@ -469,7 +486,11 @@ export struct ProfileView {
       imageIcon: row.icon,
       showDivider: row.showDivider,
       onTap: (): void => {
-        NavigationService.openMyList({ kind: row.kind });
+        if (row.kind === 'like') {
+          NavigationService.openMyLiked();
+        } else {
+          NavigationService.openMyList({ kind: row.kind });
+        }
       }
     })
   }

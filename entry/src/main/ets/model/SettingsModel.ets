@@ -136,11 +136,13 @@ export interface SettingsState {
   smartReach?: boolean;
   homeComposeSmartReach?: boolean;
   homeComposeVisible?: boolean;
+  homeFollowTabVisible?: boolean;
   forumRefreshVisible?: boolean;
   followRecentVisible?: boolean;
   imageMenuSmartReach?: boolean;
   imageMenuLongPress?: boolean;
   forumTabsSmartReach?: boolean;
+  forumSortSmartReach?: boolean;
   forumTabsFloating?: boolean;
   forumTitlePillEnabled?: boolean;
   forumTabsStyle?: number;
@@ -169,8 +171,8 @@ export interface SettingsSearchItem {
   targetPane: SettingsPane;
 }
 
-export const SETTINGS_APP_VERSION: string = '1.1.0';
-export const SETTINGS_VERSION_CODE: string = '2612001';
+export const SETTINGS_APP_VERSION: string = '1.1.1';
+export const SETTINGS_VERSION_CODE: string = '2612002';
 export const SETTINGS_TARGET_PLATFORM: string = 'HarmonyOS API 26';
 
 function paneEntry(key: string, label: string, value: string, pane: SettingsPane): SettingsEntry {
@@ -249,6 +251,7 @@ export function buildSettingsCategoryEntries(pane: SettingsPane, state: Settings
         switchEntry('hide_status_bar', '状态栏', state.hideStatusBar),
         switchEntry('forum_title_pill', '顶栏吧名胶囊', state.forumTitlePillEnabled ?? true),
         switchEntry('home_compose_visible', '首页发帖按钮', state.homeComposeVisible ?? true),
+        switchEntry('home_follow_tab_visible', '首页「关注」页签', state.homeFollowTabVisible ?? true),
         switchEntry('forum_refresh_visible', '吧页刷新按钮', state.forumRefreshVisible ?? true),
         switchEntry('follow_recent_visible', '我的足迹', state.followRecentVisible ?? true)
       ];
@@ -273,6 +276,8 @@ export function buildSettingsCategoryEntries(pane: SettingsPane, state: Settings
         switchEntry('home_compose_smart_reach', '悬浮刷新按钮', state.homeComposeSmartReach ?? true,
           state.smartReach ?? true),
         switchEntry('forum_tabs_smart_reach', '吧页悬浮分区', state.forumTabsSmartReach ?? true,
+          state.smartReach ?? true),
+        switchEntry('forum_sort_smart_reach', '吧页排序按钮', state.forumSortSmartReach ?? true,
           state.smartReach ?? true),
         switchEntry('image_menu_smart_reach', '看图悬浮工具栏', state.imageMenuSmartReach ?? true,
           state.smartReach ?? true),

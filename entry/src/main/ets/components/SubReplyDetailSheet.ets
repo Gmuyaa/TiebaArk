@@ -4,6 +4,7 @@ import { PageState, ListFooter as PagingFooter } from './PageState';
 import { display } from '@kit.ArkUI';
 import { MaterialTabs } from './MaterialTabs';
 import { PostItem, SubPostItem, UserBrief } from '../model/ThreadDetail';
+import { buildViewportAnchorFromList, CommentViewportAnchor } from '../model/CommentInsertAnchor';
 import { AgreeState } from '../viewmodel/AgreeActionVM';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { AppTheme, DetailTheme } from '../theme/Theme';
@@ -72,6 +73,7 @@ export struct SubReplyDetailSheet {
   @Event onReplySub: (sub: SubPostItem) => void = (_sub: SubPostItem): void => {};
   @Event onRetry: () => void = (): void => {};
   @Event onLoadMore: () => void = (): void => {};
+  @Event onViewportChange: (anchor: CommentViewportAnchor) => void = (_anchor: CommentViewportAnchor): void => {};
   /** 外部递增触发关闭动画（如系统侧滑返回），确保与点 X / 下拉横条共用同一退出动效。 */
   @Param closeTrigger: number = 0;
   /** 方案 B 一楼一卡模式：全页楼中楼 + 楼中楼评论全部卡片化（同评论卡片一致）。 */
@@ -482,6 +484,9 @@ export struct SubReplyDetailSheet {
             } catch (_) {}
           })
           .onReachStart((): void => { this.scrollOffsetY = 0; })
+          .onScrollIndex((start: number, end: number, center: number): void => {
+            this.onViewportChange(buildViewportAnchorFromList(start, end, center, this.subPosts.length, 3));
+          })
           .onReachEnd(() => {
             this.onLoadMore();
           })
@@ -590,6 +595,9 @@ export struct SubReplyDetailSheet {
             .id('subreply-list')
             .onAppear(() => {
               this.scrollToTargetSubPost();
+            })
+            .onScrollIndex((start: number, end: number, center: number): void => {
+              this.onViewportChange(buildViewportAnchorFromList(start, end, center, this.subPosts.length, 2));
             })
             .onReachEnd(() => {
               this.onLoadMore();

@@ -6,16 +6,16 @@
 
 import { SubPostItem } from '../model/ThreadDetail';
 import { DetailTheme } from '../theme/Theme';
-import { SUB_REPLY_PREVIEW_LINE_HEIGHT } from '../common/appearance/PostTypography';
+import { SUB_REPLY_BODY_SIZE, SUB_REPLY_PREVIEW_LINE_HEIGHT } from '../common/appearance/PostTypography';
 import { motionConfig } from '../common/appearance/MotionPolicy';
 import { SubReplyPreviewItem } from './SubReplyPreviewItem';
 import { CommentActionHost } from './CommentActionHost';
 import { subCommentTarget } from '../model/CommentAction';
 
 /** 灰块里最多展示几条楼中楼。多了就不是预览了 */
-const PREVIEW_LIMIT: number = 5;
-/** 预览条目与查看入口的额外留白缩小1/3。 */
-const PREVIEW_ROW_GAP: number = 8 * 2 / 3;
+const PREVIEW_LIMIT: number = 3;
+/** 预览条目之间的纵向间距：0.25 倍字号（14fp × 0.25 = 3.5vp）。 */
+const PREVIEW_ROW_GAP: number = SUB_REPLY_BODY_SIZE * 0.25;
 
 @ComponentV2
 export struct SubReplyPreviewBox {
@@ -32,8 +32,6 @@ export struct SubReplyPreviewBox {
   @Param loading: boolean = false;
   /** 首页加载失败提示；为空表示没有失败 */
   @Param errorText: string = '';
-  /** 方案 B 一楼一卡模式：脱壳防套娃，改用顶部分割细线 + 左侧竖导轨附着在卡片内。 */
-  @Param attachedRail: boolean = false;
   @Event onOpenDetail: () => void = (): void => {};
   @Event onRetry: () => void = (): void => {};
   @Event onViewImage: (url: string) => void = (): void => {};
@@ -114,39 +112,17 @@ export struct SubReplyPreviewBox {
   }
 
   build() {
-    if (this.attachedRail) {
-      Column() {
-        Divider()
-          .strokeWidth(0.5)
-          .color(DetailTheme.DIVIDER)
-        Column({ space: PREVIEW_ROW_GAP }) {
-          this.PreviewBody();
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-        .padding({ left: 10 })
-        .margin({ top: 9 })
-        .border({ width: { left: 2 }, color: DetailTheme.DIVIDER })
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .transition(motionConfig.subReplyTransition())
-      .onClick(() => {
-        this.onOpenDetail();
-      })
-    } else {
-      Column({ space: PREVIEW_ROW_GAP }) {
-        this.PreviewBody();
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .padding(10)
-      .borderRadius(10)
-      .backgroundColor(DetailTheme.SUB_REPLY_BACKGROUND)
-      .transition(motionConfig.subReplyTransition())
-      .onClick(() => {
-        this.onOpenDetail();
-      })
+    Column({ space: PREVIEW_ROW_GAP }) {
+      this.PreviewBody();
     }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding(10)
+    .borderRadius(10)
+    .backgroundColor(DetailTheme.SUB_REPLY_BACKGROUND)
+    .transition(motionConfig.subReplyTransition())
+    .onClick(() => {
+      this.onOpenDetail();
+    })
   }
 }

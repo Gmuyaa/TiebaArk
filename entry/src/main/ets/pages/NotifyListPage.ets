@@ -6,13 +6,14 @@ import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpi
 import { common } from '@kit.AbilityKit';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AvatarComponent } from '../components/AvatarComponent';
+import { OfficialBannerImage } from '../components/OfficialBannerImage';
 import { FeedListCardShell } from '../components/FeedListCardShell';
 import { GlassCircleButton } from '../components/GlassCircleButton';
 import { PageHeader } from '../components/PageHeader';
 import { NotifyAuthor, NotifyItem, NotifyKind } from '../model/Notify';
 import { SettingsPane } from '../model/SettingsModel';
 import { ListDataSource } from '../model/ListDataSource';
-import { formatTimeText } from '../model/TimeText';
+import { formatFeedTime } from '../model/TimeFormatter';
 import { NavigationService, NotifyListParams } from '../navigation/AppNavigation';
 import { AppTheme } from '../theme/Theme';
 import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
@@ -21,7 +22,13 @@ import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 import { NotifyVM } from '../viewmodel/NotifyVM';
+import { OfficialNoticeItem } from '../model/OfficialNotice';
+import { OfficialNoticeVM, officialNoticeVM } from '../viewmodel/OfficialNoticeVM';
 import { authSession, AuthSession } from '../auth/AuthSession';
+
+/** 官方图文配图：单图按原图比例满宽展示（见 OfficialBannerImage）；多图沿用 96vp 横向缩略图。 */
+const OFFICIAL_THUMB_SIZE: number = 96;
+const OFFICIAL_IMAGE_RADIUS: number = 10;
 
 /** kind → 页面标题（也是唯一被消费的文案真值源） */
 export function notifyPageTitle(kind: NotifyKind): string {
@@ -37,6 +44,7 @@ export struct NotifyListPage {
   /** kind 只在 aboutToAppear 解析一次（同 MyListPage 的 parseKind 约定） */
   @Local kind: NotifyKind = 'reply';
   @Local isOfficial: boolean = false;
+  @Local official: OfficialNoticeVM = officialNoticeVM;
   @Local vm: NotifyVM = new NotifyVM('reply');
   @Local notifySource: ListDataSource<NotifyItem> = new ListDataSource<NotifyItem>();
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
@@ -44,7 +52,8 @@ export struct NotifyListPage {
   @Local auth: AuthSession = authSession;
   @Monitor('auth.snapshot')
   onAccountChanged(): void {
-    if (!this.isOfficial) { void this.reload(); }
+    if (this.isOfficial) { this.official.reset(); }
+    void this.reload();
   }
   @Monitor('vm.items')
   syncNotifySource(): void {
@@ -61,7 +70,9 @@ export struct NotifyListPage {
     this.isOfficial = kind === 'official';
     this.kind = kind === 'at' ? 'at' : kind === 'agree' ? 'agree' : 'reply';
     readStatusBarVp(this.context()).then((vp: number) => { this.statusBarH = vp; }).catch(() => {});
-    if (!this.isOfficial) {
+    if (this.isOfficial) {
+      void this.official.refresh(this.context());
+    } else {
       // kind 只解析一次，VM 与之同生（运行中不切换种类）
       this.vm = new NotifyVM(this.kind);
       void this.vm.refresh(this.context());
@@ -72,6 +83,7 @@ export struct NotifyListPage {
 
   private async reload(): Promise<void> {
     if (this.isOfficial) {
+      await this.official.refresh(this.context());
       this.refreshing = false;
       return;
     }
@@ -157,12 +169,7 @@ export struct NotifyListPage {
           actions: (): void => { this.HeaderActions(); }
         })
         if (this.isOfficial) {
-          PageState({
-            fillRemaining: true,
-            title: '暂无官方系统消息',
-            message: '官方系统消息历史拉取暂未接入，可点击右上角设置图标管理官方账号消息提醒'
-          })
-            .layoutWeight(1)
+          this.OfficialBody()
         } else {
         Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
           List({ space: this.isFullBleed() ? 0 : ThreadCardLayout.LIST_GAP, scroller: this.scroller }) {
@@ -222,6 +229,152 @@ export struct NotifyListPage {
     if (this.vm.hasItems()) {
       ListFooter({ loading: this.vm.loadingMore, error: this.vm.loadMoreError, hasMore: this.vm.hasMore,
         onRetry: (): void => { void this.vm.loadMore(this.context()); } })
+    }
+  }
+
+  /** 官方系统消息主体：加载/失败/空态/列表四态；列表底部保留一行克制提示。 */
+  @Builder
+  OfficialBody() {
+    if (this.official.loading && !this.official.loaded) {
+      PageState({ fillRemaining: true, loading: true, message: '正在读取官方消息…' })
+        .layoutWeight(1)
+    } else if (this.official.error.length > 0 && this.official.items.length === 0) {
+      PageState({ fillRemaining: true, title: '官方消息读取失败', message: this.official.error,
+        actionLabel: '重试', onAction: (): void => { void this.reload(); } })
+        .layoutWeight(1)
+    } else if (this.official.items.length === 0) {
+      PageState({ fillRemaining: true, title: '暂无官方系统消息',
+        message: '当前账号没有可展示的官方公告或系统通知' })
+        .layoutWeight(1)
+    } else {
+      Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
+        List({ space: ThreadCardLayout.LIST_GAP, scroller: this.scroller }) {
+          ForEach(this.official.items, (item: OfficialNoticeItem) => {
+            ListItem() { this.OfficialRow(item) }
+          }, (item: OfficialNoticeItem) => item.key)
+          ListItem() { this.OfficialFooter() }
+        }
+        .width('100%').height('100%').constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
+        .alignSelf(ItemAlign.Center).padding({
+          left: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+          right: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+          top: this.isFullBleed() ? 0 : 8
+        })
+        .cachedCount(4)
+        .edgeEffect(motionEdgeEffect())
+        .scrollBar(BarState.Off)
+      }.refreshOffset(PULL_REFRESH_OFFSET)
+      .onStateChange((state: RefreshStatus): void => {
+        this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+      })
+      .layoutWeight(1)
+      .onRefreshing((): void => { void this.reload(); })
+    }
+  }
+
+  @Builder
+  OfficialRow(item: OfficialNoticeItem) {
+    if (item.kind === 'system') { this.OfficialSystemRow(item) }
+    else { this.OfficialCard(item) }
+  }
+
+  /** 居中小字：7001-7022 / 22 / -7013 这类系统提示不画卡片。 */
+  @Builder
+  OfficialSystemRow(item: OfficialNoticeItem) {
+    Row() {
+      Text(item.body.length > 0 ? item.body : '系统提示')
+        .fontSize(12).fontColor(AppTheme.TEXT_MUTED).maxLines(4)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .textAlign(TextAlign.Center).width('100%')
+    }
+    .width('100%').padding({ top: 10, bottom: 10, left: 24, right: 24 })
+    .justifyContent(FlexAlign.Center)
+  }
+
+  @Builder
+  OfficialCard(item: OfficialNoticeItem) {
+    FeedListCardShell({
+      onTap: (): void => { this.openOfficial(item); },
+      content: (): void => { this.OfficialCardBody(item); }
+    })
+  }
+
+  @Builder
+  OfficialCardBody(item: OfficialNoticeItem) {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        AvatarComponent({
+          url: item.senderAvatar,
+          avatarSize: 28,
+          fallbackName: item.senderName.length > 0 ? item.senderName : '官方账号'
+        })
+        Text(item.senderName.length > 0 ? item.senderName : '官方账号')
+          .fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_SUB)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        if (item.timeMs > 0) {
+          Text(this.timeText(item.timeMs)).fontSize(11).fontColor(AppTheme.TEXT_MUTED)
+        }
+      }.width('100%').alignItems(VerticalAlign.Center)
+      if (item.title.length > 0) {
+        Text(item.title).fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
+          .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+      }
+      if (item.body.length > 0) {
+        Text(item.body).fontSize(14).fontColor(AppTheme.TEXT_SUB).lineHeight(22)
+          .maxLines(6).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+      }
+      if (item.images.length > 0) { this.OfficialImages(item) }
+      if (item.forumName.length > 0) {
+        Text(item.forumName.endsWith('吧') ? item.forumName : item.forumName + '吧')
+          .fontSize(11).fontColor(AppTheme.TEXT_MUTED).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  OfficialImages(item: OfficialNoticeItem) {
+    if (item.images.length === 1) {
+      // 单图是横版活动 Banner：比例未知先按 2.2 占位，加载后按原图比例（限幅）回正，不裁左右文字
+      OfficialBannerImage({ url: item.images[0], radius: OFFICIAL_IMAGE_RADIUS })
+    } else {
+      Row({ space: 6 }) {
+        ForEach(item.images, (url: string) => {
+          Image(url).width(OFFICIAL_THUMB_SIZE).height(OFFICIAL_THUMB_SIZE)
+            .borderRadius(OFFICIAL_IMAGE_RADIUS).objectFit(ImageFit.Cover).accessibilityLevel('no')
+        }, (url: string) => url)
+      }.width('100%')
+    }
+  }
+
+  @Builder
+  OfficialFooter() {
+    Text('当前仅展示最近官方消息')
+      .fontSize(11).fontColor(AppTheme.TEXT_MUTED).width('100%')
+      .textAlign(TextAlign.Center).padding({ top: 14, bottom: 14 })
+  }
+
+  /** 只接受安全整数的 tid/uid；schema 与外链一律不跳（第一版不做端内协议承接）。 */
+  private safeId(text: string): number {
+    if (!/^[0-9]+$/.test(text)) { return 0; }
+    const value: number = Number(text);
+    return Number.isSafeInteger(value) && value > 0 ? value : 0;
+  }
+
+  private openOfficial(item: OfficialNoticeItem): void {
+    const tid: number = this.safeId(item.threadIdText);
+    if (tid > 0) {
+      if (item.forumName.length > 0) {
+        NavigationService.openThreadDetail({ tid: tid, forumName: item.forumName });
+      } else {
+        NavigationService.openThreadDetail({ tid: tid });
+      }
+      return;
+    }
+    if (item.linkDisabled) { return; }
+    const uid: number = this.safeId(item.uidText);
+    if (uid > 0) {
+      NavigationService.openUser({ uid: uid, portrait: item.portrait, name: '官方账号' });
     }
   }
 
@@ -372,6 +525,6 @@ export struct NotifyListPage {
 
   /** 时间文案：与全站统一（`model/TimeText`），不再自带一份「当天只给时分」的实现。 */
   private timeText(timeMs: number): string {
-    return formatTimeText(timeMs, Date.now());
+    return formatFeedTime(timeMs, Date.now());
   }
 }

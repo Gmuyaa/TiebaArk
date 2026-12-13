@@ -12,7 +12,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { authSession } from '../auth/AuthSession';
 import { CHAT_HISTORY_MAX_MESSAGES_PER_GROUP } from '../model/CachePolicy';
 import { RestoredChatHistory, loadChatHistory, saveChatHistory } from '../utils/ChatHistoryStore';
-import { loggedInSessionKey } from './SessionOwner';
+import { chatHistoryOwner, loggedInSessionKey } from './SessionOwner';
 import { imSocket } from '../net/ImSocket';
 import { chatLocalPrefs } from './ChatLocalPrefsStore';
 import { HttpClient, HttpResult } from '../net/HttpClient';
@@ -21,7 +21,8 @@ import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { TiebaDevice } from '../net/TiebaParams';
 import { ImCmd, ImGroupCursor, ImGroupSyncParams, ImReadParams, ImRequest, ImSendParams } from '../net/ImParams';
 import {
-  ChatContact, ChatContactPage, ChatGroup, ChatMessage, ChatPeer, GROUP_TYPE_PRIVATE, ImGroupSeed,
+  ChatContact, ChatContactPage, ChatGroup, ChatMessage, ChatPeer, GROUP_TYPE_NOTIFY, GROUP_TYPE_OFFICIAL,
+  GROUP_TYPE_PRIVATE, ImGroupSeed,
   ImInitInfo, ImPushNotify, ImReadAck, ImSendAck, ImSyncGroup, ImSyncResult, MSG_TYPE_READED,
   distinctPeerCount, dedupeChatMessages, encodeChatImageContent, matchContactGroup, mergeChatMessages,
   parseChatContacts, parseImPushNotify, parseImReadAck, parseImSendAck, parseImSync, peerThreadKey
@@ -38,6 +39,13 @@ export class ChatStore {
   private selfUid: bigint = BigInt(0);
   private groups: Map<string, ChatGroup> = new Map<string, ChatGroup>();
   private messages: Map<string, ChatMessage[]> = new Map<string, ChatMessage[]>();
+  /** 官方会话（groupType=30）与系统通知组（groupType=8）严格独立存放，绝不进私信列表。 */
+  private official: Map<string, ChatGroup> = new Map<string, ChatGroup>();
+  private officialMessages: Map<string, ChatMessage[]> = new Map<string, ChatMessage[]>();
+  private systemGroupIdText: string = '';
+  private systemSummaryText: string = '';
+  private officialLoadedOnce: boolean = false;
+  private officialLoading: boolean = false;
   private listeners: ChatListener[] = [];
   private loginTask: Promise<string> | undefined = undefined;
   private hydratedOwner: string = '';
@@ -59,8 +67,28 @@ export class ChatStore {
   }
 
   ready(): boolean {
-    return this.owner.length > 0 && this.owner === loggedInSessionKey();
+    return this.isCurrentAccount();
   }
+
+  /**
+   * 内存库是否属于**当前登录账号**。换号后到 ensure() 真正清空之前，所有读接口都按"没有数据"返回：
+   * 否则底栏未读角标与会话列表会在切号后继续显示上一个账号的会话。
+   * 发现账号已变时顺带排一次异步清空（读接口可能在渲染期被调用，不能当场改状态）；已经清空
+   * （owner 为空）就不再重复排队，避免 notify→pull→reset 自激。
+   */
+  private isCurrentAccount(): boolean {
+    const owner: string = loggedInSessionKey();
+    if (owner.length > 0 && this.owner === owner) { return true; }
+    if (this.owner.length > 0 && !this.accountDropScheduled) {
+      this.accountDropScheduled = true;
+      setTimeout((): void => {
+        this.accountDropScheduled = false;
+        if (this.owner.length > 0 && this.owner !== loggedInSessionKey()) { this.reset(); }
+      }, 0);
+    }
+    return false;
+  }
+  private accountDropScheduled: boolean = false;
 
   selfUserId(): bigint {
     return this.selfUid;
@@ -68,18 +96,76 @@ export class ChatStore {
 
   /** 会话列表快照（已按最后消息时间倒序）。 */
   groupList(): ChatGroup[] {
+    if (!this.isCurrentAccount()) { return []; }
     // 容器组只承载 groupId 与同步游标，不进会话列表
     const out: ChatGroup[] = Array.from(this.groups.values())
-      .filter((group: ChatGroup): boolean => !group.container);
+      .filter((group: ChatGroup): boolean => !group.container && group.groupType === GROUP_TYPE_PRIVATE);
     out.sort((a: ChatGroup, b: ChatGroup): number => b.sortKey() - a.sortKey());
     return out;
   }
 
-  /** 所有私信会话的未读总数（供底栏「消息」角标合并展示）。 */
+  /** 官方会话（groupType=30）。与私信列表隔离，页面单独取用。 */
+  officialGroups(): ChatGroup[] {
+    if (!this.isCurrentAccount()) { return []; }
+    const out: ChatGroup[] = Array.from(this.official.values());
+    out.sort((a: ChatGroup, b: ChatGroup): number => b.sortKey() - a.sortKey());
+    return out;
+  }
+
+  /** 官方会话消息平铺（按时间倒序，供官方消息页渲染）。 */
+  officialAllMessages(): ChatMessage[] {
+    if (!this.isCurrentAccount()) { return []; }
+    const out: ChatMessage[] = [];
+    this.officialMessages.forEach((list: ChatMessage[]): void => {
+      for (let i = 0; i < list.length; i++) { out.push(list[i]); }
+    });
+    out.sort((a: ChatMessage, b: ChatMessage): number => b.createTimeMs - a.createTimeMs);
+    return out;
+  }
+
+  /** 系统通知组（groupType=8）最近一次 msgType=10 聚合 JSON 原文；空串表示没有。 */
+  systemSummary(): string { return this.isCurrentAccount() ? this.systemSummaryText : ''; }
+
+  /** 只读拉取官方会话最近消息：不带任何已读上报，失败不改变既有数据。 */
+  async refreshOfficial(context: common.UIAbilityContext): Promise<string> {
+    const failure: string = await this.ensure(context);
+    if (failure.length > 0) { return failure; }
+    const owner: string = this.owner;
+    this.officialLoading = true;
+    try {
+      const targets: ChatGroup[] = Array.from(this.official.values());
+      const cursors: ImGroupCursor[] = [];
+      for (let i = 0; i < targets.length && i < 3; i++) {
+        const group: ChatGroup = targets[i];
+        if (group.groupId <= BigInt(0)) { continue; }
+        const cursor: ImGroupCursor = new ImGroupCursor();
+        cursor.groupId = group.groupId;
+        cursor.groupIdText = group.groupIdText;
+        // 首次无游标用 1：202003 把 0 当「没有游标」，给 0 只会拿到空
+        cursor.lastMsgId = group.lastMsgId > BigInt(1) ? group.lastMsgId - BigInt(1) : BigInt(1);
+        cursor.lastMsgIdText = cursor.lastMsgId.toString();
+        cursors.push(cursor);
+      }
+      if (cursors.length > 0) {
+        const syncFailure: string = await this.syncWith(cursors);
+        if (syncFailure.length > 0) { return syncFailure; }
+      }
+      if (this.owner !== owner) { return ''; }
+      this.officialLoadedOnce = true;
+      this.notify();
+      return '';
+    } finally {
+      this.officialLoading = false;
+    }
+  }
+
+  /** 所有私信会话的未读总数（供底栏「消息」角标合并展示）；免打扰会话不计入未读。 */
   totalUnread(): number {
+    if (!this.isCurrentAccount()) { return 0; }
     let sum: number = 0;
     this.groups.forEach((group: ChatGroup): void => {
-      if (!group.container && group.unread > 0) {
+      if (!group.container && group.groupType === GROUP_TYPE_PRIVATE && group.unread > 0
+        && !this.isMuted(group.groupIdText)) {
         sum += group.unread;
       }
     });
@@ -90,11 +176,44 @@ export class ChatStore {
   async togglePin(context: common.UIAbilityContext, groupIdText: string): Promise<void> {
     const group: ChatGroup | undefined = this.groups.get(groupIdText);
     if (group === undefined) { return; }
-    const next: boolean = !group.pinned;
-    group.pinned = next;
+    await this.setPinned(context, groupIdText, !group.pinned);
+  }
+
+  isPinned(groupIdText: string): boolean {
+    const group: ChatGroup | undefined = this.groups.get(groupIdText);
+    return group !== undefined ? group.pinned : chatLocalPrefs.isPinned(groupIdText);
+  }
+
+  async setPinned(context: common.UIAbilityContext, groupIdText: string, pinned: boolean): Promise<void> {
+    const group: ChatGroup | undefined = this.groups.get(groupIdText);
+    if (group !== undefined) {
+      group.pinned = pinned;
+      this.notify();
+      this.schedulePersist();
+    }
+    await chatLocalPrefs.setPinned(context, groupIdText, pinned);
+  }
+
+  isMuted(groupIdText: string): boolean {
+    return chatLocalPrefs.isMuted(groupIdText);
+  }
+
+  async setMuted(context: common.UIAbilityContext, groupIdText: string, muted: boolean): Promise<void> {
+    await chatLocalPrefs.setMuted(context, groupIdText, muted);
+    this.notify();
+  }
+
+  /** 清空指定会话的本地聊天记录。 */
+  async clearMessages(context: common.UIAbilityContext, groupIdText: string): Promise<void> {
+    this.appContext = context;
+    this.messages.set(groupIdText, []);
+    const group: ChatGroup | undefined = this.groups.get(groupIdText);
+    if (group !== undefined) {
+      group.lastMessage = undefined;
+      group.unread = 0;
+    }
     this.notify();
     this.schedulePersist();
-    await chatLocalPrefs.setPinned(context, groupIdText, next);
   }
 
   /** 删除会话（本地）：从列表移除，并记住 key，重建会话时不再自动回来。 */
@@ -116,7 +235,7 @@ export class ChatStore {
   }
 
   group(groupIdText: string): ChatGroup | undefined {
-    return this.groups.get(groupIdText);
+    return this.isCurrentAccount() ? this.groups.get(groupIdText) : undefined;
   }
 
   /**
@@ -183,6 +302,7 @@ export class ChatStore {
   }
 
   messagesOf(groupIdText: string): ChatMessage[] {
+    if (!this.isCurrentAccount()) { return []; }
     const list: ChatMessage[] | undefined = this.messages.get(groupIdText);
     return list === undefined ? [] : list.slice();
   }
@@ -195,6 +315,12 @@ export class ChatStore {
     this.lastRecordId = BigInt(0);
     this.groups.clear();
     this.messages.clear();
+    this.official.clear();
+    this.officialMessages.clear();
+    this.systemGroupIdText = '';
+    this.systemSummaryText = '';
+    this.officialLoadedOnce = false;
+    this.officialLoading = false;
     this.loginTask = undefined;
     this.notify();
   }
@@ -209,21 +335,25 @@ export class ChatStore {
   private schedulePersist(): void {
     const ctx: common.UIAbilityContext | undefined = this.appContext;
     const owner: string = this.owner;
-    if (ctx === undefined || owner.length === 0) { return; }
+    const storage: string = chatHistoryOwner();
+    if (ctx === undefined || owner.length === 0 || storage.length === 0) { return; }
     this.clearPersistTimer();
     this.persistTimer = setTimeout((): void => {
       this.persistTimer = -1;
-      if (this.owner !== owner || this.appContext === undefined) { return; }
-      void saveChatHistory(this.appContext, owner, Array.from(this.groups.values()), this.messages);
+      // 落盘键与账号身份都还没变才写：换号后这次刷新属于上一个账号，不能写到新账号的桶里。
+      if (this.owner !== owner || this.appContext === undefined || chatHistoryOwner() !== storage) { return; }
+      void saveChatHistory(this.appContext, storage, Array.from(this.groups.values()), this.messages);
     }, 500);
   }
 
   private async hydrateFromDisk(context: common.UIAbilityContext, owner: string): Promise<void> {
-    if (this.hydratedOwner === owner) { return; }
-    this.hydratedOwner = owner;
-    await chatLocalPrefs.load(context);
-    const restored: RestoredChatHistory = await loadChatHistory(context, owner);
-    if (this.owner !== owner) { return; }
+    // 落盘按账号身份（u<uid>）分桶：owner 是进程内代次，只用于让在途结果失效，不能当存储键。
+    const storage: string = chatHistoryOwner();
+    if (storage.length === 0 || this.hydratedOwner === storage) { return; }
+    this.hydratedOwner = storage;
+    await chatLocalPrefs.load(context, storage);
+    const restored: RestoredChatHistory = await loadChatHistory(context, storage);
+    if (this.owner !== owner || chatHistoryOwner() !== storage) { return; }
     let changed: boolean = false;
     for (const group of restored.groups) {
       if (chatLocalPrefs.isRemoved(group.groupIdText)) { continue; }
@@ -325,8 +455,8 @@ export class ChatStore {
       } catch (err) {
         hilog.warn(DOMAIN, TAG, 'device identity unavailable, fell back to minimal handshake');
       }
-      // 先读本地置顶/删除偏好，applySeeds 要用它过滤
-      await chatLocalPrefs.load(context);
+      // 先读本地置顶/删除偏好，applySeeds 要用它过滤（按账号分桶，换号不串）
+      await chatLocalPrefs.load(context, chatHistoryOwner());
       const info: ImInitInfo = await imSocket.login(authSession.session(), owner, device);
       if (this.owner !== owner) { return ''; }
       this.selfUid = info.userId;
@@ -378,6 +508,10 @@ export class ChatStore {
       hilog.info(DOMAIN, TAG, 'push notify gid=%{public}s groupType=%{public}d newest=%{public}s',
         notify.groupIdText.length > 0 ? notify.groupIdText : '(none)',
         notify.groupType, notify.newestMsgIdText.length > 0 ? notify.newestMsgIdText : '(none)');
+      if (notify.groupType === GROUP_TYPE_OFFICIAL || notify.groupType === GROUP_TYPE_NOTIFY) {
+        if (notify.groupId > BigInt(0)) { void this.pullOfficialFromPush(notify); }
+        return;
+      }
       if (notify.groupType !== GROUP_TYPE_PRIVATE || notify.groupId <= BigInt(0)) { return; }
       if (notify.newestMsgId <= BigInt(0)) { return; }
       void this.onPushed(notify);
@@ -497,7 +631,8 @@ export class ChatStore {
         group.peer.userName = contact.uname;
       }
       if (contact.portrait.length > 0) { group.peer.portrait = contact.portrait; }
-      group.unread = contact.unread;
+      const contactLastId: bigint = contact.lastMsgId > 0 ? BigInt(contact.lastMsgId) : BigInt(0);
+      group.unread = contact.unread > 0 && this.isContactRead(group, contactLastId) ? 0 : contact.unread;
       if (contact.lastMsgId > 0 && BigInt(contact.lastMsgId) > group.lastMsgId) {
         group.lastMsgId = BigInt(contact.lastMsgId);
         group.lastMsgIdText = String(contact.lastMsgId);
@@ -653,10 +788,101 @@ export class ChatStore {
     }
   }
 
+  /** 官方会话种子：只登记会话与游标，消息等 202003 补齐。 */
+  private upsertOfficialSeed(seed: ImGroupSeed): void {
+    const key: string = seed.groupIdText;
+    if (key.length === 0) { return; }
+    let group: ChatGroup | undefined = this.official.get(key);
+    if (group === undefined) {
+      group = new ChatGroup();
+      group.groupId = seed.groupId;
+      group.groupIdText = key;
+      group.groupType = GROUP_TYPE_OFFICIAL;
+      group.peer = seed.peer;
+      this.official.set(key, group);
+    }
+    if (seed.name.length > 0) { group.name = seed.name; }
+    if (seed.lastMsgId > group.lastMsgId) {
+      group.lastMsgId = seed.lastMsgId;
+      group.lastMsgIdText = seed.lastMsgIdText;
+    }
+    if (seed.lastMsgTimeMs > 0) { group.lastMsgTimeMs = seed.lastMsgTimeMs; }
+  }
+
+  /** 官方组消息：只进 official 区，不参与私信的对端拆分与未读计算。 */
+  private applyOfficialGroup(incoming: ImSyncGroup): void {
+    const key: string = incoming.groupIdText;
+    if (key.length === 0) { return; }
+    let group: ChatGroup | undefined = this.official.get(key);
+    if (group === undefined) {
+      group = new ChatGroup();
+      group.groupIdText = key;
+      group.groupId = incoming.groupId;
+      group.groupType = GROUP_TYPE_OFFICIAL;
+      this.official.set(key, group);
+    }
+    if (incoming.name.length > 0) { group.name = incoming.name; }
+    if (group.peer.uid <= BigInt(0) && incoming.peer.uid > BigInt(0)) { group.peer = incoming.peer; }
+    if (incoming.lastMsgId > group.lastMsgId) {
+      group.lastMsgId = incoming.lastMsgId;
+      group.lastMsgIdText = incoming.lastMsgIdText;
+    }
+    if (incoming.lastMsgTimeMs > 0) { group.lastMsgTimeMs = incoming.lastMsgTimeMs; }
+    // 发送方回退：官方组消息的 userInfo 可能缺名称/头像，用组种子（GroupInfo.name/portrait）补齐
+    for (let i = 0; i < incoming.messages.length; i++) {
+      const msg: ChatMessage = incoming.messages[i];
+      if (msg.peer.userName.length === 0 && group.name.length > 0) { msg.peer.userName = group.name; }
+      if (msg.peer.userNameShow.length === 0 && group.name.length > 0) { msg.peer.userNameShow = group.name; }
+      if (msg.peer.portrait.length === 0 && group.peer.portrait.length > 0) {
+        msg.peer.portrait = group.peer.portrait;
+      }
+    }
+    const current: ChatMessage[] = this.officialMessages.get(key) ?? [];
+    const merged: ChatMessage[] = mergeChatMessages(current, incoming.messages);
+    const trimmed: ChatMessage[] = merged.length > MAX_MESSAGES_PER_GROUP
+      ? merged.slice(merged.length - MAX_MESSAGES_PER_GROUP) : merged;
+    this.officialMessages.set(key, dedupeChatMessages(trimmed));
+    if (trimmed.length > 0) {
+      const tail: ChatMessage = trimmed[trimmed.length - 1];
+      if (tail.createTimeMs > 0 && tail.createTimeMs >= group.lastMsgTimeMs) {
+        group.lastMsgTimeMs = tail.createTimeMs;
+      }
+    }
+  }
+
+  /** 系统通知组：只取 msgType=10 的聚合 JSON 原文，不生成气泡、不累计计数。 */
+  private applySystemGroup(incoming: ImSyncGroup): void {
+    if (incoming.groupIdText.length > 0) { this.systemGroupIdText = incoming.groupIdText; }
+    for (let i = 0; i < incoming.messages.length; i++) {
+      const msg: ChatMessage = incoming.messages[i];
+      if (msg.msgType !== 10 || msg.content.length === 0) { continue; }
+      this.systemSummaryText = msg.content;
+    }
+  }
+
+  /** 202006 推送命中官方组：按 newestMsgId-1 拉一次增量，不增加私信未读。 */
+  private async pullOfficialFromPush(notify: ImPushNotify): Promise<void> {
+    const owner: string = this.owner;
+    const cursor: ImGroupCursor = new ImGroupCursor();
+    cursor.groupId = notify.groupId;
+    cursor.groupIdText = notify.groupIdText;
+    cursor.lastMsgId = notify.newestMsgId > BigInt(1) ? notify.newestMsgId - BigInt(1) : BigInt(1);
+    cursor.lastMsgIdText = cursor.lastMsgId.toString();
+    await this.syncWith([cursor]);
+    if (this.owner !== owner) { return; }
+    this.officialLoadedOnce = true;
+  }
+
   /** 握手返回的会话种子：只收私信组，保留已有消息与本地发送态。 */
   private applySeeds(seeds: ImGroupSeed[]): void {
     for (let i = 0; i < seeds.length; i++) {
       const seed: ImGroupSeed = seeds[i];
+      // 官方会话与系统通知组不进私信列表，单独登记
+      if (seed.groupType === GROUP_TYPE_OFFICIAL) { this.upsertOfficialSeed(seed); continue; }
+      if (seed.groupType === GROUP_TYPE_NOTIFY) {
+        if (seed.groupIdText.length > 0) { this.systemGroupIdText = seed.groupIdText; }
+        continue;
+      }
       if (seed.groupType !== GROUP_TYPE_PRIVATE) { continue; }
       if (chatLocalPrefs.isRemoved(seed.groupIdText)) { continue; }
       let key: string = seed.groupIdText;
@@ -677,8 +903,7 @@ export class ChatStore {
         group.peer = seed.peer;
         // 种子只知道组、不知道对端（authorId 是自己）：先当容器，消息到了再按发送者拆出对端会话
         group.container = true;
-        group.lastMsgId = seed.lastMsgId;
-        group.lastMsgIdText = seed.lastMsgIdText;
+        // 不把服务端最新 seed.lastMsgId 当成本地已同步游标，否则 202003 传最新 id 会返回 0 条消息
         group.lastMsgTimeMs = seed.lastMsgTimeMs;
         group.pinned = chatLocalPrefs.isPinned(key);
         this.groups.set(key, group);
@@ -696,7 +921,7 @@ export class ChatStore {
         existing.peer.userNameShow = seed.peer.userNameShow;
       }
       if (existing.name.length === 0) { existing.name = seed.name; }
-      if (seed.lastMsgId > existing.lastMsgId) {
+      if (!existing.container && seed.lastMsgId > existing.lastMsgId) {
         existing.lastMsgId = seed.lastMsgId;
         existing.lastMsgIdText = seed.lastMsgIdText;
       }
@@ -715,24 +940,65 @@ export class ChatStore {
   }
 
   /** 拉取全部会话增量；返回空串表示成功。 */
-  async syncAll(context: common.UIAbilityContext): Promise<string> {
+  async syncAll(context: common.UIAbilityContext, forceReconnect: boolean = false): Promise<string> {
+    if (forceReconnect) {
+      await imSocket.resetConnection();
+    }
+    const reusedSocket: boolean = !forceReconnect && imSocket.isReady();
     const failure: string = await this.ensure(context);
     if (failure.length > 0) { return failure; }
+    const cursors: ImGroupCursor[] = this.buildSyncCursors();
+    if (cursors.length === 0) { return ''; }
+    const syncFailure: string = await this.syncWith(cursors);
+    // 复用旧连接时若遇半开/僵尸连接超时或断线，自动重建连接并静默重试一次
+    if (syncFailure.length > 0 && reusedSocket && !imSocket.isReady()) {
+      hilog.warn(DOMAIN, TAG, 'syncAll retrying on fresh connection after: %{public}s', syncFailure);
+      const retryLogin: string = await this.ensure(context);
+      if (retryLogin.length > 0) { return retryLogin; }
+      const retryCursors: ImGroupCursor[] = this.buildSyncCursors();
+      if (retryCursors.length === 0) { return ''; }
+      return this.syncWith(retryCursors);
+    }
+    return syncFailure;
+  }
+
+  /** 计算某个真实 groupId 在本地已实际落地的最大 msgId，避免使用未拉取的远端游标导致漏消息。 */
+  private maxLocalMsgIdForGroup(groupId: bigint): bigint {
+    if (groupId <= BigInt(0)) { return BigInt(0); }
+    let maxId: bigint = BigInt(0);
+    const keys: string[] = Array.from(this.groups.keys());
+    for (let i = 0; i < keys.length; i++) {
+      const key: string = keys[i];
+      const group: ChatGroup | undefined = this.groups.get(key);
+      if (group === undefined || group.groupId !== groupId) { continue; }
+      const list: ChatMessage[] | undefined = this.messages.get(key);
+      if (list === undefined) { continue; }
+      for (let j = 0; j < list.length; j++) {
+        if (list[j].msgId > maxId) { maxId = list[j].msgId; }
+      }
+    }
+    return maxId;
+  }
+
+  private buildSyncCursors(): ImGroupCursor[] {
     // 同步按"真实组"发：容器组各持一个真实 groupId 与游标；对端会话共享同一个 groupId，不能各发一次。
     const all: ChatGroup[] = Array.from(this.groups.values());
     const cursors: ImGroupCursor[] = [];
     for (let i = 0; i < all.length; i++) {
       // 没有真实 groupId 的本地直聊会话不发同步（服务端不认 groupId=0）
       if (!all[i].container || all[i].groupId <= BigInt(0)) { continue; }
-      // 还没有任何对端消息时要“从头拉”：用组的最新 lastMsgId 当游标只会拿到增量，历史永远不出现
-      const fresh: boolean = !this.hasThreadOf(all[i]);
-      cursors.push(ChatStore.cursorOf(all[i], fresh || all[i].lastMsgId <= BigInt(0)));
+      const localMax: bigint = this.maxLocalMsgIdForGroup(all[i].groupId);
+      const cursor: ImGroupCursor = new ImGroupCursor();
+      cursor.groupId = all[i].groupId;
+      cursor.groupIdText = all[i].groupIdText;
+      cursor.lastMsgId = localMax > BigInt(0) ? localMax : BigInt(1);
+      cursor.lastMsgIdText = cursor.lastMsgId.toString();
+      cursors.push(cursor);
     }
-    if (cursors.length === 0) { return ''; }
-    return this.syncWith(cursors);
+    return cursors;
   }
 
-  /** 打开单会话：本地还没有消息时按 lastMsgId=0 拉最近一批。 */
+  /** 打开单会话：无本地消息时从头拉；已有本地消息时按该组本地最大 msgId 补拉增量。 */
   async openConversation(context: common.UIAbilityContext, groupIdText: string): Promise<string> {
     const failure: string = await this.ensure(context);
     if (failure.length > 0) { return failure; }
@@ -741,8 +1007,16 @@ export class ChatStore {
     // 个人主页刚开的本地直聊会话还没有真实 groupId，同步请求不能拿 0 去问服务端。
     if (group.groupId <= BigInt(0)) { return ''; }
     const existing: ChatMessage[] = this.messages.get(groupIdText) ?? [];
-    if (existing.length > 0) { return ''; }
-    return this.syncWith([ChatStore.cursorOf(group, true)]);
+    if (existing.length === 0) {
+      return this.syncWith([ChatStore.cursorOf(group, true)]);
+    }
+    const localMax: bigint = this.maxLocalMsgIdForGroup(group.groupId);
+    const cursor: ImGroupCursor = new ImGroupCursor();
+    cursor.groupId = group.groupId;
+    cursor.groupIdText = group.groupIdText;
+    cursor.lastMsgId = localMax > BigInt(0) ? localMax : BigInt(1);
+    cursor.lastMsgIdText = cursor.lastMsgId.toString();
+    return this.syncWith([cursor]);
   }
 
   /** 连续已读回执合并成一条：服务端会为每条被读消息各推一条 type=22。 */
@@ -795,6 +1069,8 @@ export class ChatStore {
   private async applySync(result: ImSyncResult): Promise<void> {
     for (let i = 0; i < result.groups.length; i++) {
       const incoming: ImSyncGroup = result.groups[i];
+      if (incoming.groupType === GROUP_TYPE_OFFICIAL) { this.applyOfficialGroup(incoming); continue; }
+      if (incoming.groupType === GROUP_TYPE_NOTIFY) { this.applySystemGroup(incoming); continue; }
       if (incoming.groupType !== 0 && incoming.groupType !== GROUP_TYPE_PRIVATE) { continue; }
       const gid: string = incoming.groupIdText;
       // 既没有组身份又没有消息的增量无法归属到任何会话，丢弃而不是建 ghost 行
@@ -1063,21 +1339,68 @@ export class ChatStore {
     return this.sendPayload(context, groupIdText, content, msgType);
   }
 
+  private isContactRead(group: ChatGroup, contactLastMsgId: bigint): boolean {
+    if (chatLocalPrefs.isReadAtOrAfter(group.groupIdText, contactLastMsgId)) { return true; }
+    if (group.peer.uid > BigInt(0) && chatLocalPrefs.isReadAtOrAfter(`uid:${group.peer.uidText}`, contactLastMsgId)) {
+      return true;
+    }
+    return false;
+  }
+
+  private recordReadWatermark(context: common.UIAbilityContext, group: ChatGroup): void {
+    let maxId: bigint = group.lastMsgId > BigInt(0) ? group.lastMsgId : BigInt(0);
+    if (group.lastMessage !== undefined && group.lastMessage.msgId > maxId) {
+      maxId = group.lastMessage.msgId;
+    }
+    const list: ChatMessage[] = this.messages.get(group.groupIdText) ?? [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].msgId > maxId) {
+        maxId = list[i].msgId;
+        break;
+      }
+    }
+    void chatLocalPrefs.setReadWatermark(context, group.groupIdText, maxId);
+    if (group.peer.uid > BigInt(0)) {
+      void chatLocalPrefs.setReadWatermark(context, `uid:${group.peer.uidText}`, maxId);
+    }
+  }
+
+  /** 将当前所有未读私信会话标记为已读，返回清除的未读会话数量。 */
+  async markAllRead(context: common.UIAbilityContext): Promise<number> {
+    const unreadGroups: ChatGroup[] = this.groupList().filter((group: ChatGroup): boolean => group.unread > 0);
+    if (unreadGroups.length === 0) { return 0; }
+    for (let i = 0; i < unreadGroups.length; i++) {
+      const group: ChatGroup = unreadGroups[i];
+      group.unread = 0;
+      this.recordReadWatermark(context, group);
+    }
+    this.notify();
+    this.schedulePersist();
+    await Promise.allSettled(unreadGroups.map((group: ChatGroup): Promise<void> =>
+      this.reportReadAck(group)));
+    return unreadGroups.length;
+  }
+
   /** 把对端发来的最后一条私信上报已读；失败只记日志，不影响页面。 */
   async markRead(context: common.UIAbilityContext, groupIdText: string): Promise<void> {
     const group: ChatGroup | undefined = this.groups.get(groupIdText);
     if (group === undefined) { return; }
+    this.recordReadWatermark(context, group);
     // 用户已经打开这个会话：未读角标立即清零，不等服务端回执
     if (group.unread !== 0) {
       group.unread = 0;
       this.notify();
       this.schedulePersist();
     }
+    await this.reportReadAck(group);
+  }
+
+  private async reportReadAck(group: ChatGroup): Promise<void> {
     if (group.groupId <= BigInt(0)) { return; }
     // 对端 uid 没识别出来时不要上报，否则 205006 的 toUid 会填 0/自己
     if (group.peer.uid <= BigInt(0)) { return; }
     if (this.selfUid > BigInt(0) && group.peer.uid === this.selfUid) { return; }
-    const list: ChatMessage[] = this.messages.get(groupIdText) ?? [];
+    const list: ChatMessage[] = this.messages.get(group.groupIdText) ?? [];
     let last: ChatMessage | undefined = undefined;
     for (let i = list.length - 1; i >= 0; i--) {
       if (!list[i].fromSelf && list[i].msgId > BigInt(0)) { last = list[i]; break; }

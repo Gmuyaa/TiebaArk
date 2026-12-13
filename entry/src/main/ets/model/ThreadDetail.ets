@@ -14,7 +14,7 @@ import {
   RawPollInfo, RawPollOption, RawPost, RawSubPost, RawSubPostPage, RawSubPostPageResponse, RawThreadHead, RawThreadPage, RawUser
 } from './RawThreadPage';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { formatTimeText } from './TimeText';
+import { formatCommentTime } from './TimeFormatter';
 import { VoiceClip, parseVoiceClip, voiceClipLabel } from './VoiceClip';
 import { VideoClip, parseVideoClip } from './VideoClip';
 import { BodyImageSource, ViewerImage, viewerImagesForBody } from './ImageLoadPolicy';
@@ -1087,6 +1087,10 @@ export class PostItem {
   inlineSubPosts: SubPostItem[] = [];
   isFold: boolean = false;
   foldTip: string = '';
+  /** 本次会话临时中间插入标记，仅内存态、不落盘；用于展示"刚刚"及分页去重识别。 */
+  isLocalInserted: boolean = false;
+  /** 控制入场高亮底色，约 1800ms 后置为 false。 */
+  isHighlight: boolean = false;
 
   /**
    * 从服务端楼层构造。
@@ -1098,7 +1102,7 @@ export class PostItem {
     p.floor = toNum(raw.floor);
     p.title = toStr(raw.title);
     p.timeMs = toNum(raw.time) * 1000;
-    p.timeText = formatTimeText(p.timeMs, nowMs);
+    p.timeText = formatCommentTime(p.timeMs, nowMs);
     p.author = PostItem.lookupUser(users, toNum(raw.author_id));
     p.contents = ContentPiece.listFromRaw(raw.content);
     const agree = raw.agree;
@@ -1130,7 +1134,7 @@ export class PostItem {
       const s: SubPostItem = new SubPostItem();
       s.pid = toNum(item.id);
       s.timeMs = toNum(item.time) * 1000;
-      s.timeText = formatTimeText(s.timeMs, nowMs);
+      s.timeText = formatCommentTime(s.timeMs, nowMs);
       /*
        * 内联楼中楼不带头像/昵称对象，只有 `author_id`；`title` 是原楼层正文摘要
        * （形如「回复：xxx」），不能当昵称用。作者仍走本页 `user_list` 查表，
@@ -1178,6 +1182,8 @@ export function copyPostItem(src: PostItem): PostItem {
   c.inlineSubPosts = src.inlineSubPosts;
   c.isFold = src.isFold;
   c.foldTip = src.foldTip;
+  c.isLocalInserted = src.isLocalInserted;
+  c.isHighlight = src.isHighlight;
   return c;
 }
 
@@ -1670,7 +1676,7 @@ export class SubPostPage {
     const s: SubPostItem = new SubPostItem();
     s.pid = toNum(raw.id);
     s.timeMs = toNum(raw.time) * 1000;
-    s.timeText = formatTimeText(s.timeMs, nowMs);
+    s.timeText = formatCommentTime(s.timeMs, nowMs);
     s.author = UserBrief.fromRaw(raw.author);
     const parsed: ReplyTargetParse = parseReplyTarget(ContentPiece.listFromRaw(raw.content));
     s.contents = parsed.contents;

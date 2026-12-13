@@ -34,6 +34,7 @@ import { videoPlayback } from '../viewmodel/VideoPlaybackVM';
 import { voicePlayback } from '../viewmodel/VoicePlaybackVM';
 import { shareWebPage } from '../utils/SystemShare';
 import { PostContentInline } from '../components/PostContentInline';
+import { RiskVerifySheet } from '../components/RiskVerifySheet';
 import { openContentPiece } from '../navigation/ContentNavigation';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -51,7 +52,7 @@ import {
   isOnlyAuthorSort, isReverseReplySort, resolveForumName, subPostsHaveThreadAuthor
 } from '../model/ThreadDetail';
 import { ViewerImage, bodyTransitionKey, isGifBodyImage } from '../model/ImageLoadPolicy';
-import { formatTimeText } from '../model/TimeText';
+import { formatCommentTime } from '../model/TimeFormatter';
 import { emojiSrc } from '../common/emoji/EmojiSrc';
 import { POST_BODY_SIZE, POST_BODY_LINE_HEIGHT, POST_NICKNAME_SIZE, POST_TITLE_SIZE,
   COMMENT_BODY_SIZE, COMMENT_BODY_LINE_HEIGHT, COMMENT_NICKNAME_SIZE,
@@ -59,6 +60,7 @@ import { POST_BODY_SIZE, POST_BODY_LINE_HEIGHT, POST_NICKNAME_SIZE, POST_TITLE_S
 import { CARD_IMAGE_GAP, FULL_BLEED_IMAGE_GAP } from '../model/HomeFeedPresentation';
 import { MemePicItem } from '../model/MemeEmoji';
 import { FloorJumpResult, FloorJumpStatus, ThreadDetailVM } from '../viewmodel/ThreadDetailVM';
+import { buildViewportAnchorFromList, CommentViewportAnchor } from '../model/CommentInsertAnchor';
 import { AgreeState } from '../viewmodel/AgreeActionVM';
 import { MyListVM } from '../viewmodel/MyListVM';
 import { ReplyImagesVM } from '../viewmodel/ReplyImagesVM';
@@ -282,6 +284,7 @@ export struct ThreadDetailPage {
   @Local replyImages: ReplyImagesVM = new ReplyImagesVM();
   private replyEditEpoch: number = 0;
   private replyDraftTimer: number = -1;
+  private insertVisibilityTimer: number = -1;
   private replyReconcileTimer: number = -1;
   @Local private threadScrollHidden: boolean = false;
   private threadScrollAccumY: number = 0;
@@ -718,6 +721,10 @@ export struct ThreadDetailPage {
     this.flushReadingProgress();
     this.clearResumeTimers();
     this.clearReplyDraftTimer();
+    if (this.insertVisibilityTimer >= 0) {
+      clearTimeout(this.insertVisibilityTimer);
+      this.insertVisibilityTimer = -1;
+    }
     this.clearReplyReconcileTimer();
     this.closeCommentPermissionDialog();
     // 离页后不再补页：探测回调哪怕排上了队也一并撤掉
@@ -1166,6 +1173,10 @@ export struct ThreadDetailPage {
   /** 关闭回复输入框。未发出的文字按回复目标持久化为草稿。 */
   private closeReplyBox(clearCurrentDraft: boolean = false): void {
     this.clearReplyDraftTimer();
+    if (this.insertVisibilityTimer >= 0) {
+      clearTimeout(this.insertVisibilityTimer);
+      this.insertVisibilityTimer = -1;
+    }
     this.clearReplyReconcileTimer();
     const targetPid: number = this.replyTargetPid;
     const targetSubPid: number = this.replyTargetSubPost !== undefined ? this.replyTargetSubPost.pid : 0;
@@ -1405,6 +1416,10 @@ export struct ThreadDetailPage {
     const tip: string = await this.vm.submitReply(this.hostContext(), text, targetPid,
       undefined, targetSubPost);
     if (editEpoch !== this.replyEditEpoch) { return; }
+    if (this.vm.pendingRiskDraft !== undefined) {
+      // 命中显性风控：保留当前输入草稿，等待嵌入式 ArkWeb 验证完成后自动重发
+      return;
+    }
     if (tip.length > 0) {
       this.safeToast(tip, 2200);
       return;
@@ -1420,7 +1435,52 @@ export struct ThreadDetailPage {
       this.safeToast(visible ? '回复已发布' : '回复已发布，可在本层回复里查看', 2200);
       return;
     }
-    this.safeToast('评论已发布，可刷新查看', 2200);
+    const insertedIdx: number = this.vm.lastInsertedReplyIndex;
+    this.safeToast(insertedIdx >= 0 ? '评论已发布' : '评论已发布，可刷新查看', 2200);
+    if (insertedIdx >= 0) {
+      this.ensureInsertedReplyVisible(insertedIdx);
+    }
+  }
+
+  private async handleRiskVerified(): Promise<void> {
+    const tip: string = await this.vm.retryFrozenReplyAfterVerify(this.hostContext());
+    if (this.vm.pendingRiskDraft !== undefined) {
+      return;
+    }
+    if (tip.length > 0) {
+      this.safeToast(tip, 2400);
+      return;
+    }
+    this.closeReplyBox(true);
+    this.richCtl.deleteSpans();
+    this.replyText = '';
+    this.replyImages.reset();
+    this.safeToast('验证通过，评论已发送', 1800);
+  }
+
+  /**
+   * 超长楼层可视性兜底：先等软键盘收起引起视口高度变化后，再检查插入位是否落在当前可视区内；
+   * 若超出视口（如超长主楼或超长锚点楼层把新评论顶到下方），平滑滚入可视区中部。
+   */
+  private ensureInsertedReplyVisible(insertIndex: number): void {
+    if (this.insertVisibilityTimer >= 0) {
+      clearTimeout(this.insertVisibilityTimer);
+      this.insertVisibilityTimer = -1;
+    }
+    this.insertVisibilityTimer = setTimeout((): void => {
+      this.insertVisibilityTimer = -1;
+      if (!this.commentsActive) {
+        return;
+      }
+      const anchor: CommentViewportAnchor = this.vm.currentViewportAnchor();
+      const inView: boolean = anchor.visibleEndIndex >= 0 &&
+        insertIndex >= anchor.visibleStartIndex &&
+        insertIndex <= anchor.visibleEndIndex;
+      if (!inView) {
+        // List 前两项为 ThreadIntro (0) 和 ReplySummary (1)，floors 从下标 2 起。
+        this.scroller.scrollToIndex(insertIndex + 2, this.scrollAnimate(), ScrollAlign.CENTER);
+      }
+    }, 120);
   }
 
   /** 回复目标作者的昵称。找不到返回空串，占位文案退回通用的「发表评论」 */
@@ -1537,7 +1597,7 @@ export struct ThreadDetailPage {
     if (posts.length === 0) {
       return '';
     }
-    return formatTimeText(posts[0].timeMs, Date.now());
+    return formatCommentTime(posts[0].timeMs, Date.now());
   }
 
   /**
@@ -1690,7 +1750,10 @@ export struct ThreadDetailPage {
     }, 8000);
   }
 
-  private onPostScrollIndex(start: number, end: number): void {
+  private onPostScrollIndex(start: number, end: number, center: number = -1): void {
+    const anchor: CommentViewportAnchor = buildViewportAnchorFromList(
+      start, end, center, this.vm.visibleReplies.length, 2);
+    this.vm.updateViewportAnchor(anchor);
     if (this.vm.sortType !== ReplySortType.ASC || this.vm.visiblePosts.length <= 1) { return; }
     const listIdx: number = start >= 2 ? start : (end >= 2 ? end : -1);
     if (listIdx < 2) { return; }
@@ -2024,6 +2087,22 @@ export struct ThreadDetailPage {
             }
           }
         })
+        if (this.vm.pendingRiskDraft !== undefined) {
+          RiskVerifySheet({
+            challengeUrl: this.vm.pendingRiskDraft.challengeUrl,
+            titleText: this.vm.pendingRiskDraft.titleText,
+            reasonText: this.vm.pendingRiskDraft.reasonText,
+            onVerified: (): void => {
+              void this.handleRiskVerified();
+            },
+            onDismiss: (): void => {
+              this.vm.dismissRiskVerify();
+            }
+          })
+            .width('100%')
+            .height('100%')
+            .zIndex(999)
+        }
       }
       .breakpointConfig({ width: [600, 840] })
       .width('100%')
@@ -2098,6 +2177,9 @@ export struct ThreadDetailPage {
       threadTitle: this.vm.detail.title,
       closeTrigger: this.subSheetCloseTrigger,
       fullPageCard: this.isCardLayout(),
+      onViewportChange: (anchor: CommentViewportAnchor): void => {
+        this.vm.updateSubViewportAnchor(this.subDetailPid, anchor);
+      },
       onOpenUser: (user: UserBrief): void => {
         if (user.id <= 0 && user.portraitUrl.length === 0) {
           openUserByIdentity(user.id, user.portraitUrl, user.displayName, this.getUIContext());
@@ -2488,6 +2570,7 @@ export struct ThreadDetailPage {
         .width(32)
         .height(32)
         .justifyContent(FlexAlign.Center)
+        .focusable(false)
         .accessibilityText(this.showEmojiPanel ? '切换到键盘' : '切换到表情')
         .onClick(() => {
           if (this.showEmojiPanel) {
@@ -2504,6 +2587,7 @@ export struct ThreadDetailPage {
         .width(32)
         .height(32)
         .justifyContent(FlexAlign.Center)
+        .focusable(false)
         .onClick(() => {
           if (this.vm.replyPending) { return; }
           if (this.showEmojiPanel) {
@@ -2518,6 +2602,7 @@ export struct ThreadDetailPage {
           .width(32)
           .height(32)
           .textAlign(TextAlign.Center)
+          .focusable(false)
           .onClick(() => {
             this.appendReplyText('@');
           })
@@ -2528,6 +2613,7 @@ export struct ThreadDetailPage {
           .width(32)
           .height(32)
           .textAlign(TextAlign.Center)
+          .focusable(false)
           .onClick(() => {
             this.appendReplyText('#');
           })
@@ -2735,6 +2821,15 @@ export struct ThreadDetailPage {
               ListItem() {
                 // 楼中楼预览由 VM 跟这一页楼层一起预取，楼层显示时预览已在路上
                 Column() {
+                  if (this.vm.isSuspectedHidden(row.pid)) {
+                    Row({ space: 6 }) {
+                      Text('匿名回查未见，该评论疑似仅自己可见或仍在审核中')
+                        .fontSize(11)
+                        .fontColor('#B26A00')
+                    }
+                    .width('100%')
+                    .padding({ left: 16, right: 16, top: 6, bottom: 2 })
+                  }
                   ReplyItem({
                     tid: this.vm.tid,
                     threadTitle: this.vm.detail.title,
@@ -2756,6 +2851,7 @@ export struct ThreadDetailPage {
                     subErrorText: this.vm.subState(row.pid).errorText,
                     hasAuthorReply: this.hasAuthorReply(row),
                     cardStyle: this.isCardLayout(),
+                    isHighlighted: this.vm.isPostHighlighted(row.pid),
                     bodyBuilder: (): void => {
                       this.RichBody(row, true);
                     },
@@ -2780,6 +2876,10 @@ export struct ThreadDetailPage {
               .padding(this.isCardLayout() ? { left: ThreadCardLayout.CARD_OUTER_MARGIN,
                 right: ThreadCardLayout.CARD_OUTER_MARGIN } : {})
               .backgroundColor(Color.Transparent)
+              .transition(row.isLocalInserted
+                ? TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 1, y: 0.94 }))
+                  .animation({ duration: 240, curve: Curve.EaseOut })
+                : TransitionEffect.IDENTITY)
               .opacity(this.vm.isSwitchingSort ? 0.52 : 1)
               .animation(motionConfig.fadeParam(160, 100))
             }, (row: PostItem): string => `${row.pid}`)
@@ -2817,8 +2917,8 @@ export struct ThreadDetailPage {
        .onDidScroll((scrollOffset: number, scrollState: ScrollState): void => {
          this.handlePostListDidScroll(scrollOffset, scrollState);
        })
-       .onScrollIndex((start: number, end: number): void => {
-         this.onPostScrollIndex(start, end);
+       .onScrollIndex((start: number, end: number, center: number): void => {
+         this.onPostScrollIndex(start, end, center);
        })
        .onReachEnd(() => {
         /*

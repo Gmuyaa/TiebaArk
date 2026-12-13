@@ -12,8 +12,10 @@ import { HdsNavDestination } from '@kit.UIDesignKit';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
 import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
 import { ChatBubble } from '../components/ChatBubble';
+import { ForumTitlePill } from '../components/ForumTitlePill';
 import { emojiPanelDialogOptions, emojiPanelGridHeight, emojiPanelHeight } from '../components/EmojiPanelDialog';
 import { GlassBackButton } from '../components/GlassBackButton';
+import { GlassMoreButton } from '../components/GlassMoreButton';
 import { ImageTransitionGallery, closeImageTransition, imageLayerRetentionTransition } from '../components/ImageTransition';
 import { ImageViewer } from '../components/ImageViewer';
 import { MaterialTabs } from '../components/MaterialTabs';
@@ -26,11 +28,11 @@ import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import { emojiSrc } from '../common/emoji/EmojiSrc';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { materialManager } from '../common/material/MaterialManager';
-import { ChatImageContent, ChatMessage, MSG_TYPE_IMAGE } from '../model/Chat';
+import { ChatImageContent, ChatMessage, MSG_TYPE_IMAGE, MSG_TYPE_READED } from '../model/Chat';
 import { ViewerImage } from '../model/ImageLoadPolicy';
 import { ListDataSource } from '../model/ListDataSource';
 import { UploadedPostImage } from '../model/ImageUpload';
-import { REPLY_EMOTICON_CODES, emojiImageUrl, emojiTokenFromUrl } from '../model/ThreadDetail';
+import { REPLY_EMOTICON_CODES, emojiImageUrl, emojiTokenFromUrl, portraitUrl } from '../model/ThreadDetail';
 import { ChatPageParams, NavigationService } from '../navigation/AppNavigation';
 import { AppTheme, DetailTheme } from '../theme/Theme';
 import { readEmojiEditor, updateEmojiEditorTextColor } from '../utils/EmojiEditor';
@@ -73,15 +75,31 @@ export struct ChatPage {
   @Local viewerItems: ViewerImage[] = [];
   @Local viewerIndex: number = 0;
   @Local msgSource: ListDataSource<ChatMessage> = new ListDataSource<ChatMessage>();
+  @Local navPillSlotWidth: number = 0;
   private loadingOlder: boolean = false;
   private imageGallery: ImageTransitionGallery = new ImageTransitionGallery();
   private imageIndexByKey: Map<string, number> = new Map<string, number>();
+  private readMessageKeys: Set<string> = new Set<string>();
+  private visibleMessages: ChatMessage[] = [];
 
   private syncMessageSource(): void {
     this.imageIndexByKey.clear();
+    this.readMessageKeys.clear();
+    let lastReadedIndex: number = -1;
+    for (let i: number = 0; i < this.vm.messages.length; i++) {
+      if (this.vm.messages[i].msgType === MSG_TYPE_READED) {
+        lastReadedIndex = i;
+      }
+    }
+    const visible: ChatMessage[] = [];
     let imageIdx: number = 0;
     for (let i: number = 0; i < this.vm.messages.length; i++) {
       const m: ChatMessage = this.vm.messages[i];
+      if (m.msgType === MSG_TYPE_READED) { continue; }
+      if (m.fromSelf && i < lastReadedIndex) {
+        this.readMessageKeys.add(m.key());
+      }
+      visible.push(m);
       if (m.msgType !== MSG_TYPE_IMAGE) { continue; }
       const img: ChatImageContent | undefined = m.imageContent();
       if (img === undefined) { continue; }
@@ -90,9 +108,43 @@ export struct ChatPage {
         this.imageIndexByKey.set(m.key(), imageIdx++);
       }
     }
-    this.msgSource.sync(this.vm.messages,
-      (item: ChatMessage): string => `${item.key()}-${item.sendState}`,
+    this.visibleMessages = visible;
+    this.msgSource.sync(visible,
+      (item: ChatMessage): string => `${item.key()}-${item.sendState}-${this.readMessageKeys.has(item.key()) ? 1 : 0}`,
       (item: ChatMessage): string => item.key());
+  }
+
+  private isMessageRead(message: ChatMessage): boolean {
+    return this.readMessageKeys.has(message.key());
+  }
+
+  private navPillMaxWidth(): number {
+    if (this.navPillSlotWidth > 0) { return Math.floor(this.navPillSlotWidth); }
+    return this.screenW > 0 ? Math.max(120, Math.floor(this.screenW - 120)) : 220;
+  }
+
+  private peerAvatarUrl(): string {
+    return this.vm.portrait.length > 0 ? portraitUrl(this.vm.portrait) : '';
+  }
+
+  private openPeerProfile(): void {
+    const uid: number = Number(this.vm.uidText);
+    if (!Number.isSafeInteger(uid) || uid <= 0) { return; }
+    NavigationService.openUser({
+      uid: uid,
+      portrait: this.vm.portrait,
+      name: this.vm.title
+    });
+  }
+
+  private openChatSettings(): void {
+    const groupIdText: string = this.routeParams?.groupIdText ?? '';
+    NavigationService.openChatSettings({
+      groupIdText: groupIdText.length > 0 ? groupIdText : `u:${this.vm.uidText}`,
+      peerUidText: this.vm.uidText,
+      peerName: this.vm.title,
+      peerPortrait: this.vm.portrait
+    });
   }
 
   private imageIndexFor(message: ChatMessage): number {
@@ -445,7 +497,7 @@ export struct ChatPage {
   }
 
   private showTime(index: number): boolean {
-    const list: ChatMessage[] = this.vm.messages;
+    const list: ChatMessage[] = this.visibleMessages;
     if (index <= 0) { return true; }
     if (index >= list.length) { return false; }
     const current: ChatMessage = list[index];
@@ -703,18 +755,35 @@ export struct ChatPage {
 
   @Builder
   ChatNavBar() {
-    Row({ space: 4 }) {
+    Row({ space: 10 }) {
       GlassBackButton({ onTap: (): void => { NavigationService.back(); } })
 
-      Text(this.vm.title.length > 0 ? this.vm.title : '私信')
-        .fontSize(16)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(AppTheme.TEXT_MAIN)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1)
-        .height(40)
-        .padding({ left: 4, right: 6 })
+      Row() {
+        if (this.navPillMaxWidth() > 0) {
+          ForumTitlePill({
+            forumName: this.vm.title.length > 0 ? this.vm.title : '私信',
+            avatarUrl: this.peerAvatarUrl(),
+            fallbackGlyph: this.vm.title.length > 0 ? this.vm.title.substring(0, 1) : '私',
+            appendBarSuffix: false,
+            maxWidth: this.navPillMaxWidth(),
+            pillHeight: 40,
+            onTap: (): void => { this.openPeerProfile(); }
+          })
+        }
+      }
+      .layoutWeight(1)
+      .height(40)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .clip(false)
+      .onAreaChange((_old: Area, area: Area): void => {
+        const width: number = Number(area.width);
+        if (width > 0 && Math.abs(width - this.navPillSlotWidth) > 0.5) {
+          this.navPillSlotWidth = width;
+        }
+      })
+
+      GlassMoreButton({ onTap: (): void => { this.openChatSettings(); } })
     }
     .width('100%')
     .height(NAV_BAR_HEIGHT)
@@ -767,6 +836,7 @@ export struct ChatPage {
             ChatBubble({
               message: item,
               showTime: this.showTime(index),
+              isRead: this.isMessageRead(item),
               selfPortrait: this.selfPortrait(),
               gallery: this.imageGallery,
               galleryIndex: this.imageIndexFor(item),
@@ -774,7 +844,7 @@ export struct ChatPage {
               onOpenImage: (message: ChatMessage): void => { this.openChatImage(message); }
             });
           }
-        }, (item: ChatMessage) => `${item.key()}-${item.sendState}`)
+        }, (item: ChatMessage) => `${item.key()}-${item.sendState}-${this.isMessageRead(item) ? 1 : 0}`)
         // 末尾避让放在列表内容里而不是 padding：padding 会在底部留出不画内容的死带，破坏悬浮材质透视。
         ListItem() {
           Row().width('100%').height(this.listTailSpace())
@@ -803,21 +873,24 @@ export struct ChatPage {
    */
   @Builder
   ComposerBar() {
-    Row() {
+    Row({ space: 8 }) {
       Stack({ alignContent: Alignment.Bottom }) {
         this.ComposerMaterialShell()
         this.ComposerContent()
       }
-      .width('100%')
+      .layoutWeight(1)
       .borderRadius(COMPOSER_RADIUS)
       .clip(false)
       .onAreaChange((_old: Area, area: Area): void => {
         const width: number = Number(area.width);
         if (width > 0 && Math.abs(width - this.barWidth) >= 0.5) { this.barWidth = width; }
       })
+
+      this.SendAction()
     }
     .width('100%')
     .constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
+    .alignItems(VerticalAlign.Bottom)
     .padding({ left: BAR_SIDE_MARGIN, right: BAR_SIDE_MARGIN, bottom: this.barBottomMargin() })
   }
 
@@ -864,7 +937,6 @@ export struct ChatPage {
       this.DraftInput()
       this.ImagePickAction()
       this.EmojiToggleAction()
-      this.SendAction()
     }
     .width('100%')
     .constraintSize({ minHeight: COMPOSER_MIN_HEIGHT })
@@ -923,30 +995,86 @@ export struct ChatPage {
   }
 
   @Builder
-  SendAction() {
-    Row() {
-      if (this.vm.sending) {
-        LoadingProgress()
-          .width(16)
-          .height(16)
-          .color(AppTheme.ON_ACCENT)
-      } else {
-        SymbolGlyph($r('sys.symbol.paperplane'))
-          .fontSize(18)
-          .maxFontScale(1)
-          .fontColor([this.canSend() ? AppTheme.ON_ACCENT : AppTheme.TEXT_MUTED])
-      }
+  SendActionIcon() {
+    if (this.vm.sending) {
+      LoadingProgress()
+        .width(18)
+        .height(18)
+        .color(AppTheme.ON_ACCENT)
+    } else {
+      SymbolGlyph($r('sys.symbol.paperplane'))
+        .fontSize(20)
+        .maxFontScale(1)
+        .fontColor([this.canSend() ? AppTheme.ON_ACCENT : AppTheme.TEXT_MUTED])
     }
-    .width(ACTION_BUTTON_SIZE)
-    .height(ACTION_BUTTON_SIZE)
-    .margin({ bottom: 2 })
-    .justifyContent(FlexAlign.Center)
-    .borderRadius(ACTION_BUTTON_SIZE / 2)
-    .backgroundColor(this.vm.sending ? AppTheme.BUSY_ACCENT :
-      (this.canSend() ? AppTheme.ACCENT : AppTheme.SURFACE_MUTED))
-    .id('chat-send-button')
-    .accessibilityText(this.vm.sending ? '正在发送' : '发送')
-    .onClick((): void => { void this.send(); })
+  }
+
+  @Builder
+  SendActionIdleMaterial() {
+    if (materialManager.useArkUI) {
+      Button({ type: ButtonType.Circle }) {
+        this.SendActionIcon()
+      }
+      .width(COMPOSER_MIN_HEIGHT)
+      .height(COMPOSER_MIN_HEIGHT)
+      .margin(0)
+      .padding(0)
+      .backgroundColor(Color.Transparent)
+      .systemMaterial(materialManager.officialOf(MaterialSlot.BOTTOM_BAR, true))
+      .accessibilityLevel('no')
+      .onClick((): void => {})
+    } else {
+      Row() {
+        this.SendActionIcon()
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  @Builder
+  SendAction() {
+    if (this.vm.sending || this.canSend()) {
+      Row() {
+        this.SendActionIcon()
+      }
+      .width(COMPOSER_MIN_HEIGHT)
+      .height(COMPOSER_MIN_HEIGHT)
+      .flexShrink(0)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .borderRadius(COMPOSER_MIN_HEIGHT / 2)
+      .backgroundColor(this.vm.sending ? AppTheme.BUSY_ACCENT : AppTheme.ACCENT)
+      .id('chat-send-button')
+      .accessibilityText(this.vm.sending ? '正在发送' : '发送')
+      .onClick((): void => { void this.send(); })
+    } else {
+      Stack() {
+        MaterialTabs({
+          slot: MaterialSlot.BOTTOM_BAR,
+          barHeight: COMPOSER_MIN_HEIGHT,
+          barWidth: COMPOSER_MIN_HEIGHT,
+          applyShadow: true,
+          componentMaterial: true,
+          barContent: (): void => { this.SendActionIdleMaterial(); }
+        })
+          .width(COMPOSER_MIN_HEIGHT)
+          .height(COMPOSER_MIN_HEIGHT)
+          .borderRadius(COMPOSER_MIN_HEIGHT / 2)
+          .clip(false)
+      }
+      .width(COMPOSER_MIN_HEIGHT)
+      .height(COMPOSER_MIN_HEIGHT)
+      .flexShrink(0)
+      .borderRadius(COMPOSER_MIN_HEIGHT / 2)
+      .clip(false)
+      .id('chat-send-button')
+      .accessibilityText('发送')
+      .parallelGesture(TapGesture().onAction((): void => { void this.send(); }))
+    }
   }
 
   @Builder

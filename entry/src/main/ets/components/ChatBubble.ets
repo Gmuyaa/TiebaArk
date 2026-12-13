@@ -13,7 +13,7 @@ import { ImageTransitionGallery, ImageTransitionSource, ImageTransitionTarget } 
 import { ChatImageContent, ChatMessage, MSG_TYPE_IMAGE, MSG_TYPE_READED } from '../model/Chat';
 import { ContentKind, ContentPiece, portraitUrl } from '../model/ThreadDetail';
 import { emojiSrc } from '../common/emoji/EmojiSrc';
-import { formatTimeText } from '../model/TimeText';
+import { formatChatDividerTime } from '../model/TimeFormatter';
 import { AppTheme } from '../theme/Theme';
 
 /** 系统消息（非聊天内容）的类型：10 = 会话状态，22 = 已读回执。 */
@@ -24,6 +24,8 @@ export struct ChatBubble {
   @Param message: ChatMessage = new ChatMessage();
   /** 与上一条间隔超过阈值时在气泡上方显示时间条。 */
   @Param showTime: boolean = false;
+  /** 自己发出的消息是否已被对方已读。 */
+  @Param isRead: boolean = false;
   @Param selfPortrait: string = '';
   @Param gallery: ImageTransitionGallery | undefined = undefined;
   @Param galleryIndex: number = -1;
@@ -196,11 +198,17 @@ export struct ChatBubble {
   build() {
     Column({ space: 6 }) {
       if (this.showTime) {
-        Text(formatTimeText(this.message.createTimeMs, Date.now()))
-          .fontSize(12)
-          .fontColor(AppTheme.TEXT_SUB)
-          .width('100%')
-          .textAlign(TextAlign.Center)
+        Row() {
+          Text(formatChatDividerTime(this.message.createTimeMs, Date.now()))
+            .fontSize(11)
+            .fontColor(AppTheme.TEXT_SUB)
+            .padding({ left: 10, right: 10, top: 3, bottom: 3 })
+            .borderRadius(999)
+            .backgroundColor(AppTheme.SURFACE_MUTED)
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding({ top: 4, bottom: 4 })
       }
       if (this.isSystemNotice()) {
         Text(this.noticeText())
@@ -217,17 +225,26 @@ export struct ChatBubble {
             } else {
               this.BubbleText()
             }
-            if (this.message.fromSelf && (this.message.sendState === 'sending' || this.message.sendState === 'failed')) {
-              Row({ space: 6 }) {
-                if (this.message.sendState === 'sending') {
-                  LoadingProgress().width(12).height(12).color(AppTheme.TEXT_SUB)
-                  Text('发送中').fontSize(11).fontColor(AppTheme.TEXT_SUB)
-                } else {
-                  Text('发送失败，点击重试')
-                    .fontSize(11)
-                    .fontColor(AppTheme.DANGER_TEXT)
-                    .onClick((): void => { this.onRetry(this.message); })
+            if (this.message.fromSelf) {
+              if (this.message.sendState === 'sending' || this.message.sendState === 'failed') {
+                Row({ space: 6 }) {
+                  if (this.message.sendState === 'sending') {
+                    LoadingProgress().width(12).height(12).color(AppTheme.TEXT_SUB)
+                    Text('发送中').fontSize(11).fontColor(AppTheme.TEXT_SUB)
+                  } else {
+                    Text('发送失败，点击重试')
+                      .fontSize(11)
+                      .fontColor(AppTheme.DANGER_TEXT)
+                      .onClick((): void => { this.onRetry(this.message); })
+                  }
                 }
+              } else {
+                Text(this.isRead ? '✓✓已读' : '✓送达')
+                  .fontSize(10.5)
+                  .fontColor(AppTheme.TEXT_SUB)
+                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                  .borderRadius(999)
+                  .backgroundColor(AppTheme.SURFACE_MUTED)
               }
             }
           }

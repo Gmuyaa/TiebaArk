@@ -1,6 +1,7 @@
 /** 当前官方安卓版的吧资料、吧规、吧务与社交列表；字段经只读接口核对。 */
 import { RawContentItem } from './RawThreadPage';
 import { ContentPiece, portraitUrl } from './ThreadDetail';
+import { formatFeedTime } from './TimeFormatter';
 
 export type DirectoryKind = 'forum' | 'rules' | 'team' | 'fans' | 'following';
 
@@ -140,14 +141,8 @@ function userFromRaw(raw: RawDirectoryUser, role: string = ''): DirectoryUser {
 /** 粉丝页的时间副标题；不把缺失时间伪装成刚刚关注。 */
 export function fanFollowTime(timeMs: number, nowMs: number = Date.now(), own: boolean = true): string {
   if (!Number.isSafeInteger(timeMs) || timeMs <= 0) { return '关注时间未提供'; }
-  const date: Date = new Date(timeMs);
-  if (!Number.isFinite(date.getTime())) { return '关注时间未提供'; }
-  const elapsed: number = nowMs - timeMs;
-  let when: string = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
-  if (elapsed >= 0 && elapsed < 60000) { when = '刚刚'; }
-  else if (elapsed >= 60000 && elapsed < 3600000) { when = `${Math.floor(elapsed / 60000)}分钟前`; }
-  else if (elapsed >= 3600000 && elapsed < 86400000) { when = `${Math.floor(elapsed / 3600000)}小时前`; }
-  else if (elapsed >= 86400000 && elapsed < 30 * 86400000) { when = `${Math.floor(elapsed / 86400000)}天前`; }
+  const when: string = formatFeedTime(timeMs, nowMs);
+  if (when.length === 0) { return '关注时间未提供'; }
   return `${when} 关注了${own ? '你' : 'TA'}`;
 }
 

@@ -6,6 +6,9 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { ForumSquareData, parseForumSquare } from '../model/ForumSquare';
 import { AddPostResult } from '../model/AddPostResult';
+import {
+  RiskAction, RiskDecision, ShadowBanStatus, classifyReplyRisk, detectHttpRisk
+} from '../model/RiskControl';
 import { ADD_THREAD_LOCAL, AddThreadResult, parseAddThreadResponse } from '../model/AddThreadResult';
 import { AtCandidateKind, AtCandidates, parseAtCandidates, validAtKind } from '../model/AtCandidates';
 import { parseAtMentions } from '../model/AtMentions';
@@ -20,7 +23,7 @@ import { ForbiddenForums, forbiddenForumsContain, parseForbiddenForums } from '.
 import { ForumHeadlineResult, parseForumHeadlineJson } from '../model/ForumHeadline';
 import { recordFetchedForumAvatar } from '../model/ForumAvatarStore';
 import { BawuTeamResult, ForumMemberResult, parseBawuTeam, parseForumMembers } from '../model/ForumMember';
-import { ForumSearchPage } from '../model/ForumSearch';
+import { ForumSearchPage, SearchPostForumProtoResult, parseSearchPostForumProto } from '../model/ForumSearch';
 import { RawHotTopicResponse, parseHotTopics } from '../model/HotTopic';
 import { HotTopicCardInfo, parseHotTopicCard } from '../model/HotTopicCard';
 import { ImageUploadChunk, imageUploadChunkError, parseImageUpload } from '../model/ImageUpload';
@@ -52,7 +55,7 @@ import {
   replyPermissionWriteValue
 } from '../model/ThreadDetail';
 import { ForumBrief, ForumTab, ThreadListResult } from '../model/ThreadList';
-import { UserProfileInfo, parseProtoErrorno, parseSelfProfileProto, parseUserInfo } from '../model/UserProfile';
+import { UserProfileInfo, mergeProfile, parseProtoErrorno, parseSelfProfileProto, parseUserInfo } from '../model/UserProfile';
 import { parseUserSearch, UserSearchParseResult } from '../model/UserSearch';
 import { VideoFeedEnvironment, VideoFeedResult, parseVideoFeed } from '../model/VideoFeed';
 import { voicePayloadError } from '../model/VoiceClip';
@@ -64,6 +67,7 @@ import {
   AtMentionsParams, AuthorBlockParams, AvatarUploadParams, BawuTeamParams, CancelForbiddenForumParams,
   CreateForumParams, FollowParams, ForbiddenForumsParams, ForumMemberParams, FrsHeadlineParams,
   ImageUploadParams, ImageWatermarkParams, MemeEmojiParams, MessageSettingsParams, OfficialMessagesParams,
+  SearchPostForumParams,
   MyThreadParams, NotifyUnreadParams, PersonalizedParams, PrivacyMarksParams, AccountPrivacyParams, RemoveFanParams, ReplyMeParams, SelfProfileParams, StoreParams, SubmitDislikeParams,
   TailsParams, TiebaCommonParams, TiebaDevice, TiebaHost, TiebaSession, TiebaVersion, UserPostParams,
   VideoFeedParams, VoiceAudioParams
@@ -73,10 +77,10 @@ import { avatarTracePhase, avatarUptimeMs } from '../utils/AvatarTrace';
 import { CryptoUtil, SignParam, SignSalt } from '../utils/CryptoUtil';
 import { decodeUtf8 } from '../utils/TextCodec';
 import { RawForumGuideResponse } from '../model/RawForumGuide';
-import { RawForumSearchResponse } from '../model/RawForumSearch';
 import { RawFrsPage, RawGeneralTabList } from '../model/RawFrsPage';
 import { RawSearchPostResponse } from '../model/RawSearchPost';
 import { RawSubPostPageResponse, RawThreadPage } from '../model/RawThreadPage';
+import { MyLikedApi, MyLikedResult } from './MyLikedApi';
 import { ApiResult } from './ApiResult';
 import {
   ThreadListResponse, ThreadDetailResponse, HotTopicCardResponse, SubPostResponse, StoredThreadsResponse, UserPostsResponse,
@@ -191,6 +195,11 @@ export class ForumSquareResponse extends ApiResult {
 }
 
 export class TiebaApi {
+  /** 「我赞过的」一页（PC 网页端点 userAgree_pc，只读）。tab：0 全部 / 1 主贴 / 2 回贴。 */
+  async fetchMyLikedThreads(session: TiebaSession, tab: number, pn: number): Promise<MyLikedResult> {
+    return new MyLikedApi().fetchMyLikedThreads(session, tab, pn);
+  }
+
   /** 读取建吧验证码资料；不请求图片、不发送创建，类型未知时不推断可完成。 */
   async fetchCreateForumChallenge(device: TiebaDevice, session: TiebaSession): Promise<CreateForumChallengeResponse> {
     const response: CreateForumChallengeResponse = new CreateForumChallengeResponse();
@@ -1130,10 +1139,18 @@ export class TiebaApi {
     }
   }
 
-  /** 读取当前账号的社交资料（关注、粉丝、等级、关注贴吧），走 multipart protobuf。 */
+  /**
+   * 读取当前账号的社交资料（关注、粉丝、等级、成长经验、关注贴吧），走 multipart protobuf。
+   *
+   * 定位策略（2026-12-09 真机实测，见 docs/协议/协议证据-用户资料.md）：`1 = uid` 才带
+   * `user_growth.score/target_score/tmoney`；`16 = friend_uid_portrait` 只回 `level_id`。
+   * 所以 uid 已知时只发一次；仅当本地还没记住 `User.id`（首次登录）时，先按头像取回 uid，
+   * 再用 uid 补拉一次。两种定位都不改账号状态。
+   *
+   * @param knownUid 已被服务端确认的真实 `User.id`；0 表示未知（**不能**传 `open_uid`）
+   */
   async fetchSelfProfile(session: TiebaSession, device: TiebaDevice,
-    portrait: string = ''): Promise<UserProfileInfo | undefined> {
-    const client: HttpClient = TiebaApi.requestClient(`bdtb for Android ${device.clientVersion}`);
+    portrait: string = '', knownUid: number = 0): Promise<UserProfileInfo | undefined> {
     if (session.bduss.length === 0) {
       return undefined;
     }
@@ -1142,14 +1159,40 @@ export class TiebaApi {
       hilog.warn(0x0000, 'TiebaApi', 'self profile skipped: %{public}s', check);
       return undefined;
     }
+
+    if (knownUid > 0) {
+      const rich: UserProfileInfo | undefined = await this.postSelfProfile(
+        session, device, SelfProfileParams.buildByUid(knownUid, device, session));
+      if (rich !== undefined) {
+        return rich;
+      }
+      // uid 失败时回落到头像路线，保证主流程不断（可能是 uid 过期/账号切换后的旧值）
+      hilog.warn(0x0000, 'TiebaApi', 'self profile(uid) failed, fallback to portrait');
+    }
+
     if (portrait.length === 0) {
-      // 没有头像 hash 就定位不到本人：uid 那条路走不通（见 SelfProfileParams.buildRequest）
       hilog.warn(0x0000, 'TiebaApi', 'self profile skipped: portrait unavailable');
       return undefined;
     }
+    const basic: UserProfileInfo | undefined = await this.postSelfProfile(
+      session, device, SelfProfileParams.buildRequest(portrait, device, session));
+    if (basic === undefined || basic.uid <= 0) {
+      return basic;
+    }
+    // 首次登录：头像路线只能确认"我是谁"，成长经验要再用 uid 补一次
+    const rich: UserProfileInfo | undefined = await this.postSelfProfile(
+      session, device, SelfProfileParams.buildByUid(basic.uid, device, session));
+    if (rich === undefined) {
+      return basic;
+    }
+    return mergeProfile(basic, rich);
+  }
 
-    const body: Uint8Array =
-      SelfProfileParams.wrapMultipart(SelfProfileParams.buildRequest(portrait, device, session));
+  /** 单次 303012：发请求 → 判业务错误码 → 解析。失败返回 `undefined`，不抛异常。 */
+  private async postSelfProfile(session: TiebaSession, device: TiebaDevice,
+    pb: Uint8Array): Promise<UserProfileInfo | undefined> {
+    const client: HttpClient = TiebaApi.requestClient(`bdtb for Android ${device.clientVersion}`);
+    const body: Uint8Array = SelfProfileParams.wrapMultipart(pb);
     const transport: HttpResult = await client.postBinary(
       SelfProfileParams.url(TiebaHost.APP), body, SelfProfileParams.headers(session));
     if (!transport.ok) {
@@ -1363,9 +1406,8 @@ export class TiebaApi {
     params.push(new SignParam('word', clean));
     params.push(new SignParam('pn', String(page)));
     params.push(new SignParam('rn', String(pageSize)));
-    if (sortMode === 1) {
-      params.push(new SignParam('sm', '1'));
-    }
+    // sm=1 按时间倒序（最新），sm=2 按相关性排序（相关）；不传时服务端默认按最新。
+    params.push(new SignParam('sm', sortMode === 1 ? '1' : '2'));
     if (onlyThread) {
       params.push(new SignParam('only_thread', '1'));
     }
@@ -1385,8 +1427,9 @@ export class TiebaApi {
     return response;
   }
 
-  /** 网页搜吧 GET /mo/q/search/forum：业务码是 `no`，page 从 1 起；网页签名参考 lumina37/aiotieba（Unlicense）。 */
-  async searchForums(word: string, page: number, pageSize: number): Promise<ForumSearchResponse> {
+  /** App 端搜吧 POST /c/f/forum/searchPostForum?cmd=309466（protobuf，带完整设备参数与登录态）。 */
+  async searchForums(device: TiebaDevice, session: TiebaSession, word: string,
+    page: number = 1): Promise<ForumSearchResponse> {
     const response: ForumSearchResponse = new ForumSearchResponse();
 
     const clean: string = word.trim();
@@ -1395,53 +1438,37 @@ export class TiebaApi {
       return response;
     }
 
-    const client: HttpClient = TiebaApi.requestClient(BROWSER_UA);
+    device.clientVersion = TiebaVersion.LATEST;
+    const client: HttpClient = TiebaApi.requestClient(`bdtb for Android ${TiebaVersion.LATEST}`);
+    const payload: Uint8Array = SearchPostForumParams.wrapMultipart(
+      SearchPostForumParams.buildRequest(clean, device, session));
 
-    const params: SignParam[] = [
-      new SignParam('_client_type', '20'),
-      new SignParam('pn', String(page)),
-      new SignParam('rn', String(pageSize)),
-      new SignParam('st', '0'),
-      new SignParam('subapp_type', 'pc'),
-      new SignParam('tt', '1'),
-      new SignParam('word', clean)
-    ];
-    const sign: string = await WebPcSign.sign(params);
-    const pairs: string[] = [];
-    for (const p of params) {
-      pairs.push(`${encodeURIComponent(p.key)}=${encodeURIComponent(p.value)}`);
-    }
-    pairs.push(`sign=${encodeURIComponent(sign)}`);
-    const url: string = `https://tieba.baidu.com/mo/q/search/forum?${pairs.join('&')}`;
-
-    const transport: HttpResult =
-      await client.getWithCookie(url, '', { 'Referer': PC_SEARCH_REFERER });
+    const transport: HttpResult = await client.postBinary(
+      SearchPostForumParams.url(TiebaHost.APP), payload, SearchPostForumParams.headers(session));
     if (!transport.ok) {
       response.transportError = transport.error;
       return response;
     }
 
-    const text: string = decodeUtf8(transport.bytes);
-    let envelope: RawForumSearchResponse;
+    let parsed: SearchPostForumProtoResult;
     try {
-      envelope = JSON.parse(text) as RawForumSearchResponse;
+      parsed = parseSearchPostForumProto(transport.bytes);
     } catch (err) {
       const e: Error = err as Error;
-      TiebaApi.failNotJsonDetail(response, e.message);
+      response.failLocal(`搜吧响应解析失败：${e.message}`);
       return response;
     }
 
-    // web 端信封：业务码叫 no（0 成功），错误信息在 error
-    const code: number = envelope.no === undefined ? 0 : envelope.no;
-    if (code !== ERROR_OK) {
-      response.failBusiness(code, envelope.error === undefined ? '' : envelope.error);
-      hilog.info(0x0000, 'TiebaApi', 'searchForums business error: no=%{public}s error=%{public}s',
-        String(code), envelope.error === undefined ? '(none)' : envelope.error);
+    if (parsed.errorCode !== ERROR_OK) {
+      response.failBusiness(parsed.errorCode, parsed.errorMessage);
+      hilog.info(0x0000, 'TiebaApi', 'searchForums business error: code=%{public}s msg=%{public}s',
+        String(parsed.errorCode), parsed.errorMessage.length > 0 ? parsed.errorMessage : '(none)');
       return response;
     }
 
+    parsed.page.page = page;
     response.ok = true;
-    response.data = ForumSearchPage.fromRaw(envelope);
+    response.data = parsed.page;
     return response;
   }
 
@@ -1464,8 +1491,8 @@ export class TiebaApi {
     return searchPostAuthorAvatar(response.data, tid, pid);
   }
 
-  /** 与搜吧同族的公开搜人接口；当前真实响应 has_more=0，不猜测更多页。 */
-  async searchUsers(word: string, page: number, pageSize: number): Promise<UserSearchResponse> {
+  /** Hybrid 搜人接口；登录态下附带 BDUSS/STOKEN Cookie 避免匿名风控。 */
+  async searchUsers(word: string, page: number, pageSize: number, session?: TiebaSession): Promise<UserSearchResponse> {
     const response: UserSearchResponse = new UserSearchResponse();
     const query: string = word.trim();
     if (query.length === 0 || !Number.isInteger(page) || page < 1
@@ -1482,8 +1509,16 @@ export class TiebaApi {
     const pairs: string[] = params.map((param: SignParam) =>
       `${encodeURIComponent(param.key)}=${encodeURIComponent(param.value)}`);
     pairs.push(`sign=${encodeURIComponent(sign)}`);
+    const cookieParts: string[] = [];
+    if (session !== undefined && session.hasBduss()) {
+      cookieParts.push(`BDUSS=${session.bduss}`);
+      if (session.stoken.length > 0) {
+        cookieParts.push(`STOKEN=${session.stoken}`);
+      }
+    }
     const transport: HttpResult = await client.getWithCookie(
-      `https://tieba.baidu.com/mo/q/search/user?${pairs.join('&')}`, '', { 'Referer': PC_SEARCH_REFERER });
+      `https://tieba.baidu.com/mo/q/search/user?${pairs.join('&')}`,
+      cookieParts.join('; '), { 'Referer': PC_SEARCH_REFERER });
     if (!transport.ok) { response.transportError = transport.error; return response; }
     const parsed: UserSearchParseResult = parseUserSearch(decodeUtf8(transport.bytes));
     if (!parsed.ok) {
@@ -2371,7 +2406,20 @@ export class TiebaApi {
     const transport: HttpResult = await client.postBinary(
       AddPostParams.url(TiebaHost.APP), body, AddPostParams.headers(session));
     if (!transport.ok) {
+      const httpRisk: RiskDecision = detectHttpRisk(transport.effectiveUrl, transport.headers);
+      if (httpRisk.action !== RiskAction.NONE) {
+        response.risk = httpRisk;
+        response.failBusiness(transport.code, httpRisk.userMessage);
+        return response;
+      }
       response.transportError = transport.error;
+      return response;
+    }
+
+    const httpRisk: RiskDecision = detectHttpRisk(transport.effectiveUrl, transport.headers);
+    if (httpRisk.action !== RiskAction.NONE) {
+      response.risk = httpRisk;
+      response.failBusiness(transport.code, httpRisk.userMessage);
       return response;
     }
 
@@ -2379,11 +2427,12 @@ export class TiebaApi {
     response.result = parsed;
     if (!parsed.accepted()) {
       // 逐个字段从服务端来，缺 error 段时 errorCode 是哨兵 -1，同样按失败处理
-      response.failBusiness(parsed.errorCode,
-        parsed.errorMsg.length > 0 ? parsed.errorMsg : `服务端错误 ${parsed.errorCode}`);
+      const msg: string = parsed.errorMsg.length > 0 ? parsed.errorMsg : `服务端错误 ${parsed.errorCode}`;
+      response.risk = classifyReplyRisk(parsed.errorCode, msg);
+      response.failBusiness(parsed.errorCode, msg);
       hilog.warn(0x0000, 'TiebaApi',
-        'reply rejected tid=%{public}d errorCode=%{public}d msg=%{public}s',
-        tid, parsed.errorCode, parsed.errorMsg);
+        'reply rejected tid=%{public}d errorCode=%{public}d riskAction=%{public}d msg=%{public}s',
+        tid, parsed.errorCode, response.risk.action, parsed.errorMsg);
       return response;
     }
     // 拿到 bytes 且 errorno=0 才算成功，必须显式置 ok
@@ -2392,6 +2441,157 @@ export class TiebaApi {
       'reply accepted tid=%{public}d fid=%{public}d pid=%{public}d targetPid=%{public}s',
       tid, fid, parsed.pid, String(target !== undefined && target.postId.length > 0));
     return response;
+  }
+
+  /**
+   * Web 表单回帖降级探测通道（POST https://tieba.baidu.com/f/commit/post/add）。
+   * 当 Protobuf 通道返回不透明异常码（如 110001）时调用，用于捕获显性验证码或 wappass 跳转载荷。
+   */
+  async replyToThreadWebFallback(session: TiebaSession, tid: number, fid: number,
+    forumName: string, content: string, target?: AddPostTarget): Promise<ReplyResponse> {
+    const response: ReplyResponse = new ReplyResponse();
+    if (!session.hasBduss() || session.tbs.length === 0) {
+      response.failLocal('缺少登录凭据或 tbs，无法执行 Web 降级探测');
+      return response;
+    }
+    const cookieParts: string[] = [`BDUSS=${session.bduss}`];
+    if (session.stoken.length > 0) {
+      cookieParts.push(`STOKEN=${session.stoken}`);
+    }
+    const pairs: string[] = [
+      `ie=utf-8`,
+      `kw=${encodeURIComponent(forumName)}`,
+      `fid=${encodeURIComponent(String(fid))}`,
+      `tid=${encodeURIComponent(String(tid))}`,
+      `tbs=${encodeURIComponent(session.tbs)}`,
+      `content=${encodeURIComponent(content.trim())}`,
+      `__type__=reply`
+    ];
+    if (target !== undefined && target.postId.length > 0) {
+      pairs.push(`quote_id=${encodeURIComponent(target.postId)}`);
+      pairs.push(`repostid=${encodeURIComponent(target.postId)}`);
+    }
+    const webClient: HttpClient = TiebaApi.requestClient(
+      'Mozilla/5.0 (Linux; Android 16; Redmi 2510DRK44C) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
+    );
+    const transport: HttpResult = await webClient.postForm(
+      `https://${TiebaHost.WEB}/f/commit/post/add`,
+      pairs.join('&'),
+      {
+        'Cookie': cookieParts.join('; '),
+        'Referer': `https://${TiebaHost.WEB}/p/${tid}`,
+        'Origin': `https://${TiebaHost.WEB}`,
+        'X-Requested-With': 'XMLHttpRequest'
+      }
+    );
+    const bodyText: string = transport.bytes.length > 0 ? decodeUtf8(transport.bytes) : '';
+    const httpRisk: RiskDecision = detectHttpRisk(transport.effectiveUrl, transport.headers, bodyText);
+    if (httpRisk.action !== RiskAction.NONE) {
+      response.risk = httpRisk;
+      response.failBusiness(transport.code, httpRisk.userMessage);
+      return response;
+    }
+    if (!transport.ok) {
+      response.transportError = transport.error;
+      return response;
+    }
+    try {
+      const raw: Record<string, Object> = JSON.parse(bodyText) as Record<string, Object>;
+      const codeVal: Object | undefined = raw['no'] !== undefined ? raw['no'] : raw['err_code'];
+      const errCode: number = typeof codeVal === 'number' ? codeVal : Number.parseInt(String(codeVal ?? -1), 10);
+      const errMsg: string = typeof raw['error'] === 'string'
+        ? raw['error'] as string
+        : (typeof raw['err_msg'] === 'string' ? raw['err_msg'] as string : '');
+      const dataObj: Record<string, Object> | undefined =
+        raw['data'] !== undefined && typeof raw['data'] === 'object' ? raw['data'] as Record<string, Object> : undefined;
+      if (errCode === 0) {
+        const res: AddPostResult = new AddPostResult();
+        res.errorCode = 0;
+        res.tid = tid;
+        if (dataObj !== undefined && dataObj['pid'] !== undefined) {
+          const parsedPid: number = Number.parseInt(String(dataObj['pid']), 10);
+          if (!Number.isNaN(parsedPid) && parsedPid > 0) {
+            res.pid = parsedPid;
+          }
+        }
+        response.result = res;
+        response.ok = true;
+        return response;
+      }
+      let needVcode: boolean = false;
+      let vcodeStr: string = '';
+      let vcodeType: number = 0;
+      let vcodeReason: string = '';
+      if (dataObj !== undefined && dataObj['vcode'] !== undefined && typeof dataObj['vcode'] === 'object') {
+        const vcodeObj: Record<string, Object> = dataObj['vcode'] as Record<string, Object>;
+        needVcode = Number(vcodeObj['need_vcode'] ?? 0) === 1;
+        vcodeStr = typeof vcodeObj['captcha_vcode_str'] === 'string' ? vcodeObj['captcha_vcode_str'] as string : '';
+        vcodeType = Number(vcodeObj['captcha_code_type'] ?? 0);
+        vcodeReason = typeof vcodeObj['str_reason'] === 'string' ? vcodeObj['str_reason'] as string : '';
+      }
+      const finalMsg: string = vcodeReason.length > 0 ? vcodeReason : (errMsg.length > 0 ? errMsg : `服务端错误 ${errCode}`);
+      response.risk = classifyReplyRisk(errCode, finalMsg, needVcode, vcodeStr, vcodeType);
+      response.failBusiness(errCode, finalMsg);
+      return response;
+    } catch (_) {
+      response.failBusiness(-1, 'Web 降级响应解析失败');
+      return response;
+    }
+  }
+
+  /**
+   * 隐性风控（“仅自己可见”/吞楼）双态差分匿名回查：
+   * 使用不带任何登录态凭据的独立匿名 TiebaSession，通过 Protobuf 通道精确匹配 pid。
+   */
+  async probeReplyPublicVisibility(device: TiebaDevice, tid: number, pid: number,
+    parentPid: number = 0): Promise<ShadowBanStatus> {
+    if (tid <= 0 || pid <= 0) {
+      return ShadowBanStatus.CHECK_FAILED;
+    }
+    const anonSession: TiebaSession = new TiebaSession();
+    if (parentPid > 0) {
+      const firstPage: SubPostResponse = await this.fetchSubPosts(device, anonSession, tid, parentPid, 0, 1, 30);
+      if (!firstPage.ok) {
+        return ShadowBanStatus.CHECK_FAILED;
+      }
+      if (firstPage.data.subPosts.some((item): boolean => item.pid === pid)) {
+        return ShadowBanStatus.PUBLIC_VISIBLE;
+      }
+      const totalPage: number = firstPage.data.totalPage;
+      if (totalPage > 1) {
+        const lastPage: SubPostResponse =
+          await this.fetchSubPosts(device, anonSession, tid, parentPid, 0, totalPage, 30);
+        if (!lastPage.ok) {
+          return ShadowBanStatus.CHECK_FAILED;
+        }
+        if (lastPage.data.subPosts.some((item): boolean => item.pid === pid)) {
+          return ShadowBanStatus.PUBLIC_VISIBLE;
+        }
+      }
+      return ShadowBanStatus.SUSPECTED_HIDDEN;
+    }
+
+    // 主回复楼层：优先倒序查最新页，再以正序尾页兜底，避免前方楼层被吞导致页码顺延误报
+    const descPage: ThreadDetailResponse =
+      await this.fetchThreadDetail(device, anonSession, tid, 1, 30, ReplySortType.DESC);
+    if (!descPage.ok) {
+      return ShadowBanStatus.CHECK_FAILED;
+    }
+    if (descPage.data.posts.some((post): boolean => post.pid === pid)) {
+      return ShadowBanStatus.PUBLIC_VISIBLE;
+    }
+    const totalPage: number = descPage.data.page.totalPage;
+    if (totalPage > 1) {
+      const tailPage: ThreadDetailResponse =
+        await this.fetchThreadDetail(device, anonSession, tid, totalPage, 30, ReplySortType.ASC);
+      if (!tailPage.ok) {
+        return ShadowBanStatus.CHECK_FAILED;
+      }
+      if (tailPage.data.posts.some((post): boolean => post.pid === pid)) {
+        return ShadowBanStatus.PUBLIC_VISIBLE;
+      }
+    }
+    return ShadowBanStatus.SUSPECTED_HIDDEN;
   }
 
   /**

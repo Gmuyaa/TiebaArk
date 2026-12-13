@@ -9,8 +9,6 @@ import { AgreeState } from '../viewmodel/AgreeActionVM';
 import { AppTheme as BrandTheme, DetailTheme } from '../theme/Theme';
 import { COMMENT_NICKNAME_SIZE } from '../common/appearance/PostTypography';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
-import { motionConfig, motionLikeBounceEffect } from '../common/appearance/MotionPolicy';
-import { haptics } from '../common/appearance/Haptics';
 import { AvatarComponent } from './AvatarComponent';
 import { ThreadAuthorBadge } from './ThreadAuthorBadge';
 import { ForumLevelBadge } from './ForumLevelBadge';
@@ -32,7 +30,7 @@ export struct SubReplyDetailItem {
   @Require @Param agreeState: AgreeState;
   /** 本条作者是否是当前父评论作者 */
   @Param isFloorAuthor: boolean = false;
-  /** 卡片化模式：与一级评论卡片样式一致（无左缩进、右上角点赞、无底栏操作行）。 */
+  /** 卡片化模式：与一级评论卡片样式一致（无左缩进、左下角回复、右下角点赞）。 */
   @Param cardStyle: boolean = false;
   /** 正文（富文本），由页面提供，保证与主列表同一套渲染 */
   @BuilderParam bodyBuilder: () => void = this.emptyBody;
@@ -41,7 +39,6 @@ export struct SubReplyDetailItem {
   @Event onToggleLike: () => void = (): void => {};
   /** 正文里的图片点击 */
   @Event onViewImage: (url: string) => void = (): void => {};
-  @Local private likeEffectTrigger: number = 0;
 
   @Builder
   emptyBody() {
@@ -58,41 +55,6 @@ export struct SubReplyDetailItem {
       .backgroundColor(DetailTheme.ACCENT_LIGHT)
       .borderRadius(4)
       .padding({ left: 5, right: 5, top: 2, bottom: 2 })
-  }
-
-  @Builder
-  TopRightLike() {
-    Row({ space: 4 }) {
-      SymbolGlyph(this.agreeState.liked() ? $r('sys.symbol.hand_thumbsup_fill')
-        : $r('sys.symbol.hand_thumbsup'))
-        .fontSize(17)
-        .fontColor([this.agreeState.liked() ? DetailTheme.ACCENT : DetailTheme.COMMENT_ACTION])
-        .symbolEffect(motionLikeBounceEffect(), this.likeEffectTrigger)
-      if (this.agreeState.displayCount() > 0) {
-        Text(`${this.agreeState.displayCount()}`)
-          .fontSize(12)
-          .fontColor(this.agreeState.liked() ? DetailTheme.ACCENT : DetailTheme.COMMENT_ACTION)
-          .fontFeature('"tnum" 1')
-          .contentTransition(motionConfig.numericTransition(`${this.agreeState.displayCount()}`))
-      }
-    }
-    .alignItems(VerticalAlign.Center)
-    .justifyContent(FlexAlign.End)
-    .constraintSize({ minWidth: 36, minHeight: 30 })
-    .padding({ left: 6, right: 2 })
-    .responseRegion({ x: -6, y: -6, width: '100%', height: 42 })
-    .borderRadius(8)
-    .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
-    .flexShrink(0)
-    .accessibilityGroup(true)
-    .accessibilityText(this.agreeState.liked() ? '取消点赞' : '点赞')
-    .onClick(() => {
-      haptics.tapLight();
-      if (!this.agreeState.liked()) {
-        this.likeEffectTrigger++;
-      }
-      this.onToggleLike();
-    })
   }
 
   build() {
@@ -143,8 +105,6 @@ export struct SubReplyDetailItem {
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
-
-          this.TopRightLike()
         }
         .width('100%')
         .alignItems(VerticalAlign.Top)
@@ -155,6 +115,15 @@ export struct SubReplyDetailItem {
         .width('100%')
         .margin({ top: 9 })
         .onClick(() => { this.onReply(); })
+
+        ReplyMetaBar({
+          showFloor: false,
+          showReply: true,
+          agreeState: this.agreeState,
+          onReply: this.onReply,
+          onToggleLike: this.onToggleLike
+        })
+          .margin({ top: 10 })
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)

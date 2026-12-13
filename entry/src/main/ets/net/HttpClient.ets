@@ -56,6 +56,8 @@ export class HttpResult {
   bytes: Uint8Array = new Uint8Array(0);
   ok: boolean = false;
   error: string = '';
+  /** 经自动重定向后的最终 URL；用于识别 wappass.baidu.com 等风控跳转。 */
+  effectiveUrl: string = '';
   /** 响应头键名统一为小写。set-cookie 可能包含认证凭据，日志只记录存在性或长度。 */
   headers: Record<string, string> = {};
 
@@ -257,6 +259,8 @@ export class HttpClient {
       result.code = response.statusCode;
       result.ok = response.statusCode >= 200 && response.statusCode < 300;
       result.headers = normalizeRcpHeaders(response.headers);
+      result.effectiveUrl = response.effectiveUrl !== undefined && response.effectiveUrl !== null
+        ? String(response.effectiveUrl) : url;
 
       if (response.body !== undefined) {
         let bytes: Uint8Array = new Uint8Array(response.body);

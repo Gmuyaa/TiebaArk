@@ -12,6 +12,7 @@ import { TopLabelItem } from './TopLabelItem';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
+import { homeFollowTabStore } from '../common/appearance/HomeFollowTabStore';
 import { MotionStore, motionStore } from '../common/appearance/MotionStore';
 import { motionConfig } from '../common/appearance/MotionPolicy';
 
@@ -98,7 +99,7 @@ export struct HomeDualRowTopBar {
 
   // 标签配色及字号由 TopLabelItem 同源维护。
   private channelLabels(): string[] {
-    return ['关注', '推荐', '热榜'];
+    return homeFollowTabStore.visible ? ['关注', '推荐', '热榜'] : ['推荐', '热榜'];
   }
 
   private panelH(): number {

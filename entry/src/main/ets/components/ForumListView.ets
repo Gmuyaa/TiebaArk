@@ -21,11 +21,12 @@ import { buildThreadCardMenu } from './ThreadCardMenu';
 import { visibleThreads } from '../model/ThreadBlock';
 import { ThreadBlockStore, threadBlockStore } from '../utils/ThreadBlockStore';
 import { feedImageInfo } from '../model/HomeFeedPresentation';
-import { formatTimeText } from '../model/TimeText';
+import { formatFeedTime } from '../model/TimeFormatter';
 import { ThreadBrief, threadBriefIdentity } from '../model/ThreadList';
 import { ThreadBriefDataSource } from '../model/ThreadBriefDataSource';
 import { RecommendVM } from '../viewmodel/RecommendVM';
 import { FollowFeedVM } from '../viewmodel/FollowFeedVM';
+import { homeFollowTabStore, HomeFollowTabStore } from '../common/appearance/HomeFollowTabStore';
 import { HotTopicVM } from '../viewmodel/HotTopicVM';
 import { HotTopicItem, hotDiscussLabel } from '../model/HotTopic';
 import { ViewerImage, viewerImagesForFeed } from '../model/ImageLoadPolicy';
@@ -57,6 +58,11 @@ const CHANNELS: FeedChannel[] = [
   { label: '热榜', forum: '' }
 ];
 
+const CHANNELS_NO_FOLLOW: FeedChannel[] = [
+  { label: '推荐', forum: '' },
+  { label: '热榜', forum: '' }
+];
+
 /** 首页顶部频道内容行高；与 Index 的 HomeTitleBarContent 保持一致。 */
 
 const PREFETCH_ITEMS: number = 5;
@@ -73,6 +79,19 @@ const REFRESH_OFFSET_VP: number = HOME_REFRESH_OFFSET;
 export struct ForumListView {
   @Local cardActions: ThreadCardActionsVM = new ThreadCardActionsVM();
   @Local changes: FollowChanges = followChanges;
+  @Local followTabPreferences: HomeFollowTabStore = homeFollowTabStore;
+
+  @Monitor('followTabPreferences.visible')
+  private onFollowTabVisibleChanged(): void {
+    if (!this.followTabPreferences.visible && this.selectedChannel === '关注') {
+      this.selectedChannel = '推荐';
+      this.onChannelChanged('推荐');
+    }
+    const index: number = this.channelIndex();
+    if (index >= 0) {
+      this.channelSwiper.changeIndex(index, false);
+    }
+  }
   private relationshipRefreshPending: boolean = false;
   @Monitor('changes.forums')
   refreshRelationships(): void {
@@ -367,7 +386,7 @@ export struct ForumListView {
      * 指定吧浏览态落在推荐页（与 `channelIndex()` 的兜底口径一致）：必须显式把 Swiper 拨回推荐，
      * 否则从「热榜」进吧时页面会停在热榜页、而 VM 已经装的是该吧的帖子。走控制器而非 `.index()`（见 `channelSwiper`）。
      */
-    this.channelSwiper.changeIndex(1, false);
+    this.channelSwiper.changeIndex(this.recommendChannelIndex(), false);
     this.vm.openForum(this.hostContext(), target);
   }
 
@@ -396,12 +415,22 @@ export struct ForumListView {
     }
   }
 
+  private visibleChannels(): FeedChannel[] {
+    return this.followTabPreferences.visible ? CHANNELS : CHANNELS_NO_FOLLOW;
+  }
+
+  private recommendChannelIndex(): number {
+    const channels: FeedChannel[] = this.visibleChannels();
+    const index: number = channels.findIndex((item: FeedChannel): boolean => item.label === '推荐');
+    return index >= 0 ? index : 0;
+  }
+
   /**
    * 只同步标签（顶栏选中态），不碰数据 —— 给 `Swiper.onAnimationStart` 用：翻页动画一开始标签就切过去，
    * `onChange`（动画结束后）再走完整的 `selectChannel`；两者重复写同值是幂等的。
    */
   private syncChannelLabel(index: number): void {
-    const channel: FeedChannel | undefined = CHANNELS[index];
+    const channel: FeedChannel | undefined = this.visibleChannels()[index];
     if (channel === undefined || channel.label === this.selectedChannel) {
       return;
     }
@@ -412,23 +441,23 @@ export struct ForumListView {
   }
 
   private changeChannel(channel: FeedChannel): void {
-    const index: number = CHANNELS.indexOf(channel);
+    const index: number = this.visibleChannels().indexOf(channel);
     if (index >= 0) {
       this.channelSwiper.changeIndex(index, !motionConfig.isOff);
     }
   }
 
   private changeChannelByLabel(label: string): void {
-    const channel: FeedChannel | undefined = CHANNELS.find((item: FeedChannel) => item.label === label);
+    const channel: FeedChannel | undefined = this.visibleChannels().find((item: FeedChannel) => item.label === label);
     if (channel) {
       this.changeChannel(channel);
     }
   }
 
   private channelIndex(): number {
-    const index: number = CHANNELS.findIndex((channel: FeedChannel) =>
+    const index: number = this.visibleChannels().findIndex((channel: FeedChannel) =>
       channel.label === this.selectedChannel);
-    return index < 0 ? 1 : index;
+    return index < 0 ? this.recommendChannelIndex() : index;
   }
 
   @Builder
@@ -698,11 +727,13 @@ export struct ForumListView {
       Stack({ alignContent: Alignment.TopStart }) {
         // 内容层：占满全高，非 feed 视图各自用 listSpacerH() 补回头部占位（见各视图注释）
         Swiper(this.channelSwiper) {
-          Column() {
-            this.FollowChannelView()
+          if (this.followTabPreferences.visible) {
+            Column() {
+              this.FollowChannelView()
+            }
+            .width('100%')
+            .height('100%')
           }
-          .width('100%')
-          .height('100%')
 
           Column() {
             this.RecommendChannelView()
@@ -733,7 +764,10 @@ export struct ForumListView {
           this.syncChannelLabel(targetIndex);
         })
         .onChange((index: number) => {
-          this.selectChannel(CHANNELS[index]);
+          const channel: FeedChannel | undefined = this.visibleChannels()[index];
+          if (channel !== undefined) {
+            this.selectChannel(channel);
+          }
         })
         .width('100%')
         .height('100%')
@@ -1105,8 +1139,8 @@ export struct ForumListView {
   @Builder
   FollowEmptyView() {
     PageState({ fillRemaining: true,
-      title: this.followVm.followedCount === 0 ? '还没有关注的吧' : '关注的吧暂时没有新内容',
-      message: this.followVm.followedCount === 0 ? '在贴吧客户端里关注几个吧，这里就会显示它们的帖子' : '' })
+      title: this.followVm.followedCount === 0 ? '还没有关注的人' : '关注的人暂时没有新发帖',
+      message: this.followVm.followedCount === 0 ? '关注感兴趣的用户后，这里会显示他们的发帖' : '' })
     // 补玻璃头占位（同 StatusView）
     .padding({ top: this.listSpacerH() - this.statusBarH })
     .layoutWeight(1)
@@ -1276,7 +1310,7 @@ export struct ForumListView {
       authorName: item.authorName, authorAvatar: item.authorAvatar,
       forumName: this.forumOf(item), forumAvatar: this.cardForumAvatar(item, this.avatarEpoch),
       forumAvatarRevision: this.cardForumAvatarRevision(item, this.avatarEpoch),
-      postedTime: formatTimeText(item.postedMs, Date.now()),
+      postedTime: formatFeedTime(item.postedMs, Date.now()),
       title: item.title, summary: item.summary,
       isHelp: item.isHelp,
       litType: materialAdapter.ambientLightEnabled()

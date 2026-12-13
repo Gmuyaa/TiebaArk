@@ -10,6 +10,5 @@ export const COMMENT_BODY_LINE_HEIGHT: number = 22.5;
 export const COMMENT_NICKNAME_SIZE: number = 14;
 export const SUB_REPLY_BODY_SIZE: number = 14;
 export const SUB_REPLY_LINE_HEIGHT: number = 21;
-/** 仅预览：14fp 字号不变，行间留白缩小 1/3，保留 18vp 表情空间 */
-export const SUB_REPLY_PREVIEW_LINE_HEIGHT: number =
-  SUB_REPLY_BODY_SIZE + (SUB_REPLY_LINE_HEIGHT - SUB_REPLY_BODY_SIZE) * 2 / 3;
+/** 预览区行高：1.6 倍字号（14fp × 1.6 = 22.4vp） */
+export const SUB_REPLY_PREVIEW_LINE_HEIGHT: number = SUB_REPLY_BODY_SIZE * 1.6;

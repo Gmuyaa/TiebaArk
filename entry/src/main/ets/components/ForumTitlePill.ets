@@ -22,10 +22,13 @@ export struct ForumTitlePill {
   @Param avatarTransitionId: string = '';
   /** 无头像地址时的文字兜底（如详情页占位传「吧」）；空串沿用吧名首字。 */
   @Param fallbackGlyph: string = '';
+  /** 是否在名称末尾自动补「吧」字（私信页复用胶囊显示用户名时传 false）。 */
+  @Param appendBarSuffix: boolean = true;
   @Param slot: MaterialSlot = MaterialSlot.BACK_BUTTON;
   @Event onTap: () => void = (): void => {};
 
   private displayName(): string {
+    if (!this.appendBarSuffix) { return this.forumName; }
     return this.forumName.endsWith('吧') ? this.forumName : `${this.forumName}吧`;
   }
 

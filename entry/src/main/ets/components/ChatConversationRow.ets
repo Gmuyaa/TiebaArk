@@ -8,12 +8,13 @@ import { AvatarComponent } from './AvatarComponent';
 import { ChatGroup, ChatMessage, MSG_TYPE_TEXT } from '../model/Chat';
 import { ContentKind, ContentPiece, portraitUrl } from '../model/ThreadDetail';
 import { emojiSrc } from '../common/emoji/EmojiSrc';
-import { formatTimeText } from '../model/TimeText';
+import { formatChatListTime } from '../model/TimeFormatter';
 import { AppTheme } from '../theme/Theme';
 
 @ComponentV2
 export struct ChatConversationRow {
   @Param group: ChatGroup = new ChatGroup();
+  @Param muted: boolean = false;
   @Param isFirst: boolean = true;
   @Param isLast: boolean = true;
   @Event onTap: () => void = (): void => {};
@@ -43,7 +44,7 @@ export struct ChatConversationRow {
   private timeText(): string {
     // 用 timeKey 而不是 sortKey：sortKey 含置顶偏移，直接格式化会显示成几万年后的日期
     const ms: number = this.group.timeKey();
-    return ms > 0 ? formatTimeText(ms, Date.now()) : '';
+    return formatChatListTime(ms, Date.now());
   }
 
   /** 未读数角标文案：超过 99 折成 99+。 */
@@ -125,7 +126,12 @@ export struct ChatConversationRow {
           } else {
             this.PreviewText()
           }
-          if (this.group.unread > 0) {
+          if (this.muted) {
+            SymbolGlyph($r('sys.symbol.bell_slash'))
+              .fontSize(15)
+              .fontColor([AppTheme.TEXT_MUTED])
+              .flexShrink(0)
+          } else if (this.group.unread > 0) {
             Text(this.unreadText())
               .fontSize(11)
               .fontWeight(FontWeight.Medium)

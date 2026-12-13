@@ -73,6 +73,7 @@ import {
   homeTopNavStyleLabel
 } from '../common/appearance/HomeTopNavStyle';
 import { homeTopNavStore } from '../common/appearance/HomeTopNavStore';
+import { homeFollowTabStore } from '../common/appearance/HomeFollowTabStore';
 import { HomeNavigationPart, homeNavigationHideStore } from '../common/appearance/HomeNavigationHideStore';
 import { imageLoadStore } from '../common/appearance/ImageLoadStore';
 import {
@@ -141,9 +142,10 @@ const ALL_FORUM_TABS_STYLES: ForumTabsStyle[] = [
   ForumTabsStyle.STICKY,
   ForumTabsStyle.CAPSULE,
   ForumTabsStyle.BAR_CAPSULE,
-  ForumTabsStyle.FLOATING
+  ForumTabsStyle.FLOATING,
+  ForumTabsStyle.BOTTOM_GLASS
 ];
-const FORUM_TABS_STYLE_LABELS: string[] = ['经典', '胶囊', '长胶囊', '悬浮'];
+const FORUM_TABS_STYLE_LABELS: string[] = ['经典', '胶囊', '长胶囊', '悬浮', '底栏玻璃'];
 
 function forumTabsStyleLabel(style: ForumTabsStyle): string {
   const idx: number = ALL_FORUM_TABS_STYLES.indexOf(style);
@@ -340,11 +342,13 @@ struct SettingsPage {
       smartReach: this.smartReach.enabled,
       homeComposeSmartReach: this.smartReach.homeComposeEnabled,
       homeComposeVisible: this.smartReach.homeComposeVisible,
+      homeFollowTabVisible: homeFollowTabStore.visible,
       forumRefreshVisible: this.smartReach.forumRefreshVisible,
       followRecentVisible: followLayoutStore.showRecentForums,
       imageMenuSmartReach: this.smartReach.imageMenuEnabled,
       imageMenuLongPress: this.smartReach.imageMenuLongPress,
       forumTabsSmartReach: this.smartReach.forumTabsEnabled,
+      forumSortSmartReach: this.smartReach.forumSortEnabled,
       forumTitlePillEnabled: this.smartReach.forumTitlePillEnabled,
       forumTabsStyle: this.smartReach.forumTabsStyle,
       forumTabsStyleLabel: forumTabsStyleLabel(this.smartReach.forumTabsStyle),
@@ -941,6 +945,11 @@ struct SettingsPage {
         .catch((error: Error): void => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
       return;
     }
+    if (entry.action === 'home_follow_tab_visible') {
+      this.layoutPreviewScene = 0;
+      void homeFollowTabStore.setVisible(checked, context);
+      return;
+    }
     if (entry.action === 'forum_refresh_visible') {
       this.layoutPreviewScene = 1;
       this.smartReach.setForumRefreshVisible(checked, context)
@@ -953,6 +962,11 @@ struct SettingsPage {
     }
     if (entry.action === 'forum_tabs_smart_reach') {
       this.smartReach.setForumTabsEnabled(checked, context)
+        .catch((error: Error): void => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
+      return;
+    }
+    if (entry.action === 'forum_sort_smart_reach') {
+      this.smartReach.setForumSortEnabled(checked, context)
         .catch((error: Error): void => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
       return;
     }
@@ -1644,6 +1658,8 @@ struct SettingsPage {
     } else if (this.pane === SettingsPane.NAVIGATION_LAYOUT) {
       this.SaveErrorLine(homeTopNavStore.saveError, '重试保存',
         (context: common.UIAbilityContext): void => { void homeTopNavStore.retrySave(context); });
+      this.SaveErrorLine(homeFollowTabStore.saveError, '重试保存',
+        (context: common.UIAbilityContext): void => { void homeFollowTabStore.retrySave(context); });
       this.SaveErrorLine(threadActionBarStore.saveError, '重试保存',
         (context: common.UIAbilityContext): void => { void threadActionBarStore.retrySave(context); });
       this.SaveErrorLine(threadDetailStyleStore.saveError, '重试保存',
@@ -2325,7 +2341,7 @@ struct SettingsPage {
     SettingsCard({
       content: (): void => {
         this.CategoryRows(SettingsPane.NAVIGATION_LAYOUT, [
-          'forum_title_pill', 'home_compose_visible', 'forum_refresh_visible', 'follow_recent_visible'
+          'forum_title_pill', 'home_compose_visible', 'home_follow_tab_visible', 'forum_refresh_visible', 'follow_recent_visible'
         ])
       }
     })
@@ -2347,7 +2363,7 @@ struct SettingsPage {
           .strokeWidth(0.5)
           .margin({ left: SettingsLayout.ROW_PAD_L })
         this.CategoryRows(SettingsPane.GENERAL,
-          ['home_compose_smart_reach', 'forum_tabs_smart_reach', 'image_menu_smart_reach'])
+          ['home_compose_smart_reach', 'forum_tabs_smart_reach', 'forum_sort_smart_reach', 'image_menu_smart_reach'])
       }
       .width('100%')
       .transition(motionDisclosureTransition())

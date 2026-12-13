@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { smartReachStore, SmartReachStore } from '../common/appearance/SmartReachStore';
 import { HoldingSession, holdingSide, clampFloating, positionRatio } from '../model/SmartReach';
 import { MotionHoldingSource } from '../common/appearance/MotionHoldingSource';
+import { imageFadeTransition } from './ImageTransition';
 
 /** 仅胶囊区域接收手势；长按后拖动，松手吸边，位置独立保存。 */
 @ComponentV2
@@ -12,6 +13,8 @@ export struct ImageMenuPosition {
   @Param capsuleHeight: number = 200;
   @Param bottomInset: number = 28;
   @Param busy: boolean = false;
+  @Param contentOpacity: number = 1;
+  @Param interactive: boolean = true;
   @BuilderParam content: () => void = this.Empty;
   @Local prefs: SmartReachStore = smartReachStore;
   @Local x: number = 12;
@@ -75,6 +78,9 @@ export struct ImageMenuPosition {
     Stack() { this.content() }
       .width(48).height(this.capsuleHeight)
       .position({ x: this.x, y: this.y })
+      .opacity(this.contentOpacity)
+      .hitTestBehavior(this.interactive ? HitTestMode.Default : HitTestMode.None)
+      .transition(imageFadeTransition())
       .onTouch((event: TouchEvent): void => {
         event.stopPropagation();
         if (event.type === TouchType.Down) { this.pressed = true; this.cancel(); }

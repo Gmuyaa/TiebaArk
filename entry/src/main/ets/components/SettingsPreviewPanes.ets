@@ -712,6 +712,35 @@ export struct SettingsLayoutStage {
         .border({ width: 0.5, color: AppTheme.DIVIDER })
         .shadow({ radius: 10, color: '#22000000', offsetX: 0, offsetY: 2 })
         .position({ right: 12, bottom: 12 })
+      } else if (smartReachStore.forumTabsStyle === ForumTabsStyle.BOTTOM_GLASS) {
+        Row({ space: 6 }) {
+          Row() {
+            Text('回复').fontSize(10).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
+          }
+          .width(30)
+          .height(30)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .borderRadius(15)
+          .backgroundColor(AppTheme.CARD)
+          .border({ width: 0.5, color: AppTheme.DIVIDER })
+          .shadow({ radius: 8, color: '#22000000', offsetX: 0, offsetY: 2 })
+
+          Row({ space: 4 }) {
+            Text('最新').fontSize(11).fontWeight(FontWeight.Bold).fontColor(AppTheme.ACCENT_DARK)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 }).borderRadius(12).backgroundColor(AppTheme.ACCENT_LIGHT)
+            Text('热门').fontSize(11).fontColor(AppTheme.TEXT_MAIN).padding({ left: 4, right: 4 })
+            Text('精华').fontSize(11).fontColor(AppTheme.TEXT_MAIN).padding({ left: 4, right: 4 })
+            SymbolGlyph($r('sys.symbol.chevron_up')).fontSize(11).maxFontScale(1).fontColor([AppTheme.TEXT_SUB])
+          }
+          .height(30)
+          .padding({ left: 4, right: 8 })
+          .borderRadius(15)
+          .backgroundColor(AppTheme.CARD)
+          .border({ width: 0.5, color: AppTheme.DIVIDER })
+          .shadow({ radius: 8, color: '#22000000', offsetX: 0, offsetY: 2 })
+        }
+        .position({ right: 10, bottom: 10 })
       }
     }
     .width('100%')

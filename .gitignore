@@ -1,4 +1,3 @@
-# 构建产物与依赖
 /node_modules
 /oh_modules
 /local.properties
@@ -12,45 +11,58 @@
 **/.test
 /.appanalyzer
 
-# 构建缓存与本地会话工作区
-/.cache/
-/.agents/
+# 根目录下以 _ 开头的临时取证文件
+/_*
+
+# 本机开发辅助产物：界面对比截图、图标预览与探针输出
+/.dev-artifacts/
+# IDE 插件的本机数据
+/.codegenie/
+
+# 旧截图、设备输出与日志
+/docs/screenshots/
+/docs/evidence/
+/docs/device-out/
+/docs/test-*.txt
+/docs/test-*.log
+# 探针产物截图（脚本保留，产物不入库）
+/tools/device/out/
 
 # 本机签名材料
 *.p12
 *.cer
 *.csr
+
+# 本机文档、参考资料、项目规范与图标原图，不随源码上传
+/docs/
+/references/
+/AGENTS.md
+/贴吧.png
+
+# 根构建配置含本机签名；共享 build-profile.example.json5
+/build-profile.json5
+/tools/verify/result.json
 *.p7b
 *.jks
 *.keystore
-
-# 安装包（Release 附件单独上传，不进入源码历史）
 *.hap
 *.hsp
 *.app
 
-# 根构建配置含本机签名；共享使用 build-profile.example.json5
-/build-profile.json5
-
-# 本机开发辅助产物
-/.dev-artifacts/
-/.codegenie/
-/_*
-
-# 本机文档、参考资料与项目规范，仅保留在本机
-/docs/
-/references/
-/AGENTS.md
-/BUILDING.md
-/贴吧.png
-
-# 发布暂存与临时取证
-/release-staging/
-/tools/device/out/
-/tools/verify/result.json
-/Typora_Hook_Log.txt
+# 本机 APK 分析工具、旧临时目录、编辑器日志与发布暂存目录
 /.local-apk-tools/
 /.tmp-jadx-avatar/
 /tmp-jadx-avatar/
+/Typora_Hook_Log.txt
+/release-staging/
 **/__pycache__/
 *.pyc
+
+# 本机构建指南，不随源码上传
+/BUILDING.md
+
+# 构建缓存与本机会话工作区（worktree 在 .agents/worktrees 下）
+/.cache/
+/.agents/
+# 本机 NTFS ACL 权限恢复备份与报告
+/.acl-recovery/

@@ -2588,13 +2588,12 @@ export struct ImageViewer {
         this.PageBadge(this.effectiveImageUrls().length)
       }
       // 常显小胶囊只接住自身触摸；长图右侧定位条显示期间自动淡出避让。
+      // 通用属性收进组件内部，避免 ArkUI 为自定义组件套上底部居中的包裹节点，把 .position() 顶出屏幕。
       if (this.exportOpen && !this.menuHidden && !smartReachStore.imageMenuLongPress) {
         ImageMenuPosition({ viewportWidth: this.viewerWidth, viewportHeight: this.viewerHeight,
           capsuleHeight: superResolutionStore.enabled ? 200 : 162, bottomInset: this.bottomSafeVp,
-          busy: this.exportBusy.length > 0, content: (): void => { this.ExportSheet() } })
-          .opacity(this.chromeOpacity * this.minimapMenuOpacity)
-          .hitTestBehavior(this.longMinimapActive ? HitTestMode.None : HitTestMode.Default)
-          .transition(imageFadeTransition())
+          busy: this.exportBusy.length > 0, contentOpacity: this.chromeOpacity * this.minimapMenuOpacity,
+          interactive: !this.longMinimapActive, content: (): void => { this.ExportSheet() } })
       }
       if (smartReachStore.imageMenuLongPress && this.menuRevealed) {
         this.BottomExportSheet()

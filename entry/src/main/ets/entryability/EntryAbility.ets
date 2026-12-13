@@ -17,6 +17,7 @@ import { threadActionBarStore } from '../common/appearance/ThreadActionBarStore'
 import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
 import { threadDetailStyleStore } from '../common/appearance/ThreadDetailStyleStore';
 import { homeTopNavStore } from '../common/appearance/HomeTopNavStore';
+import { homeFollowTabStore } from '../common/appearance/HomeFollowTabStore';
 import { splashAnimationStore } from '../common/appearance/SplashAnimationStore';
 import { homeNavigationHideStore } from '../common/appearance/HomeNavigationHideStore';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
@@ -94,6 +95,7 @@ export default class EntryAbility extends UIAbility {
     followLayoutStore.load(this.context).catch(() => {});
     signStrategyStore.load(this.context).catch(() => {});
     homeTopNavStore.load(this.context).catch(() => {});
+    homeFollowTabStore.load(this.context).catch(() => {});
     splashAnimationStore.load(this.context);
     homeNavigationHideStore.load(this.context).catch(() => {});
 

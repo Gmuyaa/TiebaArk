@@ -15,7 +15,7 @@ import {
 } from '../utils/BrowseHistory';
 import { forgetCachedForumAvatar, getForumAvatarId, putForumAvatar } from '../model/ForumAvatarStore';
 import { backfillForumAvatars, ForumAvatarBackfillPlan, ForumAvatarNeed } from '../utils/ForumAvatarBackfill';
-import { formatTimeText } from '../model/TimeText';
+import { formatFeedTime } from '../model/TimeFormatter';
 import { noteContentDeleted } from './ContentDeletionRevision';
 
 
@@ -505,7 +505,7 @@ export class MyListVM {
         row.forumAvatar = item.forumAvatar;
         row.coverUrl = item.coverUrl;
         row.coverIsGif = item.coverIsGif;
-        row.meta = item.timeMs > 0 ? formatRelativeTime(item.timeMs) : '';
+        row.meta = formatFeedTime(item.timeMs, Date.now());
         /*
          * 旧记录（加 `isDeleted` 字段之前存的）没有这个标记，但当时若帖子已不在，标题也是空的
          * → 这里补判一次，让老数据也能灰显。
@@ -761,7 +761,7 @@ export class MyListVM {
       row.forumName = it.forumName;
       if (isThread) {
         row.forumId = it.forumId;
-        row.postedTime = formatTimeText(it.createTimeMs, Date.now());
+        row.postedTime = formatFeedTime(it.createTimeMs, Date.now());
         row.images = it.images;
         row.originImages = it.originImages;
         row.agreeCount = it.agreeNum;
@@ -775,8 +775,9 @@ export class MyListVM {
       if (isThread && it.replyNum > 0) {
         parts.push(`${it.replyNum} 回复`);
       }
-      if (it.createTimeMs > 0) {
-        parts.push(formatRelativeTime(it.createTimeMs));
+      const timeText: string = formatFeedTime(it.createTimeMs, Date.now());
+      if (timeText.length > 0) {
+        parts.push(timeText);
       }
       row.meta = parts.join('  ');
       row.hideFromProfile = isThread && it.hideFromProfile;
@@ -784,29 +785,4 @@ export class MyListVM {
     }
     return out;
   }
-}
-
-/**
- * 相对时间：今天 → `HH:MM`，昨天 → `昨天`，更早 → `M-D`。只做展示用，**不参与排序**
- * （列表顺序以服务端为准）。
- */
-function formatRelativeTime(timeMs: number): string {
-  const now: Date = new Date();
-  const then: Date = new Date(timeMs);
-  const sameDay: boolean = now.getFullYear() === then.getFullYear()
-    && now.getMonth() === then.getMonth()
-    && now.getDate() === then.getDate();
-  if (sameDay) {
-    const hh: string = `${then.getHours()}`.padStart(2, '0');
-    const mm: string = `${then.getMinutes()}`.padStart(2, '0');
-    return `${hh}:${mm}`;
-  }
-  const yesterday: Date = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-  const isYesterday: boolean = yesterday.getFullYear() === then.getFullYear()
-    && yesterday.getMonth() === then.getMonth()
-    && yesterday.getDate() === then.getDate();
-  if (isYesterday) {
-    return '昨天';
-  }
-  return `${then.getMonth() + 1}-${then.getDate()}`;
 }

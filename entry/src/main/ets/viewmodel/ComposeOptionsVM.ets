@@ -9,7 +9,9 @@ import { FollowForumItem } from '../model/FollowForum';
 import { getForumAvatar } from '../model/ForumAvatarStore';
 import { ForumSearchItem } from '../model/ForumSearch';
 import { HotTopicItem } from '../model/HotTopic';
+import { TiebaDevice } from '../net/TiebaParams';
 import { BrowseItem, loadBrowseHistory } from '../utils/BrowseHistory';
+import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { cachedForumId, readFollowForumsShared } from './ForumReadCache';
 
 export class ComposeForumOption {
@@ -89,12 +91,14 @@ export class ComposeOptionsVM {
   private topicEpoch: number = 0;
   private searchPage: number = 0;
   private api: TiebaApi = new TiebaApi();
+  private context: common.UIAbilityContext | undefined = undefined;
 
   dispose(): void {
     this.alive = false; this.forumEpoch++; this.searchEpoch++; this.topicEpoch++;
   }
 
   async loadForums(context: common.UIAbilityContext): Promise<void> {
+    this.context = context;
     if (!this.alive) { return; }
     const epoch: number = ++this.forumEpoch;
     const owner: string = authSession.sessionKey();
@@ -144,7 +148,10 @@ export class ComposeOptionsVM {
     const page: number = next ? this.searchPage + 1 : 1;
     this.searchLoading = true; this.searchError = ''; this.searched = true;
     try {
-      const response = await this.api.searchForums(query, page, 30);
+      const device: TiebaDevice = this.context !== undefined
+        ? await DeviceIdentity.ensure(this.context) : new TiebaDevice();
+      if (!this.alive || epoch !== this.searchEpoch) { return; }
+      const response = await this.api.searchForums(device, authSession.session(), query, page);
       if (!this.alive || epoch !== this.searchEpoch) { return; }
       if (!response.ok) { this.searchError = response.describeFailure(); return; }
       if (response.data.page !== page) { this.searchError = '搜索页码不匹配，请重试'; return; }

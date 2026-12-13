@@ -15,8 +15,10 @@ import {
 } from '../common/appearance/HomeTopNavStyle';
 import { HomeChannelPills } from './HomeChannelPills';
 import { GlassCircleButton } from './GlassCircleButton';
+import { homeFollowTabStore } from '../common/appearance/HomeFollowTabStore';
 
-const CHANNEL_LABELS: string[] = ['关注', '推荐', '热榜'];
+const ALL_CHANNEL_LABELS: string[] = ['关注', '推荐', '热榜'];
+const NO_FOLLOW_CHANNEL_LABELS: string[] = ['推荐', '热榜'];
 
 /** 玻璃容器 / 独立搜索按钮高度 */
 const CONTAINER_H: number = 48;
@@ -172,7 +174,7 @@ export struct HomeTopNav {
       measured + ISLAND_SLOT_BREATH * 2, 32 * scale + ISLAND_SLOT_BREATH * 2);
     const viewport: number = this.islandContentW();
     if (viewport <= 0) { return minimum; }
-    return Math.max(minimum, viewport / 3);
+    return Math.max(minimum, viewport / this.channelLabels().length);
   }
 
   /** 岛内选中底左沿（相对频道组左沿）：槽位左沿 + 槽位内空隙 */
@@ -190,9 +192,16 @@ export struct HomeTopNav {
     }));
   }
 
+  private channelLabels(): string[] {
+    return homeFollowTabStore.visible ? ALL_CHANNEL_LABELS : NO_FOLLOW_CHANNEL_LABELS;
+  }
+
   private selectedIndex(): number {
-    const index: number = CHANNEL_LABELS.indexOf(this.selectedChannel);
-    return index < 0 ? 1 : index;
+    const labels: string[] = this.channelLabels();
+    const index: number = labels.indexOf(this.selectedChannel);
+    if (index >= 0) { return index; }
+    const recommendIndex: number = labels.indexOf('推荐');
+    return recommendIndex >= 0 ? recommendIndex : 0;
   }
 
   private channelWidth(index: number): number {
@@ -213,9 +222,14 @@ export struct HomeTopNav {
     return this.channelWidth(0) + this.channelWidth(1) + this.itemGap() * 2;
   }
 
-  /** 频道组总宽（三个频道 + 两个间距） */
+  /** 频道组总宽（所有频道 + 间距） */
   private stripWidth(): number {
-    return this.channelWidth(0) + this.channelWidth(1) + this.channelWidth(2) + this.itemGap() * 2;
+    const count: number = this.channelLabels().length;
+    let total: number = 0;
+    for (let i: number = 0; i < count; i++) {
+      total += this.channelWidth(i);
+    }
+    return total + this.itemGap() * Math.max(0, count - 1);
   }
 
   private selectedX(): number {
@@ -256,7 +270,7 @@ export struct HomeTopNav {
   @Builder
   ChannelItems() {
     Row({ space: this.itemGap() }) {
-      ForEach(CHANNEL_LABELS, (label: string, index: number) => {
+      ForEach(this.channelLabels(), (label: string, index: number) => {
         Row() {
           Text(label)
             .fontSize(this.style === HomeTopNavStyle.LIGHT_LABELS ? 18 : 16)
@@ -492,8 +506,7 @@ export struct HomeTopNav {
   }
 
   private selectedChannelIndex(): number {
-    const idx: number = CHANNEL_LABELS.indexOf(this.selectedChannel);
-    return idx >= 0 ? idx : 1;
+    return this.selectedIndex();
   }
 
   /** 1. 杂志大字号排版（Editorial）：当前频道放大为粗体大标题，右侧圆形搜索 */
@@ -501,7 +514,7 @@ export struct HomeTopNav {
   EditorialContent() {
     Row() {
       Row({ space: 18 }) {
-        ForEach(CHANNEL_LABELS, (label: string) => {
+        ForEach(this.channelLabels(), (label: string) => {
           Text(label)
             .fontSize(this.selectedChannel === label ? 26 : 16)
             .fontWeight(this.selectedChannel === label ? FontWeight.Bold : FontWeight.Medium)
@@ -535,7 +548,7 @@ export struct HomeTopNav {
   @Builder
   ChannelDropdownMenu() {
     Menu() {
-      ForEach(CHANNEL_LABELS, (label: string) => {
+      ForEach(this.channelLabels(), (label: string) => {
         MenuItem({
           content: label,
           symbolEndIcon: this.selectedChannel === label ? undefined : undefined
@@ -603,16 +616,16 @@ export struct HomeTopNav {
 
       Stack({ alignContent: Alignment.Start }) {
         Row()
-          .width((pillWidth - 8) / 3)
+          .width((pillWidth - 8) / this.channelLabels().length)
           .height(30)
           .borderRadius(15)
           .backgroundColor(AppTheme.ACCENT_LIGHT)
-          .translate({ x: this.selectedChannelIndex() * ((pillWidth - 8) / 3), y: 0 })
+          .translate({ x: this.selectedChannelIndex() * ((pillWidth - 8) / this.channelLabels().length), y: 0 })
           .animation(motionConfig.responsiveParam())
           .hitTestBehavior(HitTestMode.None)
 
         Row() {
-          ForEach(CHANNEL_LABELS, (label: string) => {
+          ForEach(this.channelLabels(), (label: string) => {
             Row() {
               Text(label)
                 .fontSize(13.5)

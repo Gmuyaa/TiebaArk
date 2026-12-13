@@ -31,6 +31,7 @@ import { HomeComposeButton } from '../components/HomeComposeButton';
 import { smartReachStore, SmartReachStore } from '../common/appearance/SmartReachStore';
 import { WindowBreakpoint, windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import { MyListPage } from './MyListPage';
+import { MyLikedPage } from './MyLikedPage';
 import { HotTopicPage } from './HotTopicPage';
 import { UserPage } from './UserPage';
 import { ProfileEditPage } from './ProfileEditPage';
@@ -38,8 +39,9 @@ import { DirectoryPage } from './DirectoryPage';
 import { ForumMemberPage } from './ForumMemberPage';
 import { NotifyListPage } from './NotifyListPage';
 import { ChatPage } from './ChatPage';
+import { ChatSettingsPage } from './ChatSettingsPage';
 import {
-  AppRoute, ChatPageParams, ComposePageParams, ForumPageParams, HotTopicParams, MyListParams, NavigationService,
+  AppRoute, ChatPageParams, ChatSettingsParams, ComposePageParams, ForumPageParams, HotTopicParams, MyListParams, NavigationService,
   NotifyListParams, ProfileEditParams, SearchResultParams, ThreadDetailParams, UserPageParams, DirectoryPageParams,
   ForumMemberPageParams
 } from '../navigation/AppNavigation';
@@ -1353,6 +1355,8 @@ struct Index {
       VideoFeedPage()
     } else if (name === AppRoute.MY_LIST_PAGE) {
       MyListPage({ routeParams: pageInfos as MyListParams })
+    } else if (name === AppRoute.MY_LIKED_PAGE) {
+      MyLikedPage()
     } else if (name === AppRoute.HOT_TOPIC_PAGE) {
       HotTopicPage({ routeParams: pageInfos as HotTopicParams })
     } else if (name === AppRoute.FORUM_MEMBER_PAGE) {
@@ -1361,6 +1365,8 @@ struct Index {
       NotifyListPage({ routeParams: pageInfos as NotifyListParams })
     } else if (name === AppRoute.CHAT_PAGE) {
       ChatPage({ routeParams: pageInfos as ChatPageParams })
+    } else if (name === AppRoute.CHAT_SETTINGS_PAGE) {
+      ChatSettingsPage({ routeParams: pageInfos as ChatSettingsParams })
     }
   }
 

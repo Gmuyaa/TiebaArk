@@ -454,7 +454,6 @@ export struct ThreadPreviewCard {
 
     }.width('100%').alignItems(HorizontalAlign.Start)
       .padding({ left: this.sidePadding(), right: this.sidePadding() })
-      .onClick(() => { this.onOpenThread(); })
   }
 
   build() {
@@ -462,7 +461,7 @@ export struct ThreadPreviewCard {
       this.Content()
       this.ForumSourcePill()
       Row() {
-        Row({ space: 18 }) {
+        Row({ space: 10 }) {
           PostLikeButton({
             liked: threadLikeStore.liked(this.tid),
             count: threadLikeStore.displayCount(this.tid, this.agreeCount),
@@ -504,5 +503,6 @@ export struct ThreadPreviewCard {
       .border(visualThemeStore.isPaper ? { width: { bottom: 0.5 }, color: AppTheme.DIVIDER } : { width: 0 })
       // 受光端：只声明"可以被照亮"，光源在发帖按钮上。
       .visualEffect(this.cardVisualEffect())
+      .onClick(() => { this.onOpenThread(); })
   }
 }

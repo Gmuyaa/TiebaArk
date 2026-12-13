@@ -53,4 +53,40 @@ export class FloorDataSource implements IDataSource {
       }
     }
   }
+
+  /** 单点局部插入：仅通知该位置新增一项，严禁整表 reload。 */
+  insertAt(index: number, item: PostItem): number {
+    const clamped: number = Math.max(0, Math.min(index, this.items.length));
+    this.items.splice(clamped, 0, item);
+    for (let i = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataAdd(clamped);
+    }
+    return clamped;
+  }
+
+  /** 按 pid 单点移除：仅通知该位置删除一项，避免重刷整表。 */
+  removeByPid(pid: number): number {
+    const idx: number = this.items.findIndex((item: PostItem): boolean => item.pid === pid);
+    if (idx < 0) {
+      return -1;
+    }
+    this.items.splice(idx, 1);
+    for (let i = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataDelete(idx);
+    }
+    return idx;
+  }
+
+  /** 按 pid 单点更新：替换该位置数据并仅通知该项重绘。 */
+  replaceByPid(pid: number, item: PostItem): number {
+    const idx: number = this.items.findIndex((row: PostItem): boolean => row.pid === pid);
+    if (idx < 0) {
+      return -1;
+    }
+    this.items[idx] = item;
+    for (let i = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataChange(idx);
+    }
+    return idx;
+  }
 }

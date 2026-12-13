@@ -9,8 +9,6 @@ import { AgreeState } from '../viewmodel/AgreeActionVM';
 import { AppTheme, DetailTheme } from '../theme/Theme';
 import { COMMENT_NICKNAME_SIZE } from '../common/appearance/PostTypography';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
-import { motionConfig, motionLikeBounceEffect } from '../common/appearance/MotionPolicy';
-import { haptics } from '../common/appearance/Haptics';
 import { AvatarComponent } from './AvatarComponent';
 import { ThreadAuthorBadge } from './ThreadAuthorBadge';
 import { ForumLevelBadge } from './ForumLevelBadge';
@@ -36,45 +34,9 @@ export struct AnchorReplyCard {
   @BuilderParam bodyBuilder: () => void = this.emptyBody;
   @Event onToggleLike: () => void = (): void => {};
   @Event onReply: () => void = (): void => {};
-  @Local private likeEffectTrigger: number = 0;
 
   @Builder
   emptyBody() {
-  }
-
-  @Builder
-  TopRightLike() {
-    Row({ space: 4 }) {
-      SymbolGlyph(this.agreeState.liked() ? $r('sys.symbol.hand_thumbsup_fill')
-        : $r('sys.symbol.hand_thumbsup'))
-        .fontSize(17)
-        .fontColor([this.agreeState.liked() ? DetailTheme.ACCENT : DetailTheme.COMMENT_ACTION])
-        .symbolEffect(motionLikeBounceEffect(), this.likeEffectTrigger)
-      if (this.agreeState.displayCount() > 0) {
-        Text(`${this.agreeState.displayCount()}`)
-          .fontSize(12)
-          .fontColor(this.agreeState.liked() ? DetailTheme.ACCENT : DetailTheme.COMMENT_ACTION)
-          .fontFeature('"tnum" 1')
-          .contentTransition(motionConfig.numericTransition(`${this.agreeState.displayCount()}`))
-      }
-    }
-    .alignItems(VerticalAlign.Center)
-    .justifyContent(FlexAlign.End)
-    .constraintSize({ minWidth: 36, minHeight: 30 })
-    .padding({ left: 6, right: 2 })
-    .responseRegion({ x: -6, y: -6, width: '100%', height: 42 })
-    .borderRadius(8)
-    .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
-    .flexShrink(0)
-    .accessibilityGroup(true)
-    .accessibilityText(this.agreeState.liked() ? '取消点赞' : '点赞')
-    .onClick(() => {
-      haptics.tapLight();
-      if (!this.agreeState.liked()) {
-        this.likeEffectTrigger++;
-      }
-      this.onToggleLike();
-    })
   }
 
   @Builder
@@ -130,7 +92,6 @@ export struct AnchorReplyCard {
             .alignItems(VerticalAlign.Center)
 
             CommentMetadata({
-              floor: this.item.floor,
               timeText: this.item.timeText,
               ipLocation: this.item.author.ipLocation
             })
@@ -138,7 +99,13 @@ export struct AnchorReplyCard {
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
 
-          this.TopRightLike()
+          if (this.item.floor > 0) {
+            Text(`${this.item.floor}楼`)
+              .fontSize(12)
+              .fontFeature('"tnum" 1')
+              .fontColor(DetailTheme.COMMENT_META)
+              .flexShrink(0)
+          }
         }
         .width('100%')
         .alignItems(VerticalAlign.Top)
@@ -149,6 +116,16 @@ export struct AnchorReplyCard {
         .width('100%')
         .margin({ top: 9 })
         .onClick(() => { this.onReply(); })
+
+        ReplyMetaBar({
+          floor: this.item.floor,
+          showFloor: false,
+          showReply: true,
+          agreeState: this.agreeState,
+          onToggleLike: this.onToggleLike,
+          onReply: this.onReply
+        })
+          .margin({ top: 10 })
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)

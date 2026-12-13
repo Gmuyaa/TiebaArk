@@ -11,6 +11,8 @@ import { RefreshSpinner, FORUM_REFRESH_OFFSET } from '../components/RefreshSpinn
 import { ForumIdentity, FORUM_AVATAR_FRAME_SIZE, FORUM_IDENTITY_INTRO_GAP, FORUM_IDENTITY_INTRO_HEIGHT, FORUM_IDENTITY_TITLE_TOP } from '../components/ForumIdentity';
 import { ForumRefreshButton } from '../components/ForumRefreshButton';
 import { FloatingForumTabs } from '../components/FloatingForumTabs';
+import { ForumBottomGlassNav } from '../components/ForumBottomGlassNav';
+import { BottomFadeScrim, BottomScrimSurface } from '../components/BottomFadeScrim';
 import { ForumAvatarImage, forumAvatarRadius } from '../components/ForumAvatarImage';
 import { ForumTitlePill } from '../components/ForumTitlePill';
 import { formatForumCount } from '../model/UserProfile';
@@ -29,7 +31,7 @@ import { HdsNavDestination, hdsEffect } from '@kit.UIDesignKit';
 import { ForumTab, ThreadBrief, threadBriefIdentity } from '../model/ThreadList';
 import { ThreadBriefDataSource } from '../model/ThreadBriefDataSource';
 import { feedImageInfo } from '../model/HomeFeedPresentation';
-import { formatTimeText } from '../model/TimeText';
+import { formatFeedTime } from '../model/TimeFormatter';
 import { ThreadListVM } from '../viewmodel/ThreadListVM';
 import { acquireForumPageState, ForumPageState } from '../viewmodel/ForumPageStore';
 import { clearFirstPageRead, markFirstPageRead } from '../viewmodel/ForumStateStore';
@@ -66,6 +68,7 @@ import { cachedStatusBarVp, readStatusBarVp } from '../utils/SafeArea';
 import { ForumPageParams, NavigationService, SearchResultParams } from '../navigation/AppNavigation';
 import { forumDefaultTabStore } from '../common/appearance/ForumDefaultTabStore';
 import { smartReachStore, SmartReachStore, ForumTabsStyle } from '../common/appearance/SmartReachStore';
+import { homeNavigationHideStore, HomeNavigationHideStore } from '../common/appearance/HomeNavigationHideStore';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 
 class ForumTabFrameCallback extends FrameCallback {
@@ -142,6 +145,13 @@ export struct ForumPage {
   @Local forumSearchSlotWidth: number = 40;
   @Local restorePending: boolean = false;
   @Local pinnedExpanded: boolean = false;
+  /** 方案 B 底部全部分区流式面板是否展开（用于返回键拦截与底栏锁定）。 */
+  @Local bottomPartitionPanelOpen: boolean = false;
+  /** 方案 B 底部双件套是否因向下浏览自动隐藏。 */
+  @Local bottomGlassBarHidden: boolean = false;
+  private navScrollDirection: number = 0;
+  private navScrollDistance: number = 0;
+  private navSuppressScrollUntil: number = 0;
   /**
    * 状态栏高度（vp）。窗口全屏布局下页面从 y=0 起排，Hero 的内容要自己让出这一段，否则返回键压在状态栏上
    * （既重叠又点不到，状态栏会吃掉那片触摸）。封面仍从 y=0 铺起，工具栏内容整体下移。
@@ -159,6 +169,7 @@ export struct ForumPage {
   /** 顶栏背板完全盖住吧头像后为 true：英雄区头像退出、顶栏头像进场（共享元素转场）。 */
   @Local identityCovered: boolean = false;
   @Local categoryPrefs: SmartReachStore = smartReachStore;
+  @Local navHidePrefs: HomeNavigationHideStore = homeNavigationHideStore;
   @Local feedCardPrefs: FeedCardStyleStore = feedCardStyleStore;
   @Local private containerSize: Size = { width: 0, height: 0 };
   @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
@@ -303,6 +314,7 @@ export struct ForumPage {
       if (this.active) { this.adjacentTabsReady = true; }
     }, 450);
     this.categoryPrefs.load(this.hostContext());
+    void this.navHidePrefs.load(this.hostContext());
 
     let name: string = '';
     if (this.routeParams !== undefined && this.routeParams.forumName !== undefined) {
@@ -542,7 +554,12 @@ export struct ForumPage {
       return;
     }
     const distance: number = this.heroHeight() - FORUM_TOOLBAR_HEIGHT;
-    this.contentScrollOffset = Math.max(0, offset);
+    const clampedOffset: number = Math.max(0, offset);
+    if (this.categoryPrefs.forumTabsBottomGlass && (clampedOffset <= 12 || this.bottomPartitionPanelOpen || this.forumSearchExpanded)) {
+      if (this.bottomGlassBarHidden) { this.bottomGlassBarHidden = false; }
+      this.navScrollDistance = 0;
+    }
+    this.contentScrollOffset = clampedOffset;
     this.categoriesAtTop = offset <= 2;
     // 贴住工具栏下沿即切换材质底带；长胶囊模式包含上提段，避免未到位提前切材质。
     const dockOffset: number = this.contentTopOffset() + (this.barCapsuleTabs() ? FORUM_TAB_STICKY_DOCK_LIFT : 0);
@@ -722,6 +739,37 @@ export struct ForumPage {
 
           // Viewer 覆盖已有控件，避免关图重建材质与重播刷新按钮入场动画。
           if (this.forumName.length > 0 && this.vm.loadedOnce) {
+            if (this.categoryPrefs.forumTabsBottomGlass) {
+              BottomFadeScrim({
+                scrimHeight: 104,
+                scrimOpacity: !(this.forumSearchExpanded || this.pageTransitioning) && !this.bottomBarScrollHidden() ? 1 : 0,
+                surfaceMode: BottomScrimSurface.PAGE
+              })
+                .animation(motionConfig.standardParam())
+                .zIndex(18)
+              ForumBottomGlassNav({
+                tabs: this.vm.tabs,
+                selectedId: this.displaySelectedTabId(),
+                currentSort: this.vm.currentSort(),
+                sortEnabled: !this.vm.loading && !this.vm.switchingTab && !this.vm.isLoadingMore && this.vm.hasPostOrder(),
+                selectionEnabled: !this.vm.loading || this.vm.switchingTab,
+                viewportWidth: this.viewportWidth,
+                barHidden: this.bottomBarScrollHidden(),
+                active: this.pageVisible && this.viewerUrls.length === 0 && !this.forumSearchExpanded,
+                visible: !(this.forumSearchExpanded || this.pageTransitioning),
+                panelOpen: this.bottomPartitionPanelOpen,
+                onPanelOpenChange: (open: boolean): void => {
+                  this.bottomPartitionPanelOpen = open;
+                  if (open) { this.bottomGlassBarHidden = false; }
+                },
+                onSelectTab: (tab: ForumTab, index: number): void => {
+                  void this.selectForumTab(tab, index);
+                },
+                onToggleSort: (): void => {
+                  void this.toggleBottomPostOrder();
+                }
+              })
+            }
             if (this.categoryPrefs.forumTabsFloating) {
             FloatingForumTabs({ tabs: this.vm.tabs, selectedId: this.displaySelectedTabId(),
               viewportWidth: this.viewportWidth, viewportHeight: this.viewportHeight,
@@ -794,6 +842,10 @@ export struct ForumPage {
           this.viewerUrls = [];
           this.viewerIndex = 0;
         });
+        return true;
+      }
+      if (this.bottomPartitionPanelOpen) {
+        this.bottomPartitionPanelOpen = false;
         return true;
       }
       if (!this.forumSearchExpanded) { return false; }
@@ -946,8 +998,87 @@ export struct ForumPage {
   private showClassicToolbarBg(): boolean {
     return !this.categoryPrefs.forumTitlePillEnabled
       && this.classicStickyTabs()
-      && !this.categoryPrefs.forumTabsFloating
+      && !this.categoryPrefs.forumTabsDetached
       && this.tabsDocked;
+  }
+
+  private topScrimRgb(): string {
+    const isDark: boolean = themeModeStore.isDark;
+    if (visualThemeStore.isPaper) {
+      return isDark ? '202522' : 'F3EEE4';
+    }
+    return isDark ? '000000' : 'F2F2F7';
+  }
+
+  private topBarScrollHidden(): boolean {
+    return this.categoryPrefs.forumTabsBottomGlass
+      && this.bottomGlassBarHidden
+      && this.navHidePrefs.hideTopNavigation
+      && !this.forumSearchExpanded
+      && !this.bottomPartitionPanelOpen;
+  }
+
+  private bottomBarScrollHidden(): boolean {
+    return this.categoryPrefs.forumTabsBottomGlass
+      && this.bottomGlassBarHidden
+      && this.navHidePrefs.hideBottomNavigation
+      && !this.bottomPartitionPanelOpen;
+  }
+
+  /** 与首页 `ForumListView.trackStatusBarScroll` 保持一致的滚动隐藏力度（下滑 24vp 隐藏、上滑 16vp 恢复、240ms 防抖）。 */
+  private trackForumNavScroll(tabId: number, scrollOffset: number, scrollState: ScrollState): void {
+    if (!this.categoryPrefs.forumTabsBottomGlass || tabId !== this.activeTabId() ||
+      scrollState === ScrollState.Idle || Date.now() < this.navSuppressScrollUntil ||
+      !Number.isFinite(scrollOffset) || scrollOffset === 0) {
+      return;
+    }
+    if (this.bottomPartitionPanelOpen || this.forumSearchExpanded || this.contentScrollOffset <= 12) {
+      this.navScrollDistance = 0;
+      if (this.bottomGlassBarHidden) { this.bottomGlassBarHidden = false; }
+      return;
+    }
+    const direction: number = scrollOffset > 0 ? 1 : -1;
+    if (direction !== this.navScrollDirection) {
+      this.navScrollDirection = direction;
+      this.navScrollDistance = 0;
+    }
+    this.navScrollDistance += Math.abs(scrollOffset);
+    if (this.navScrollDistance < (direction > 0 ? 24 : 16)) {
+      return;
+    }
+    this.navScrollDistance = 0;
+    const nextHidden: boolean = direction > 0;
+    if (this.bottomGlassBarHidden !== nextHidden) {
+      this.navSuppressScrollUntil = Date.now() + 240;
+      this.bottomGlassBarHidden = nextHidden;
+    }
+  }
+
+  @Builder
+  TopFadeScrim() {
+    Column()
+      .width('100%')
+      .height(this.statusBarH + FORUM_TOOLBAR_HEIGHT + 16)
+      .linearGradient({
+        direction: GradientDirection.Bottom,
+        colors: [
+          [`#FF${this.topScrimRgb()}`, 0.0],
+          [`#D9${this.topScrimRgb()}`, 0.42],
+          [`#66${this.topScrimRgb()}`, 0.76],
+          [`#00${this.topScrimRgb()}`, 1.0]
+        ]
+      })
+      .opacity(this.identityCovered && !this.topBarScrollHidden() ? 1 : 0)
+      .animation(motionConfig.fadeParam(200, 120))
+      .hitTestBehavior(HitTestMode.None)
+      .accessibilityLevel('no')
+  }
+
+  private scrollToTopSmooth(): void {
+    try {
+      this.activeScroller().scrollTo({ xOffset: 0, yOffset: 0, animation: !motionConfig.isOff });
+    } catch (_err) {}
+    this.bottomGlassBarHidden = false;
   }
 
   @Builder
@@ -972,7 +1103,13 @@ export struct ForumPage {
                     pillHeight: FORUM_TOOLBAR_BUTTON_SIZE,
                     showAvatar: this.identityCovered,
                     avatarTransitionId: 'forum-avatar',
-                    onTap: (): void => { this.openForumDirectory('forum'); }
+                    onTap: (): void => {
+                      if (this.categoryPrefs.forumTabsBottomGlass) {
+                        this.scrollToTopSmooth();
+                      } else {
+                        this.openForumDirectory('forum');
+                      }
+                    }
                   })
                 }
                 .width('100%')
@@ -1438,7 +1575,7 @@ export struct ForumPage {
   }
 
   private forumHeaderHeight(): number {
-    if (this.categoryPrefs.forumTabsFloating) { return 0; }
+    if (this.categoryPrefs.forumTabsDetached) { return 0; }
     if (this.classicStickyTabs()) { return FORUM_TAB_CLASSIC_ROW_HEIGHT; }
     return this.barCapsuleTabs() ? FORUM_TAB_STICKY_ROW_HEIGHT : FORUM_TAB_ROW_HEIGHT;
   }
@@ -1555,6 +1692,20 @@ export struct ForumPage {
       .height(this.forumHeaderHeight())
       .clip(this.classicStickyTabs())
   }
+  private async toggleBottomPostOrder(): Promise<void> {
+    const nextSort: number = this.vm.currentSort() === 1 ? 0 : 1;
+    const label: string = nextSort === 1 ? '按最新发布排序' : '按最新回复排序';
+    const success: boolean = await this.vm.changeSort(this.hostContext(), nextSort);
+    if (success) {
+      this.scrollToTopSmooth();
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: label, duration: 1500 });
+      } catch (_) {}
+    } else if (this.vm.errorText.length > 0) {
+      try { this.getUIContext().getPromptAction().showToast({ message: this.vm.errorText, duration: 1800 }); } catch (_) {}
+    }
+  }
+
   private async changePostOrder(sort: number): Promise<void> {
     const success: boolean = await this.vm.changeSort(this.hostContext(), sort);
     if (success) {
@@ -1688,7 +1839,7 @@ export struct ForumPage {
           Row().width('100%').height(this.forumHeaderHeight())
         }
         .id(tab.id === this.activeTabId() ? 'forum-tabs-slot' : `forum-tabs-slot-${tab.id}`)
-        if (tab.supportsPostOrder || tab.isHelp) {
+        if ((tab.supportsPostOrder && !this.categoryPrefs.forumTabsBottomGlass) || tab.isHelp) {
           ListItem() {
             this.PostOrderBar()
           }
@@ -1856,8 +2007,9 @@ export struct ForumPage {
     .onAppear(() => {
       this.alignTabScrollerOnAppear(tab.id);
     })
-    .onDidScroll(() => {
+    .onDidScroll((scrollOffset: number, scrollState: ScrollState) => {
       this.syncTabsSticky(tab.id);
+      this.trackForumNavScroll(tab.id, scrollOffset, scrollState);
     })
     .onReachEnd(() => {
       if (tab.id === this.activeTabId()) {
@@ -1876,7 +2028,7 @@ export struct ForumPage {
     Stack({ alignContent: Alignment.TopStart }) {
       Stack({ alignContent: Alignment.TopStart }) {
         this.ForumHeroBackdrop()
-        if (!this.categoryPrefs.forumTabsFloating) {
+        if (!this.categoryPrefs.forumTabsDetached) {
           Column()
             .width('100%')
             .height(LayoutPolicy.matchParent)
@@ -1952,7 +2104,7 @@ export struct ForumPage {
         direction: GradientDirection.Bottom
       })
       // 分类行悬浮层：跟着内容上滑，到工具栏下沿停住（等价原来的吸顶，但底色/接缝完全可控）。
-      if (!this.categoryPrefs.forumTabsFloating) {
+      if (!this.categoryPrefs.forumTabsDetached) {
         Column() {
           this.ForumTabs()
         }
@@ -1968,6 +2120,9 @@ export struct ForumPage {
         .accessibilityGroup(true)
         .accessibilityText('吧分类栏')
       }
+      if (this.categoryPrefs.forumTabsBottomGlass && !this.forumSearchExpanded) {
+        this.TopFadeScrim()
+      }
       if (this.forumSearchExpanded || this.forumSearchProgress > 0.01) {
         Column()
           .width('100%')
@@ -1980,7 +2135,14 @@ export struct ForumPage {
             this.closeForumSearch();
           })
       }
-      this.ForumToolbar()
+      Column() {
+        this.ForumToolbar()
+      }
+      .width('100%')
+      .translate({ y: this.topBarScrollHidden() ? -(this.statusBarH + FORUM_TOOLBAR_HEIGHT + 16) : 0 })
+      .opacity(this.topBarScrollHidden() ? 0 : 1)
+      .animation(motionConfig.standardParam())
+      .hitTestBehavior(this.topBarScrollHidden() ? HitTestMode.None : HitTestMode.Transparent)
     }
     .width('100%').height(LayoutPolicy.matchParent)
   }
@@ -2103,7 +2265,7 @@ export struct ForumPage {
         ? hdsEffect.PointLightIlluminatedType.BORDER
         : hdsEffect.PointLightIlluminatedType.NONE,
       authorName: item.authorName, authorAvatar: item.authorAvatar,
-      postedTime: formatTimeText(item.postedMs, Date.now()), title: item.title,
+      postedTime: formatFeedTime(item.postedMs, Date.now()), title: item.title,
       sectionLabel: item.isHelp ? '' : item.tabName, summary: item.summary,
       images: item.images.length > 0 ? item.images : (item.coverImage.length > 0 ? [item.coverImage] : []),
       isTop: item.isTop, isGood: item.isGood, isHelp: item.isHelp,

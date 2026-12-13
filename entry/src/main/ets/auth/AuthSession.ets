@@ -115,11 +115,13 @@ export class AuthSession {
     if (this.deviceContext !== undefined) {
       const device: TiebaDevice = await DeviceIdentity.ensure(this.deviceContext);
       /*
-       * 传 **portrait**（不是 uid）：`json_userinfo.data.open_uid` **不是贴吧 uid**，拿它去查
-       * 只会得到一个空壳 user（社交计数全 0）。服务端靠 `friend_uid_portrait` 才定位到本人。
+       * 定位参数分两档（2026-12-09 真机实测）：真实 uid 走 `1 = uid` 才回成长经验
+       * （score/target_score/tmoney），头像 hash 走 `16` 只回 level_id。
+       * `stableForumUid` 是历次 pb 响应里确认过的 `User.id`（不是 `json_userinfo.open_uid`），
+       * 因此可以直接当 uid 用；它为空（首次登录/未验证）时才靠 portrait 先确认身份。
        */
       const self: UserProfileInfo | undefined =
-        await this.api.fetchSelfProfile(session, device, base.portrait);
+        await this.api.fetchSelfProfile(session, device, base.portrait, this.stableForumUid);
       if (self !== undefined) {
         socialLoaded = true;
         merged = mergeProfile(base, self);

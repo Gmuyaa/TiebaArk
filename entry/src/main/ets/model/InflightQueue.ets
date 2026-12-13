@@ -30,6 +30,16 @@ export class InflightQueue<T> {
     return this.queue.splice(index, 1)[0];
   }
 
+  /** 从队尾取出最后一个匹配项（LIFO），用于优先处理最新滚入视野的卡片。 */
+  takeLastWhere(match: (item: T) => boolean): T | undefined {
+    for (let i: number = this.queue.length - 1; i >= 0; i--) {
+      if (match(this.queue[i])) {
+        return this.queue.splice(i, 1)[0];
+      }
+    }
+    return undefined;
+  }
+
   takeFirst(): T | undefined { return this.queue.shift(); }
 
   /**

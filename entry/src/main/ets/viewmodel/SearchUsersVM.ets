@@ -1,5 +1,6 @@
 import { TiebaApi } from '../api/TiebaApi';
 import { UserSearchItem } from '../model/UserSearch';
+import { TiebaSession } from '../net/TiebaParams';
 
 /** 公开搜人独立状态；按需加载，改词/退出后的迟到响应无效。 */
 @ObservedV2
@@ -16,10 +17,12 @@ export class SearchUsersVM {
   private epoch: number = 0;
   private disposed: boolean = false;
   private api: TiebaApi = new TiebaApi();
+  private session: TiebaSession | undefined = undefined;
 
-  reset(word: string): void {
+  reset(word: string, session?: TiebaSession): void {
     this.epoch++;
     this.word = word.trim();
+    this.session = session;
     this.items = []; this.page = 0; this.loaded = false;
     this.loading = false; this.loadingMore = false; this.hasMore = false;
     this.error = ''; this.pagingError = '';
@@ -49,7 +52,9 @@ export class SearchUsersVM {
 
   private async fetch(page: number, epoch: number): Promise<void> {
     try {
-      const response = await this.api.searchUsers(this.word, page, 20);
+      const response = this.session !== undefined
+        ? await this.api.searchUsers(this.word, page, 20, this.session)
+        : await this.api.searchUsers(this.word, page, 20);
       if (!this.current(epoch)) { return; }
       if (!response.ok) { this.fail(page, response.describeFailure()); return; }
       if (response.data.page !== page) { this.fail(page, '返回页码不一致，请重试'); return; }

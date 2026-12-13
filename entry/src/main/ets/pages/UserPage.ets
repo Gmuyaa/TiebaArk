@@ -8,6 +8,9 @@ import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpi
 import { FollowButton } from '../components/FollowButton';
 import { ForumActionButton } from '../components/ForumActionButton';
 import { GlassBackButton } from '../components/GlassBackButton';
+import { MaterialTabs } from '../components/MaterialTabs';
+import { MaterialSlot } from '../common/material/MaterialConfig';
+import { materialManager } from '../common/material/MaterialManager';
 import { UserGrowthBadge } from '../components/UserGrowthBadge';
 import { FollowChanges, followChanges } from '../viewmodel/FollowActionVM';
 /** 官方公开个人主页：资料、社交列表、帖子/回复/关注的吧，沿用鸿蒙共享导航。 */
@@ -24,7 +27,7 @@ import { ImageLoadStore, imageLoadStore } from '../common/appearance/ImageLoadSt
 import { ImageViewer } from '../components/ImageViewer';
 import { ImageTransitionSource, closeImageTransition, imageLayerRetentionTransition } from '../components/ImageTransition';
 import { ThreadCardActionsVM } from '../viewmodel/ThreadCardActionsVM';
-import { formatTimeText } from '../model/TimeText';
+import { formatFeedTime } from '../model/TimeFormatter';
 import { UserPostItem, userReplyKey } from '../model/MyContent';
 import { ListDataSource } from '../model/ListDataSource';
 import { profilePortrait } from '../model/PageDirectory';
@@ -51,6 +54,8 @@ import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
  *  用 44 占位会让视觉底边离行底 6vp，右排按钮与头像底边就对不齐。 */
 const PROFILE_ACTION_LAYOUT_H: number = 32;
 const USER_NAV_BAR_HEIGHT: number = 52;
+const USER_TAB_BAR_HEIGHT: number = 40;
+const USER_TAB_TOP_PADDING: number = 4;
 
 @ComponentV2
 export struct UserPage {
@@ -60,6 +65,10 @@ export struct UserPage {
   private outerScroller: Scroller = new Scroller();
   private tabSwiperController: SwiperController = new SwiperController();
   @Local tabBarInnerWidth: number = 0;
+  @Local private tabBarOuterWidth: number = 0;
+  @Local private outerScrollOffset: number = 0;
+  @Local private profileHeaderHeight: number = 0;
+  @Local private tabsDocked: boolean = false;
   @Local private pageViewportH: number = 700;
   @Local private pageViewportW: number = 360;
   private initialSwiperIndex: number = 0;
@@ -165,6 +174,31 @@ export struct UserPage {
   }
   private headerHeight(): number {
     return this.statusBarH + USER_NAV_BAR_HEIGHT;
+  }
+
+  private tabBarRowHeight(): number {
+    return USER_TAB_BAR_HEIGHT + USER_TAB_TOP_PADDING + (this.isFullBleed() ? 6 : 12);
+  }
+
+  private tabsOverlayY(): number {
+    const base: number = this.headerHeight();
+    return Math.max(base, base + this.profileHeaderHeight - this.outerScrollOffset);
+  }
+
+  private syncTabsSticky(): void {
+    let offset: number = 0;
+    try {
+      offset = Math.max(0, this.outerScroller.currentOffset().yOffset);
+    } catch (_err) {
+      return;
+    }
+    if (Math.abs(offset - this.outerScrollOffset) > 0.5) {
+      this.outerScrollOffset = offset;
+    }
+    const docked: boolean = this.profileHeaderHeight > 0 && offset >= this.profileHeaderHeight - 0.5;
+    if (docked !== this.tabsDocked) {
+      this.tabsDocked = docked;
+    }
   }
 
   private selectProfileTab(targetTab: number): void {
@@ -313,53 +347,103 @@ export struct UserPage {
   }
 
   @Builder
-  CapsuleTabBar() {
+  CapsuleTabContent() {
     Row() {
-      Row() {
-        Stack({ alignContent: Alignment.Start }) {
-          if (this.tabBarInnerWidth > 0) {
-            Row()
-              .width(this.tabBarInnerWidth / 2)
-              .height(32)
-              .borderRadius(16)
-              .backgroundColor(themeModeStore.isDark ? '#2B3548' : AppTheme.ACCENT_LIGHT)
-              .translate({ x: this.tabSwipeProgress * (this.tabBarInnerWidth / 2) })
-              .animation(this.isSwipingTab ? { duration: 0 } : motionConfig.responsiveParam())
-          }
-          Row() {
-            this.CapsuleTabItem('帖子', 0)
-            this.CapsuleTabItem('关注的吧', 2)
-          }
-          .width('100%')
-          .height(32)
-          .alignItems(VerticalAlign.Center)
+      Stack({ alignContent: Alignment.Start }) {
+        if (this.tabBarInnerWidth > 0) {
+          Row()
+            .width(this.tabBarInnerWidth / 2)
+            .height(32)
+            .borderRadius(16)
+            .backgroundColor(themeModeStore.isDark ? '#2B3548' : AppTheme.ACCENT_LIGHT)
+            .translate({ x: this.tabSwipeProgress * (this.tabBarInnerWidth / 2) })
+            .animation(this.isSwipingTab ? { duration: 0 } : motionConfig.responsiveParam())
+        }
+        Row() {
+          this.CapsuleTabItem('帖子', 0)
+          this.CapsuleTabItem('关注的吧', 2)
         }
         .width('100%')
         .height(32)
-        .onAreaChange((_old: Area, area: Area): void => {
-          const w: number = Number(area.width);
-          if (w > 0 && Math.abs(w - this.tabBarInnerWidth) > 0.5) {
-            this.tabBarInnerWidth = w;
-          }
-        })
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
-      .height(40)
-      .padding(4)
-      .borderRadius(20)
-      .backgroundColor(themeModeStore.isDark ? '#18181B' : AppTheme.CARD)
-      .border({
-        width: 0.5,
-        color: themeModeStore.isDark ? '#24FFFFFF' : AppTheme.DIVIDER
+      .height(32)
+      .onAreaChange((_old: Area, area: Area): void => {
+        const w: number = Number(area.width);
+        if (w > 0 && Math.abs(w - this.tabBarInnerWidth) > 0.5) {
+          this.tabBarInnerWidth = w;
+        }
       })
-      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
+    .height(USER_TAB_BAR_HEIGHT)
+    .padding(4)
+    .borderRadius(USER_TAB_BAR_HEIGHT / 2)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  CapsuleTabMaterialBody() {
+    if (materialManager.useArkUI) {
+      Row() {
+        this.CapsuleTabContent()
+      }
+      .width(this.tabBarOuterWidth)
+      .height(USER_TAB_BAR_HEIGHT)
+      .borderRadius(USER_TAB_BAR_HEIGHT / 2)
+      .backgroundColor(Color.Transparent)
+      .systemMaterial(materialManager.officialOf(MaterialSlot.BOTTOM_FLOATING_BAR, true, true))
+    } else {
+      this.CapsuleTabContent()
+    }
+  }
+
+  @Builder
+  CapsuleTabBar() {
+    Row() {
+      if (this.tabsDocked && this.tabBarOuterWidth > 0) {
+        MaterialTabs({
+          slot: MaterialSlot.BOTTOM_FLOATING_BAR,
+          barHeight: USER_TAB_BAR_HEIGHT,
+          barWidth: this.tabBarOuterWidth,
+          applyShadow: true,
+          componentMaterial: true,
+          barContent: (): void => { this.CapsuleTabMaterialBody(); }
+        })
+          .width(this.tabBarOuterWidth)
+          .height(USER_TAB_BAR_HEIGHT)
+          .borderRadius(USER_TAB_BAR_HEIGHT / 2)
+          .clip(false)
+      } else {
+        Row() {
+          this.CapsuleTabContent()
+        }
+        .width('100%')
+        .height(USER_TAB_BAR_HEIGHT)
+        .borderRadius(USER_TAB_BAR_HEIGHT / 2)
+        .backgroundColor(themeModeStore.isDark ? '#18181B' : AppTheme.CARD)
+        .border({
+          width: 0.5,
+          color: themeModeStore.isDark ? '#24FFFFFF' : AppTheme.DIVIDER
+        })
+      }
+    }
+    .width('100%')
+    .height(this.tabBarRowHeight())
     .padding({
       left: ThreadCardLayout.CARD_OUTER_MARGIN,
       right: ThreadCardLayout.CARD_OUTER_MARGIN,
-      top: 4,
+      top: USER_TAB_TOP_PADDING,
       bottom: this.isFullBleed() ? 6 : 12
+    })
+    .alignItems(VerticalAlign.Center)
+    .clip(false)
+    .onAreaChange((_old: Area, area: Area): void => {
+      const inner: number = Math.max(0, Number(area.width) - ThreadCardLayout.CARD_OUTER_MARGIN * 2);
+      if (inner > 0 && Math.abs(inner - this.tabBarOuterWidth) > 0.5) {
+        this.tabBarOuterWidth = inner;
+      }
     })
   }
 
@@ -408,16 +492,30 @@ export struct UserPage {
                   .height(this.headerHeight())
                   .accessibilityLevel('no')
                   .hitTestBehavior(HitTestMode.None)
-                this.ProfileCard()
-                if (this.vm.profileError.length > 0) {
-                  Row() {
-                    PageState({ compact: true, title: '读取失败', message: this.vm.profileError, actionLabel: '重试',
-                      onAction: (): void => { void this.vm.refresh(this.context()); } })
+                Column() {
+                  this.ProfileCard()
+                  if (this.vm.profileError.length > 0) {
+                    Row() {
+                      PageState({ compact: true, title: '读取失败', message: this.vm.profileError, actionLabel: '重试',
+                        onAction: (): void => { void this.vm.refresh(this.context()); } })
+                    }
+                    .width('100%')
+                    .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN, bottom: 10 })
                   }
-                  .width('100%')
-                  .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN, bottom: 10 })
                 }
-                this.CapsuleTabBar()
+                .width('100%')
+                .onAreaChange((_old: Area, area: Area): void => {
+                  const h: number = Number(area.height);
+                  if (h > 0 && Math.abs(h - this.profileHeaderHeight) > 0.5) {
+                    this.profileHeaderHeight = h;
+                    this.syncTabsSticky();
+                  }
+                })
+                Row()
+                  .width('100%')
+                  .height(this.tabBarRowHeight())
+                  .accessibilityLevel('no')
+                  .hitTestBehavior(HitTestMode.None)
 
                 Swiper(this.tabSwiperController) {
                   List({ space: 0 }) {
@@ -527,7 +625,7 @@ export struct UserPage {
                 }
                 .index(this.initialSwiperIndex)
                 .width('100%')
-                .height(Math.max(360, this.pageViewportH - this.headerHeight() - 56))
+                .height(Math.max(360, this.pageViewportH))
                 .indicator(false)
                 .loop(false)
                 .duration(motionConfig.duration(280))
@@ -567,6 +665,7 @@ export struct UserPage {
             .alignSelf(ItemAlign.Center)
             .scrollBar(BarState.Off)
             .edgeEffect(motionConfig.edgeEffect())
+            .onDidScroll((): void => { this.syncTabsSticky(); })
           }.refreshOffset(PULL_REFRESH_OFFSET)
           .onStateChange((state: RefreshStatus) => {
             this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
@@ -606,6 +705,20 @@ export struct UserPage {
         .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {
           if (isVisible && ratio > 0) { avatarTrace('page-visible', 0, 'page=user'); }
         })
+        if (this.profileHeaderHeight > 0) {
+          Row() {
+            Column() {
+              this.CapsuleTabBar()
+            }
+            .width('100%')
+            .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .position({ x: 0, y: this.tabsOverlayY() })
+          .hitTestBehavior(HitTestMode.Default)
+          .clip(false)
+        }
         if (this.viewerImages.length > 0) {
           ImageViewer({ imageUrl: this.viewerImages[this.viewerIndex], imageUrls: this.viewerImages,
             images: this.viewerItems, initialIndex: this.viewerIndex,
@@ -747,7 +860,7 @@ export struct UserPage {
       authorName: item.authorName || this.name(),
       authorAvatar: item.authorPortrait.length > 0 ? portraitUrl(item.authorPortrait) : this.avatarUrl(),
       forumName: item.forumName, forumAvatar: this.vm.postForumAvatars.get(item.forumId) || '',
-      postedTime: formatTimeText(item.createTimeMs, Date.now()),
+      postedTime: formatFeedTime(item.createTimeMs, Date.now()),
       title: item.title, summary: item.content, contentPieces: item.pieces,
       onActivateContent: (piece: ContentPiece): void => { openContentPiece(piece, this.getUIContext()); },
       agreeCount: item.agreeNum, replyCount: item.replyNum, shareCount: item.shareNum,

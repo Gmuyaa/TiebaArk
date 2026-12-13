@@ -15,6 +15,10 @@ import { ProtoReader, WireType } from '../proto/ProtoWire';
 
 /** 会话组类型：6 = 私信会话（其余类型暂不展示）。 */
 export const GROUP_TYPE_PRIVATE: number = 6;
+/** 官方会话组（`OFFICIAL_CHAT`）：与私信隔离存放，不进私信列表。 */
+export const GROUP_TYPE_OFFICIAL: number = 30;
+/** 系统通知组（`GROUP_TYPE_NOTIFY`）：承载 `msgType=10` 聚合通知。 */
+export const GROUP_TYPE_NOTIFY: number = 8;
 /** 消息类型：1 = 文本，22 = 已读回执（content 是 JSON），其余暂按占位文本展示。 */
 export const MSG_TYPE_TEXT: number = 1;
 export const MSG_TYPE_IMAGE: number = 2;
@@ -155,6 +159,20 @@ export class ChatMessage {
   /** 秒级时间戳已换算为毫秒。 */
   createTimeMs: number = 0;
   sendState: ChatSendState = 'sent';
+  /** 归属组类型：由 `GroupMsg.groupInfo` 决定，不取 `MsgInfo.groupId`（官方组该字段实测为 0）。 */
+  groupType: number = 0;
+  /** `MsgInfo.link`(13)：端内或 H5 链接，展示时一律不可点击。 */
+  link: string = '';
+  /** `UserInfo.userType`(15)：4 为官方号（实测官方组消息）。 */
+  userType: number = -1;
+  forumName: string = '';
+  forumIdText: string = '';
+  /** `ImShareThreadInfo`(24) 结构未反编译，只标记存在性，不猜字段。 */
+  hasThread: boolean = false;
+  threadIdText: string = '';
+  /** `ImCommonShareInfo`(28) 的标题与 schema。 */
+  shareTitle: string = '';
+  shareSchema: string = '';
 
   /** 列表与去重键：有 msgId 用 msgId，本地未回执的消息用 recordId。 */
   key(): string {
@@ -689,7 +707,7 @@ export function parseImSync(bytes: Uint8Array, selfUid: bigint): ImSyncResult {
           if (field === 1 && data.wireType === WireType.LENGTH_DELIMITED) {
             out.groups.push(readGroupMsg(data.readMessageView(), selfUid));
           } else if (field === 3 && data.wireType === WireType.LENGTH_DELIMITED) {
-            out.userMessages.push(readMsgInfo(data.readMessageView(), BigInt(0), '', selfUid));
+            out.userMessages.push(readMsgInfo(data.readMessageView(), BigInt(0), '', 0, selfUid));
           } else {
             data.skipField();
           }
@@ -727,7 +745,8 @@ function readGroupMsg(reader: ProtoReader, selfUid: bigint): ImSyncGroup {
       group.lastMsgIdText = info.lastMsgIdText;
       group.lastMsgTimeMs = info.lastMsgTimeMs;
     } else if (tag === 2 && reader.wireType === WireType.LENGTH_DELIMITED) {
-      group.messages.push(readMsgInfo(reader.readMessageView(), group.groupId, group.groupIdText, selfUid));
+      group.messages.push(readMsgInfo(reader.readMessageView(), group.groupId, group.groupIdText, group.groupType,
+        selfUid));
       // 组信息缺 groupId 时，用消息自带的 groupId 补（否则会建出 key 为空的幽灵会话）
       if (group.groupIdText.length === 0 && group.messages.length > 0) {
         const last: ChatMessage = group.messages[group.messages.length - 1];
@@ -745,10 +764,12 @@ function readGroupMsg(reader: ProtoReader, selfUid: bigint): ImSyncGroup {
   return group;
 }
 
-function readMsgInfo(reader: ProtoReader, groupId: bigint, groupIdText: string, selfUid: bigint): ChatMessage {
+function readMsgInfo(reader: ProtoReader, groupId: bigint, groupIdText: string, groupType: number,
+  selfUid: bigint): ChatMessage {
   const msg: ChatMessage = new ChatMessage();
   msg.groupId = groupId;
   msg.groupIdText = groupIdText;
+  msg.groupType = groupType;
   let userId: bigint = BigInt(0);
   while (reader.hasMore()) {
     const tag: number = reader.readTag();
@@ -756,9 +777,12 @@ function readMsgInfo(reader: ProtoReader, groupId: bigint, groupIdText: string, 
       msg.msgId = reader.readInt64();
       msg.msgIdText = msg.msgId.toString();
     } else if (tag === 2 && reader.wireType === WireType.VARINT) {
-      // 每条消息自带 groupId：GroupInfo 缺失时靠它把会话身份补回来
-      msg.groupId = reader.readInt64();
-      msg.groupIdText = msg.groupId.toString();
+      // 消息自带的 groupId 只在 groupInfo 没给身份时才采用：官方组该字段实测为 0，覆盖会把消息挂到 gid=0
+      const ownId: bigint = reader.readInt64();
+      if (msg.groupId <= BigInt(0) && ownId > BigInt(0)) {
+        msg.groupId = ownId;
+        msg.groupIdText = ownId.toString();
+      }
     } else if (tag === 3 && reader.wireType === WireType.VARINT) {
       msg.msgType = reader.readInt32();
     } else if (tag === 4 && reader.wireType === WireType.VARINT) {
@@ -772,10 +796,61 @@ function readMsgInfo(reader: ProtoReader, groupId: bigint, groupIdText: string, 
       msg.recordId = reader.readInt64();
       msg.recordIdText = msg.recordId.toString();
     } else if (tag === 10 && reader.wireType === WireType.LENGTH_DELIMITED) {
-      readPeerFromUserInfo(reader.readMessageView(), msg.peer);
+      const user: ProtoReader = reader.readMessageView();
+      while (user.hasMore()) {
+        const ut: number = user.readTag();
+        if (ut === 1 && user.wireType === WireType.VARINT) {
+          const uid: bigint = user.readInt64();
+          msg.peer.uid = uid;
+          msg.peer.uidText = uid.toString();
+        } else if (ut === 2 && user.wireType === WireType.LENGTH_DELIMITED) {
+          msg.peer.userName = user.readString();
+        } else if (ut === 4 && user.wireType === WireType.LENGTH_DELIMITED) {
+          msg.peer.portrait = user.readString();
+        } else if (ut === 15 && user.wireType === WireType.VARINT) {
+          msg.userType = user.readInt32();
+        } else if (ut === 18 && user.wireType === WireType.LENGTH_DELIMITED) {
+          msg.peer.userNameShow = user.readString();
+        } else {
+          user.skipField();
+        }
+      }
     } else if (tag === 11 && reader.wireType === WireType.VARINT) {
       msg.toUid = reader.readInt64();
       msg.toUidText = msg.toUid.toString();
+    } else if (tag === 13 && reader.wireType === WireType.LENGTH_DELIMITED) {
+      msg.link = reader.readString();
+    } else if (tag === 21 && reader.wireType === WireType.LENGTH_DELIMITED) {
+      const forum: ProtoReader = reader.readMessageView();
+      while (forum.hasMore()) {
+        const ft: number = forum.readTag();
+        if (ft === 1 && forum.wireType === WireType.VARINT) {
+          const fid: bigint = forum.readInt64();
+          msg.forumIdText = fid.toString();
+        } else if (ft === 2 && forum.wireType === WireType.LENGTH_DELIMITED) {
+          msg.forumName = forum.readString();
+        } else {
+          forum.skipField();
+        }
+      }
+    } else if (tag === 24 && reader.wireType === WireType.LENGTH_DELIMITED) {
+      // ImShareThreadInfo 未在反编译产物中，按约定只标记存在性，不猜字段号
+      reader.skipField();
+      msg.hasThread = true;
+    } else if (tag === 27 && reader.wireType === WireType.LENGTH_DELIMITED) {
+      reader.skipField();
+    } else if (tag === 28 && reader.wireType === WireType.LENGTH_DELIMITED) {
+      const share: ProtoReader = reader.readMessageView();
+      while (share.hasMore()) {
+        const st: number = share.readTag();
+        if (st === 3 && share.wireType === WireType.LENGTH_DELIMITED) {
+          msg.shareTitle = share.readString();
+        } else if (st === 5 && share.wireType === WireType.LENGTH_DELIMITED) {
+          msg.shareSchema = share.readString();
+        } else {
+          share.skipField();
+        }
+      }
     } else {
       reader.skipField();
     }

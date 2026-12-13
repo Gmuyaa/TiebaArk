@@ -129,11 +129,12 @@ export struct MessageView {
     this.refreshRevision++; this.refreshing = false; this.overDragLatched = false;
   }
 
-  private async reload(): Promise<void> {
+  private async reload(forceChatReconnect: boolean = false): Promise<void> {
     const revision: number = ++this.refreshRevision;
     try {
       const ctx: common.UIAbilityContext = this.context();
-      await Promise.allSettled([this.unread.refresh(ctx), this.chat.refresh(ctx)]);
+      const reconnectChat: boolean = forceChatReconnect || this.chat.error.length > 0;
+      await Promise.allSettled([this.unread.refresh(ctx), this.chat.refresh(ctx, reconnectChat)]);
     } finally {
       if (revision === this.refreshRevision) { this.refreshing = false; }
     }
@@ -181,12 +182,21 @@ export struct MessageView {
     try {
       const confirm = await this.getUIContext().getPromptAction().showDialog({
         title: '全部标记为已读',
-        message: '将点赞、回复、@我的和粉丝消息全部标记为已读？',
+        message: '将点赞、回复、@我的、粉丝和私信消息全部标记为已读？',
         buttons: [{ text: '取消', color: AppTheme.TEXT_SUB }, { text: '全部已读', color: AppTheme.ACCENT }]
       });
       if (confirm.index !== 1 || revision !== this.viewRevision || !this.active || this.msgTabIndex !== 0 ||
         account !== authSession.sessionKey()) { return; }
-      const message: string = await target.markAllRead(this.context(), account);
+      const ctx: common.UIAbilityContext = this.context();
+      const results = await Promise.all([
+        target.markAllRead(ctx, account),
+        chatStore.markAllRead(ctx)
+      ]);
+      let message: string = results[0];
+      const clearedChats: number = results[1];
+      if (message === '暂无未读消息' && clearedChats > 0) {
+        message = '已将消息全部标记为已读';
+      }
       if (message.length > 0 && this.active && account === authSession.sessionKey()) {
         this.getUIContext().getPromptAction().showToast({ message });
       }
@@ -395,10 +405,8 @@ export struct MessageView {
         if (this.chat.error.length > 0) {
           ListItem() {
             PageState({ compact: true, title: '私信连不上', message: this.chat.error, actionLabel: '重试',
-              onAction: (): void => { void this.reload(); } })
+              onAction: (): void => { void this.chat.refresh(this.context(), true); } })
           }
-        } else if (!this.chat.loaded && this.chat.loading) {
-          ListItem() { PageState({ compact: true, loading: true, message: '正在连接私信…' }) }
         }
 
         ListItem() {
@@ -409,6 +417,7 @@ export struct MessageView {
           ListItem() {
             ChatConversationRow({
               group: group,
+              muted: chatStore.isMuted(group.groupIdText),
               onTap: (): void => {
                 NavigationService.openChat({
                   groupIdText: group.groupIdText,
@@ -420,7 +429,7 @@ export struct MessageView {
             })
           }
           .swipeAction({ end: (): void => { this.swipeEnd(group); }, edgeEffect: SwipeEdgeEffect.Spring })
-        }, (group: ChatGroup) => `${group.groupIdText}:${group.lastMsgIdText}:${group.pinned}:${group.unread}`)
+        }, (group: ChatGroup) => `${group.groupIdText}:${group.lastMsgIdText}:${group.pinned}:${group.unread}:${chatStore.isMuted(group.groupIdText)}`)
 
         if (this.bottomBarOcclusion > 0) {
           ListItem() {

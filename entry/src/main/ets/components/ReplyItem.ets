@@ -4,8 +4,6 @@ import { openUserByIdentity } from '../navigation/UserNavigation';
 import { PostItem, SubPostItem } from '../model/ThreadDetail';
 import { AgreeState } from '../viewmodel/AgreeActionVM';
 import { AppTheme as BrandTheme, DetailTheme } from '../theme/Theme';
-import { motionConfig, motionLikeBounceEffect } from '../common/appearance/MotionPolicy';
-import { haptics } from '../common/appearance/Haptics';
 import { COMMENT_NICKNAME_SIZE } from '../common/appearance/PostTypography';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { AvatarComponent } from './AvatarComponent';
@@ -47,8 +45,10 @@ export struct ReplyItem {
   @Param subErrorText: string = '';
   /** 楼中楼里是否出现过楼主回复 */
   @Param hasAuthorReply: boolean = false;
-  /** 方案 B 一楼一卡模式：独立圆角卡、无正文左缩进、楼层在时间前、点赞在右上角、去底栏操作行、楼中楼脱壳竖导轨。 */
+  /** 方案 B 一楼一卡模式：独立圆角卡、无正文左缩进、楼层在右上角、左下角回复与右下角点赞、楼中楼圆角矩形预览。 */
   @Param cardStyle: boolean = false;
+  /** 本地临时插入评论的入场高亮态，由 VM 在 1800ms 后自动清除。 */
+  @Param isHighlighted: boolean = false;
   @BuilderParam bodyBuilder: () => void = this.emptyBody;
 
   @Event onToggleLike: () => void = (): void => {};
@@ -56,45 +56,17 @@ export struct ReplyItem {
   @Event onOpenSubDetail: () => void = (): void => {};
   @Event onRetrySubPosts: () => void = (): void => {};
   @Event onViewImage: (url: string) => void = (): void => {};
-  @Local private likeEffectTrigger: number = 0;
 
   @Builder
   emptyBody() {
   }
 
-  @Builder
-  TopRightLike() {
-    Row({ space: 4 }) {
-      SymbolGlyph(this.agreeState.liked() ? $r('sys.symbol.hand_thumbsup_fill')
-        : $r('sys.symbol.hand_thumbsup'))
-        .fontSize(17)
-        .fontColor([this.agreeState.liked() ? DetailTheme.ACCENT : DetailTheme.COMMENT_ACTION])
-        .symbolEffect(motionLikeBounceEffect(), this.likeEffectTrigger)
-      if (this.agreeState.displayCount() > 0) {
-        Text(`${this.agreeState.displayCount()}`)
-          .fontSize(12)
-          .fontColor(this.agreeState.liked() ? DetailTheme.ACCENT : DetailTheme.COMMENT_ACTION)
-          .fontFeature('"tnum" 1')
-          .contentTransition(motionConfig.numericTransition(`${this.agreeState.displayCount()}`))
-      }
+  /** 本地临时插入评论优先展示"刚刚"，有真实楼层号时辅以弱化楼层号，降低跳号违和感。 */
+  private displayTimeText(): string {
+    if (!this.item.isLocalInserted) {
+      return this.item.timeText;
     }
-    .alignItems(VerticalAlign.Center)
-    .justifyContent(FlexAlign.End)
-    .constraintSize({ minWidth: 36, minHeight: 30 })
-    .padding({ left: 6, right: 2 })
-    .responseRegion({ x: -6, y: -6, width: '100%', height: 42 })
-    .borderRadius(8)
-    .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
-    .flexShrink(0)
-    .accessibilityGroup(true)
-    .accessibilityText(this.agreeState.liked() ? '取消点赞' : '点赞')
-    .onClick(() => {
-      haptics.tapLight();
-      if (!this.agreeState.liked()) {
-        this.likeEffectTrigger++;
-      }
-      this.onToggleLike();
-    })
+    return this.item.floor > 0 ? `刚刚 · ${this.item.floor}楼` : '刚刚';
   }
 
   /** 有楼中楼数据、正在加载或失败时都显示灰块，避免"有没有楼中楼"在视觉上闪烁 */
@@ -112,7 +84,7 @@ export struct ReplyItem {
   ReplyContent() {
     if (this.cardStyle) {
       Column() {
-        // 卡片顶行：左侧头像 + 昵称/徽章 &「楼层 时间 IP」；右上角点赞按钮。
+        // 卡片顶行：左侧头像 + 昵称/徽章 &「时间 IP」；右上角楼层号。
         Row({ space: 10 }) {
           AvatarComponent({ url: this.item.author.portraitUrl, avatarSize: 34, fallbackName: this.item.author.displayName })
             .onClick(() => { openUserByIdentity(this.item.author.id, this.item.author.portraitUrl, this.item.author.displayName, this.getUIContext()); })
@@ -144,15 +116,20 @@ export struct ReplyItem {
             .alignItems(VerticalAlign.Center)
 
             CommentMetadata({
-              floor: this.item.floor,
-              timeText: this.item.timeText,
+              timeText: this.displayTimeText(),
               ipLocation: this.item.author.ipLocation
             })
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
 
-          this.TopRightLike()
+          if (this.item.floor > 0 && !this.item.isLocalInserted) {
+            Text(`${this.item.floor}楼`)
+              .fontSize(12)
+              .fontFeature('"tnum" 1')
+              .fontColor(DetailTheme.COMMENT_META)
+              .flexShrink(0)
+          }
         }
         .width('100%')
         .alignItems(VerticalAlign.Top)
@@ -164,6 +141,18 @@ export struct ReplyItem {
         .width('100%')
         .margin({ top: 9 })
         .onClick(() => { this.onReply(); })
+
+        // 回复入口、楼主回复标签与点赞（位于预览区上方）。
+        ReplyMetaBar({
+          floor: this.item.floor,
+          showFloor: false,
+          showReply: true,
+          hasAuthorReply: this.hasAuthorReply,
+          agreeState: this.agreeState,
+          onToggleLike: this.onToggleLike,
+          onReply: this.onReply
+        })
+          .margin({ top: BODY_META_GAP })
 
         if (this.shouldShowSubPreview()) {
           SubReplyPreviewBox({
@@ -177,12 +166,11 @@ export struct ReplyItem {
             totalCount: this.subTotalCount,
             loading: this.subLoading,
             errorText: this.subErrorText,
-            attachedRail: true,
             onOpenDetail: this.onOpenSubDetail,
             onRetry: this.onRetrySubPosts,
             onViewImage: this.onViewImage
           })
-            .margin({ top: 10 })
+            .margin({ top: SUB_BOX_GAP })
         }
       }
       .width('100%')
@@ -194,7 +182,8 @@ export struct ReplyItem {
         bottom: ThreadCardLayout.BOTTOM_PADDING
       })
       .borderRadius(ThreadCardLayout.RADIUS)
-      .backgroundColor(BrandTheme.CARD)
+      .backgroundColor(this.isHighlighted ? DetailTheme.ACCENT_LIGHT : BrandTheme.CARD)
+      .animation({ duration: 360, curve: Curve.EaseOut })
     } else {
       Column() {
         // 左右双栏：左栏只有头像；右栏是「用户名行 → 正文 → 底部行 → 灰块」整列。
@@ -232,7 +221,7 @@ export struct ReplyItem {
               .layoutWeight(1)
               .alignItems(VerticalAlign.Center)
 
-              if (this.item.floor > 0) {
+              if (this.item.floor > 0 && !this.item.isLocalInserted) {
                 Text(`${this.item.floor}楼`)
                   .fontSize(12)
                   .fontFeature('"tnum" 1')
@@ -243,7 +232,7 @@ export struct ReplyItem {
             .width('100%')
             .alignItems(VerticalAlign.Center)
 
-            CommentMetadata({ timeText: this.item.timeText, ipLocation: this.item.author.ipLocation })
+            CommentMetadata({ timeText: this.displayTimeText(), ipLocation: this.item.author.ipLocation })
               .margin({ top: 2 })
 
             // 时间与 IP 下方接正文，保留紧凑间距（NAME_BODY_GAP）。
@@ -298,6 +287,8 @@ export struct ReplyItem {
           .margin({ left: 16 + AVATAR_SIZE + AVATAR_GAP, right: 16 })
       }
       .width('100%')
+      .backgroundColor(this.isHighlighted ? DetailTheme.ACCENT_LIGHT : Color.Transparent)
+      .animation({ duration: 360, curve: Curve.EaseOut })
     }
   }
 }

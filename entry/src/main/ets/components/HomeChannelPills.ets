@@ -3,8 +3,10 @@ import { motionConfig } from '../common/appearance/MotionPolicy';
 import { AppTheme } from '../theme/Theme';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
 import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
+import { homeFollowTabStore } from '../common/appearance/HomeFollowTabStore';
 
-const CHANNEL_LABELS: string[] = ['关注', '推荐', '热榜'];
+const ALL_CHANNEL_LABELS: string[] = ['关注', '推荐', '热榜'];
+const NO_FOLLOW_CHANNEL_LABELS: string[] = ['推荐', '热榜'];
 const ROW_H: number = 54;
 const HIT_H: number = 44;
 const SELECTED_H: number = 35;
@@ -39,9 +41,25 @@ export struct HomeChannelPills {
     if (index === 2 && Math.abs(width - this.thirdWidth) > 0.5) { this.thirdWidth = width; }
   }
 
+  private channelLabels(): string[] {
+    return homeFollowTabStore.visible ? ALL_CHANNEL_LABELS : NO_FOLLOW_CHANNEL_LABELS;
+  }
+
   private selectedIndex(): number {
-    const index: number = CHANNEL_LABELS.indexOf(this.selectedChannel);
-    return index < 0 ? 1 : index;
+    const labels: string[] = this.channelLabels();
+    const index: number = labels.indexOf(this.selectedChannel);
+    if (index >= 0) { return index; }
+    const recommendIndex: number = labels.indexOf('推荐');
+    return recommendIndex >= 0 ? recommendIndex : 0;
+  }
+
+  private stripWidth(): number {
+    const count: number = this.channelLabels().length;
+    let total: number = 0;
+    for (let i: number = 0; i < count; i++) {
+      total += this.channelWidth(i);
+    }
+    return total + CHANNEL_GAP * Math.max(0, count - 1);
   }
 
   private selectedX(): number {
@@ -65,7 +83,7 @@ export struct HomeChannelPills {
           .animation(motionConfig.responsiveParam())
 
         Row({ space: CHANNEL_GAP }) {
-          ForEach(CHANNEL_LABELS, (label: string, index: number) => {
+          ForEach(this.channelLabels(), (label: string, index: number) => {
             Row() {
               Text(label)
                 .fontSize(16)
@@ -85,7 +103,7 @@ export struct HomeChannelPills {
         }
         .height(HIT_H)
       }
-      .width(this.channelWidth(0) + this.channelWidth(1) + this.channelWidth(2) + CHANNEL_GAP * 2)
+      .width(this.stripWidth())
       .height(HIT_H)
 
       Blank().layoutWeight(1)

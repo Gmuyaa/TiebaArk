@@ -10,6 +10,7 @@ interface RawSearchUser {
   show_nickname?: string;
   portrait?: string;
   intro?: string;
+  fans_num?: number | string;
   user_growth_level?: number | string;
   growth_level?: number | string;
   level_id?: number | string;
@@ -49,6 +50,8 @@ export class UserSearchItem {
   avatar: string = '';
   name: string = '';
   intro: string = '';
+  /** 粉丝数；接口未返回时为 -1，UI 不展示。 */
+  fansNum: number = -1;
   /** 个人成长等级；接口未返回时为 -1，UI 不展示。 */
   level: number = -1;
 
@@ -132,6 +135,12 @@ export function parseUserSearch(json: string): UserSearchParseResult {
     if (item.portrait.length > 0) { seenPortraits.add(item.portrait); }
     item.avatar = portraitUrl(item.portrait);
     item.intro = cleanText(row.intro);
+    if (row.fans_num !== undefined && row.fans_num !== null && String(row.fans_num).trim().length > 0) {
+      const fans: number = Number(row.fans_num);
+      if (Number.isInteger(fans) && fans >= 0) {
+        item.fansNum = fans;
+      }
+    }
     item.level = parseGrowthLevel(row);
     result.data.items.push(item);
   }

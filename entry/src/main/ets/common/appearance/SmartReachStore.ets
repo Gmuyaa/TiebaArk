@@ -13,7 +13,9 @@ export enum ForumTabsStyle {
   /** 悬浮：可拖动的分类浮层 */
   FLOATING = 2,
   /** 长胶囊：整条大胶囊包裹全部标签 + 滑动选中块，贴顶后换官方材质 */
-  BAR_CAPSULE = 3
+  BAR_CAPSULE = 3,
+  /** 底栏玻璃（方案 B）：单层顶栏 + 底部单侧排序胶囊 + 固定 3 槽动态替换分区胶囊 + 向上流式面板 */
+  BOTTOM_GLASS = 4
 }
 
 @ObservedV2
@@ -32,6 +34,8 @@ export class SmartReachStore {
   @Trace imageXRatio: number = -1;
   @Trace imageYRatio: number = -1;
   @Trace forumTabsEnabled: boolean = true;
+  /** 吧页底栏排序按钮是否跟随智感握姿换边。 */
+  @Trace forumSortEnabled: boolean = true;
   /** 吧页/帖子页顶栏吧名是否以沉浸材质胶囊展示；开启时禁止选择经典分类栏。 */
   @Trace forumTitlePillEnabled: boolean = true;
   /** 分类栏样式：经典 / 胶囊 / 悬浮 / 长胶囊，默认悬浮与旧行为一致。 */
@@ -39,6 +43,14 @@ export class SmartReachStore {
   /** 兼容旧调用点：是否悬浮样式（三选一之后 forumTabsFloating 变成派生值）。 */
   get forumTabsFloating(): boolean {
     return this.forumTabsStyle === ForumTabsStyle.FLOATING;
+  }
+  /** 是否方案 B 底部液态玻璃导航。 */
+  get forumTabsBottomGlass(): boolean {
+    return this.forumTabsStyle === ForumTabsStyle.BOTTOM_GLASS;
+  }
+  /** 分类栏不在列表顶部占位（悬浮或底栏玻璃模式）。 */
+  get forumTabsDetached(): boolean {
+    return this.forumTabsStyle === ForumTabsStyle.FLOATING || this.forumTabsStyle === ForumTabsStyle.BOTTOM_GLASS;
   }
   @Trace xRatio: number = -1;
   @Trace yRatio: number = -1;
@@ -68,11 +80,13 @@ export class SmartReachStore {
       this.enabled = typeof enabled === 'boolean' ? enabled : true;
       const tabsEnabled = store.getSync('forum_tabs_enabled', true);
       this.forumTabsEnabled = typeof tabsEnabled === 'boolean' ? tabsEnabled : true;
+      const sortEnabled = store.getSync('forum_sort_enabled', true);
+      this.forumSortEnabled = typeof sortEnabled === 'boolean' ? sortEnabled : true;
       const titlePill = store.getSync('forum_title_pill_enabled', true);
       this.forumTitlePillEnabled = typeof titlePill === 'boolean' ? titlePill : true;
       // 新字段优先；老数据没有 style 时按旧的 forum_tabs_floating 迁移（true=悬浮，false=胶囊）。
       const tabsStyle = store.getSync('forum_tabs_style', -1);
-      if (typeof tabsStyle === 'number' && tabsStyle >= ForumTabsStyle.STICKY && tabsStyle <= ForumTabsStyle.BAR_CAPSULE) {
+      if (typeof tabsStyle === 'number' && tabsStyle >= ForumTabsStyle.STICKY && tabsStyle <= ForumTabsStyle.BOTTOM_GLASS) {
         this.forumTabsStyle = tabsStyle as ForumTabsStyle;
       } else {
         const tabsFloating = store.getSync('forum_tabs_floating', true);
@@ -134,6 +148,12 @@ export class SmartReachStore {
     await this.save(context);
   }
 
+  async setForumSortEnabled(enabled: boolean, context: common.UIAbilityContext): Promise<void> {
+    if (!this.enabled) { return; }
+    this.forumSortEnabled = enabled;
+    await this.save(context);
+  }
+
   async setForumTitlePillEnabled(enabled: boolean, context: common.UIAbilityContext): Promise<void> {
     this.forumTitlePillEnabled = enabled;
     if (enabled && this.forumTabsStyle === ForumTabsStyle.STICKY) {
@@ -177,6 +197,7 @@ export class SmartReachStore {
     const iy = this.imageYRatio;
     const enabled = this.enabled;
     const tabsEnabled = this.forumTabsEnabled;
+    const sortEnabled = this.forumSortEnabled;
     const titlePill = this.forumTitlePillEnabled;
     const tabsStyle = this.forumTabsStyle;
     const x = this.xRatio;
@@ -196,6 +217,7 @@ export class SmartReachStore {
       await store.put('image_menu_y', iy);
       await store.put('enabled', enabled);
       await store.put('forum_tabs_enabled', tabsEnabled);
+      await store.put('forum_sort_enabled', sortEnabled);
       await store.put('forum_title_pill_enabled', titlePill);
       await store.put('forum_tabs_style', tabsStyle);
       await store.put('refresh_x', x);

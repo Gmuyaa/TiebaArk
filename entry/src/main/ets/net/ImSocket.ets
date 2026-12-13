@@ -22,7 +22,7 @@ const IM_HOST: string = 'im.tieba.baidu.com';
 const IM_PORT: number = 8000;
 /** 扩展协商值来自官方服务端行为（`Sec-WebSocket-Extensions: im_version=2.3`）。 */
 const WS_EXTENSION: string = 'im_version=2.3';
-const REQUEST_TIMEOUT_MS: number = 15000;
+const REQUEST_TIMEOUT_MS: number = 10000;
 const CONNECT_TIMEOUT_MS: number = 12000;
 const MAX_RECONNECT: number = 5;
 
@@ -138,6 +138,9 @@ export class ImSocket {
       item.timer = setTimeout((): void => {
         this.pending.delete(reqId);
         reject(new Error('私信请求超时'));
+        if (this.ws === ws) {
+          void this.reset();
+        }
       }, REQUEST_TIMEOUT_MS);
       this.pending.set(reqId, item);
     });
@@ -145,6 +148,9 @@ export class ImSocket {
       await ws.send(packed);
     } catch (err) {
       this.failPending(reqId, '私信请求发送失败');
+      if (this.ws === ws) {
+        void this.reset();
+      }
       throw new Error('私信请求发送失败');
     }
     return wait;
@@ -154,6 +160,13 @@ export class ImSocket {
     this.closedByUser = true;
     this.keepAlive = false;
     this.clearReconnect();
+    await this.reset();
+  }
+
+  /** 强制断开当前连接并清理半开/僵尸状态，供显式重试或超时恢复使用。 */
+  async resetConnection(): Promise<void> {
+    this.clearReconnect();
+    this.connecting = undefined;
     await this.reset();
   }
 
@@ -235,23 +248,27 @@ export class ImSocket {
 
   private bindHandlers(ws: ImWsTcp, session: TiebaSession): void {
     ws.onMessage = (data: Uint8Array): void => {
+      if (this.ws !== ws) { return; }
       void this.onFrame(data, session);
     };
     ws.onClose = (code: number, reason: string): void => {
-      this.onDisconnected(reason.length > 0 ? `连接已关闭（${code} ${reason}）` : `连接已关闭（${code}）`);
+      this.onDisconnected(ws, reason.length > 0 ? `连接已关闭（${code} ${reason}）` : `连接已关闭（${code}）`);
     };
     ws.onError = (error: Error): void => {
-      this.onDisconnected(`连接出错：${error.message}`);
+      this.onDisconnected(ws, `连接出错：${error.message}`);
     };
   }
 
-  private onDisconnected(message: string): void {
-    if (!this.opened && this.initInfo === undefined) {
-      this.failAll(message);
-      return;
-    }
+  private onDisconnected(ws: ImWsTcp, message: string): void {
+    if (this.ws !== ws) { return; }
+    const wasActive: boolean = this.opened || this.initInfo !== undefined;
+    this.ws = undefined;
     this.opened = false;
+    this.initInfo = undefined;
+    this.keys = new ImSessionKeys();
     this.failAll(message);
+    void ws.close().catch((): void => {});
+    if (!wasActive) { return; }
     hilog.warn(DOMAIN, TAG, 'im disconnected: %{public}s', message);
     if (this.keepAlive && !this.closedByUser) {
       this.scheduleReconnect();

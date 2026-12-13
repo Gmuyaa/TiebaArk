@@ -34,12 +34,13 @@ export class ChatListVM {
     this.unreadTotal = chatStore.totalUnread();
   }
 
-  async refresh(context: common.UIAbilityContext): Promise<void> {
-    if (this.loading) { return; }
+  async refresh(context: common.UIAbilityContext, forceReconnect: boolean = false): Promise<void> {
+    if (this.loading && !forceReconnect) { return; }
     this.loading = true;
+    if (forceReconnect) { this.error = ''; }
     this.connecting = !chatStore.ready();
     try {
-      const failure: string = await chatStore.syncAll(context);
+      const failure: string = await chatStore.syncAll(context, forceReconnect);
       this.error = failure;
       this.pull();
       this.loaded = true;

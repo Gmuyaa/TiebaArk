@@ -67,14 +67,9 @@ export class ChatVM {
     } finally {
       this.loading = false;
     }
-    if (this.error.length === 0 && this.vmHasRealGroup()) {
+    if (this.error.length === 0) {
       void chatStore.markRead(context, groupIdText);
     }
-  }
-
-  private vmHasRealGroup(): boolean {
-    const group: ChatGroup | undefined = chatStore.group(this.groupIdText);
-    return group !== undefined && group.groupId > BigInt(0);
   }
 
   uploadGroupId(): string {

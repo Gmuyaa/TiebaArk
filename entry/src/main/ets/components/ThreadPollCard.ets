@@ -1,5 +1,6 @@
 import { ThreadPollInfo, ThreadPollOption } from '../model/ThreadDetail';
 import { AppTheme } from '../theme/Theme';
+import { formatFullTime } from '../model/TimeFormatter';
 
 @ComponentV2
 export struct ThreadPollCard {
@@ -61,12 +62,8 @@ export struct ThreadPollCard {
     if (this.poll.tips.length > 0) { return this.poll.tips; }
     if (this.poll.isEnded()) { return '投票已截止'; }
     if (this.poll.endTimeSec > 0) {
-      const d: Date = new Date(this.poll.endTimeSec * 1000);
-      const mm: string = String(d.getMonth() + 1).padStart(2, '0');
-      const dd: string = String(d.getDate()).padStart(2, '0');
-      const hh: string = String(d.getHours()).padStart(2, '0');
-      const min: string = String(d.getMinutes()).padStart(2, '0');
-      return `${d.getFullYear()}-${mm}-${dd} ${hh}:${min} 截止`;
+      const endText: string = formatFullTime(this.poll.endTimeSec);
+      return endText.length > 0 ? `${endText} 截止` : '';
     }
     return '';
   }

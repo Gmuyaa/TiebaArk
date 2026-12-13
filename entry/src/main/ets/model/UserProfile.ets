@@ -116,6 +116,8 @@ export class UserProfileInfo {
   levelId: number = 0;
   levelScore: number = 0;
   levelTargetScore: number = 0;
+  /** T 豆余额（`UserGrowth.tmoney`，double）；0 表示未下发。界面暂不展示 */
+  tMoney: number = 0;
   postNum: number = 0;
   threadNum: number = 0;
   totalAgreeNum: number = 0;
@@ -195,6 +197,7 @@ export function parseSelfProfile(jsonText: string): UserProfileInfo {
     out.levelId = toNum(growth.level_id);
     out.levelScore = toNum(growth.score);
     out.levelTargetScore = toNum(growth.target_score);
+    out.tMoney = toNum(growth.tmoney);
   }
   return out;
 }
@@ -242,10 +245,34 @@ const U_SEX: number = 32;
 const U_GENDER: number = 42;
 /** `ip_address`：IP 归属地（省市简称），只在服务端开放时才有值 */
 const U_IP_ADDRESS: number = 127;
-/** `User.UserGrowth`（依据基准 APK `tbclient/UserGrowth.java`：1=level_id, 2=score, 3=target_score） */
+/** `User.UserGrowth`（依据基准 APK `tbclient/UserGrowth.java`：1=level_id, 2=score, 3=target_score, 4=tmoney(DOUBLE), 5=task_info） */
 const GROWTH_LEVEL: number = 1;
 const GROWTH_SCORE: number = 2;
 const GROWTH_TARGET_SCORE: number = 3;
+/** T 豆；wire type 是 fixed64（`Message.Datatype.DOUBLE`），实测 303012 用 `1 uid` 定位时才下发 */
+const GROWTH_TMONEY: number = 4;
+
+/**
+ * fixed64 位型 → double。
+ *
+ * `ProtoReader` 只提供 `readFixed64(): bigint`，而 `UserGrowth.tmoney` 是 DOUBLE（wire type 1）。
+ * 逐段按 IEEE-754 还原，避免为单个字段引入 DataView 依赖。
+ */
+function fixed64ToDouble(bits: bigint): number {
+  const sign: bigint = (bits >> BigInt(63)) & BigInt(1);
+  const exponent: number = Number((bits >> BigInt(52)) & BigInt(0x7ff));
+  const fraction: number = Number(bits & BigInt(0xfffffffffffff));
+  const binary52: number = 4503599627370496;
+  let value: number = 0;
+  if (exponent === 0) {
+    value = (fraction / binary52) * Math.pow(2, -1022);
+  } else if (exponent === 2047) {
+    return fraction === 0 ? Infinity : NaN;
+  } else {
+    value = (1 + fraction / binary52) * Math.pow(2, exponent - 1023);
+  }
+  return sign === BigInt(1) ? -value : value;
+}
 
 /** 读取 `User` 消息并填充 `out`。未知字段一律 `skipField()`，不能读串位。 */
 function readUserMessage(r: ProtoReader, out: UserProfileInfo): void {
@@ -313,6 +340,11 @@ function readUserMessage(r: ProtoReader, out: UserProfileInfo): void {
       // 贴吧号（官方 App「贴吧ID」显示的那串）；未设置时为空串，读掉也要留着
       out.tiebaUid = r.readString();
     } else if (f === U_GROWTH) {
+      /*
+       * 成长等级段。2026-12-09 真机实测（A1/A2/B 三态对照，见 docs/协议/协议证据-用户资料.md）：
+       * 只有 `1 uid` 定位会回 score/target_score/tmoney；`16 friend_uid_portrait` 与 `3 friend_uid`
+       * 都只回 level_id。服务端在 303012 下**从未**下发 task_info(5)，故不解析。
+       */
       const g: ProtoReader = r.readMessageView();
       while (g.hasMore()) {
         const gf: number = g.readTag();
@@ -322,6 +354,8 @@ function readUserMessage(r: ProtoReader, out: UserProfileInfo): void {
           out.levelScore = Number(g.readInt64());
         } else if (gf === GROWTH_TARGET_SCORE) {
           out.levelTargetScore = Number(g.readInt64());
+        } else if (gf === GROWTH_TMONEY) {
+          out.tMoney = fixed64ToDouble(g.readFixed64());
         } else {
           g.skipField();
         }
@@ -458,6 +492,7 @@ export function mergeProfile(primary: UserProfileInfo, fallback: UserProfileInfo
   out.levelScore = primary.levelScore > 0 ? primary.levelScore : fallback.levelScore;
   out.levelTargetScore = primary.levelTargetScore > 0
     ? primary.levelTargetScore : fallback.levelTargetScore;
+  out.tMoney = primary.tMoney > 0 ? primary.tMoney : fallback.tMoney;
   out.postNum = primary.postNum > 0 ? primary.postNum : fallback.postNum;
   out.threadNum = primary.threadNum > 0 ? primary.threadNum : fallback.threadNum;
   out.totalAgreeNum = primary.totalAgreeNum > 0 ? primary.totalAgreeNum : fallback.totalAgreeNum;

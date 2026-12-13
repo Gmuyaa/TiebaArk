@@ -17,6 +17,7 @@ export class AppRoute {
   static readonly SEARCH_RESULT_PAGE: string = 'SearchResultPage';
   static readonly SEARCH_PAGE: string = 'SearchPage';
   static readonly MY_LIST_PAGE: string = 'MyListPage';
+  static readonly MY_LIKED_PAGE: string = 'MyLikedPage';
   static readonly HOT_TOPIC_PAGE: string = 'HotTopicPage';
   static readonly USER_PAGE: string = 'UserPage';
   static readonly PROFILE_EDIT_PAGE: string = 'ProfileEditPage';
@@ -24,6 +25,7 @@ export class AppRoute {
   static readonly FORUM_MEMBER_PAGE: string = 'ForumMemberPage';
   static readonly NOTIFY_LIST_PAGE: string = 'NotifyListPage';
   static readonly CHAT_PAGE: string = 'ChatPage';
+  static readonly CHAT_SETTINGS_PAGE: string = 'ChatSettingsPage';
   static readonly SCAN_PAGE: string = 'ScanPage';
   static readonly VIDEO_FEED_PAGE: string = 'VideoFeedPage';
 }
@@ -98,6 +100,13 @@ export interface NotifyListParams {
 export interface ChatPageParams {
   /** 已有会话的 IM 分组 id；从个人主页直接开聊时可缺省。 */
   groupIdText?: string;
+  peerUidText?: string;
+  peerName?: string;
+  peerPortrait?: string;
+}
+
+export interface ChatSettingsParams {
+  groupIdText: string;
   peerUidText?: string;
   peerName?: string;
   peerPortrait?: string;
@@ -249,6 +258,14 @@ export class NavigationService {
     stack.pushPathByName(AppRoute.COMPOSE_PAGE, params ?? null);
   }
 
+  static openMyLiked(): void {
+    const stack: NavPathStack | null = NavigationService.stack;
+    if (stack === null) {
+      hilog.error(0x0, TAG, 'openMyLiked failed: stack not set'); return;
+    }
+    stack.pushPathByName(AppRoute.MY_LIKED_PAGE, null);
+  }
+
   static openMyList(params: MyListParams): void {
     const stack: NavPathStack | null = NavigationService.stack;
     if (stack === null) {
@@ -293,6 +310,12 @@ export class NavigationService {
     const stack: NavPathStack | null = NavigationService.stack;
     if (stack === null) { hilog.error(0x0, TAG, 'openChat failed: stack not set'); return; }
     stack.pushPathByName(AppRoute.CHAT_PAGE, params);
+  }
+
+  static openChatSettings(params: ChatSettingsParams): void {
+    const stack: NavPathStack | null = NavigationService.stack;
+    if (stack === null) { hilog.error(0x0, TAG, 'openChatSettings failed: stack not set'); return; }
+    stack.pushPathByName(AppRoute.CHAT_SETTINGS_PAGE, params);
   }
 
   static back(): void {
