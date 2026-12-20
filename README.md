@@ -1,6 +1,5 @@
 <div align="center">
 
-<img src="AppScope/resources/base/media/app_icon.png" width="88" height="88" alt="TiebaArk Logo" />
 
 # TiebaArk（贴吧Ark）
 
