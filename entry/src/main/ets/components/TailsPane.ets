@@ -35,11 +35,11 @@ export struct TailsPane {
     if (this.vm.loading && this.vm.data.items.length === 0) {
       SettingsInfoRow({ label: '正在读取…', showDivider: false })
     } else if (this.vm.loaded && this.vm.data.items.length === 0) {
-      SettingsInfoRow({ label: '账号暂无普通小尾巴', showDivider: false })
+      SettingsInfoRow({ label: '暂无小尾巴', showDivider: false })
     } else {
       ForEach(this.vm.data.items, (item: TailItem, index: number) => {
         SettingsInfoRow({
-          label: item.content.length > 0 ? item.content : '内容未返回',
+          label: item.content.length > 0 ? item.content : '内容为空',
           sub: tailSelectionLabel(item.selected),
           labelColor: tailColor(item.fontColor),
           showDivider: index < this.vm.data.items.length - 1

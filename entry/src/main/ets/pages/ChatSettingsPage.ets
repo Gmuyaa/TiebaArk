@@ -74,7 +74,7 @@ export struct ChatSettingsPage {
     if (!this.profileLoaded) { return ''; }
     if (this.peerIntro.length > 0) { return this.peerIntro; }
     const idText: string = this.peerTiebaUid.length > 0 ? this.peerTiebaUid : this.peerUidText;
-    return `贴吧Id：${idText}`;
+    return `贴吧 ID：${idText}`;
   }
 
   private displayName(): string {
@@ -238,6 +238,7 @@ export struct ChatSettingsPage {
                   .layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.muted })
                   .selectedColor(AppTheme.ACCENT)
+                  .switchPointColor(AppTheme.ON_ACCENT)
                   .onChange((isOn: boolean): void => {
                     this.muted = isOn;
                     if (this.groupIdText.length > 0) {
@@ -259,6 +260,7 @@ export struct ChatSettingsPage {
                   .layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.pinned })
                   .selectedColor(AppTheme.ACCENT)
+                  .switchPointColor(AppTheme.ON_ACCENT)
                   .onChange((isOn: boolean): void => {
                     this.pinned = isOn;
                     if (this.groupIdText.length > 0) {

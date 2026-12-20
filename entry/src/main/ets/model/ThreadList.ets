@@ -287,11 +287,26 @@ export class ThreadListResult {
         (rawTab.partition_menu ?? []).some((menu) => num(menu.source_id) === 1 && menu.text === '未回答');
       result.tabs.push(tab);
     }
-    // 官方精华置首、视频置尾，中间分类保持服务端相对顺序。
-    const essenceIndex: number = result.tabs.findIndex((tab: ForumTab): boolean => tab.id === 301 && tab.type === 12);
-    if (essenceIndex > 0) { result.tabs.unshift(result.tabs.splice(essenceIndex, 1)[0]); }
+    // 核心三分区按「热门、最新、精华」置首，其余自定义分区保持服务端相对顺序，视频置尾。
+    const hotTab: ForumTab | undefined = result.tabs.find((tab: ForumTab): boolean =>
+      !tab.isVideo && (tab.name.trim() === '热门' || tab.name.includes('热门'))
+    );
+    const latestTab: ForumTab | undefined = result.tabs.find((tab: ForumTab): boolean =>
+      !tab.isVideo && tab !== hotTab && (tab.isLatest || tab.name.trim() === '最新' || tab.name.includes('最新'))
+    );
+    const essenceTab: ForumTab | undefined = result.tabs.find((tab: ForumTab): boolean =>
+      !tab.isVideo && tab !== hotTab && tab !== latestTab
+        && ((tab.id === 301 && tab.type === 12) || tab.name.trim() === '精华' || tab.name.includes('精华'))
+    );
+    const pinnedCore: ForumTab[] = [];
+    if (hotTab !== undefined) { pinnedCore.push(hotTab); }
+    if (latestTab !== undefined) { pinnedCore.push(latestTab); }
+    if (essenceTab !== undefined) { pinnedCore.push(essenceTab); }
+    const otherTabs: ForumTab[] = result.tabs.filter((tab: ForumTab): boolean =>
+      !tab.isVideo && tab !== hotTab && tab !== latestTab && tab !== essenceTab
+    );
     const videoTabs: ForumTab[] = result.tabs.filter((tab: ForumTab): boolean => tab.isVideo);
-    result.tabs = result.tabs.filter((tab: ForumTab): boolean => !tab.isVideo).concat(videoTabs);
+    result.tabs = pinnedCore.concat(otherTabs).concat(videoTabs);
     const preferredTabId: number = num(raw.frs_tab_default);
     const fallbackTabId: number = num(raw.page_data_tab_id);
     // 实际内容分类优先；frs_tab_default 可能只是请求意向，不能证明内容匹配。

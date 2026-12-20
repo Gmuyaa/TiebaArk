@@ -1,30 +1,45 @@
-import { DetailTheme } from '../theme/Theme';
 import { UIContext } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
+import {
+  ROLE_BADGE_FONT_SIZE_VP, ROLE_BADGE_HEIGHT_VP, ROLE_BADGE_HORIZONTAL_PADDING_VP,
+  ROLE_BADGE_RADIUS_VP, RoleBadgeColorToken, RoleBadgeKind, getRoleBadgeToken
+} from '../common/appearance/RoleBadgeDesign';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
+import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 
-const BADGE_FONT_SIZE: number = 10.5;
-const BADGE_RADIUS: number = 4;
-const BADGE_HORIZONTAL_PADDING: number = 5;
-const BADGE_VERTICAL_PADDING: number = 2;
-
-/** 评论区共用的楼主标签，也是行内标签的唯一渲染来源。 */
-@Builder
-export function ThreadAuthorBadge() {
-  Text('楼主')
-    .fontSize(BADGE_FONT_SIZE)
-    .fontWeight(FontWeight.Medium)
-    .lineHeight('12fp')
-    .constraintSize({ minHeight: 16 })
-    .fontColor(DetailTheme.AUTHOR_BADGE_TEXT)
-    .backgroundColor(DetailTheme.AUTHOR_BADGE_BACKGROUND)
-    .borderRadius(BADGE_RADIUS)
-    .padding({
-      left: BADGE_HORIZONTAL_PADDING, right: BADGE_HORIZONTAL_PADDING,
-      top: BADGE_VERTICAL_PADDING, bottom: BADGE_VERTICAL_PADDING
-    })
+function authorBadgeToken(): RoleBadgeColorToken {
+  return getRoleBadgeToken(RoleBadgeKind.THREAD_AUTHOR, themeModeStore.isDark, visualThemeStore.isPaper);
 }
 
-/** 按原始像素尺寸嵌入 Text，避免 Span 背景丢失标签上下内边距。 */
+/** 评论区共用的楼主标签，也是楼中楼预览行内快照的唯一渲染来源（与 RoleBadge 14vp 实底白字规格一致）。 */
+@Builder
+export function ThreadAuthorBadge() {
+  Row() {
+    Text('楼主')
+      .fontSize(ROLE_BADGE_FONT_SIZE_VP)
+      .maxFontScale(1)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(authorBadgeToken().textColor)
+      .letterSpacing(0.15)
+      .maxLines(1)
+  }
+  .height(ROLE_BADGE_HEIGHT_VP)
+  .padding({ left: ROLE_BADGE_HORIZONTAL_PADDING_VP, right: ROLE_BADGE_HORIZONTAL_PADDING_VP })
+  .borderRadius(ROLE_BADGE_RADIUS_VP)
+  .linearGradient({
+    angle: 90,
+    colors: [
+      [authorBadgeToken().bgStart, 0.0],
+      [authorBadgeToken().bgEnd, 1.0]
+    ]
+  })
+  .alignItems(VerticalAlign.Center)
+  .flexShrink(0)
+  .accessibilityGroup(true)
+  .accessibilityText('楼主')
+}
+
+/** 按原始像素尺寸嵌入 Text，避免 Span 背景丢失标签上下内边距与圆角实底。 */
 export class ThreadAuthorBadgeImage {
   bitmap: image.PixelMap;
   widthVp: number;
@@ -75,10 +90,10 @@ export function ThreadAuthorBadgeInline($$: InlineBadgeParams) {
       .objectFit(ImageFit.Contain)
       .accessibilityText('楼主')
   } else {
-    // 快照加载期间或失败时保留身份文字，避免楼主身份消失。
+    // 快照加载期间或失败时保留身份文字；无底色回退时使用主题主色（避免浅色背景下白字不可见）。
     Span('楼主')
-      .fontSize(BADGE_FONT_SIZE)
-      .fontWeight(FontWeight.Medium)
-      .fontColor(DetailTheme.AUTHOR_BADGE_TEXT)
+      .fontSize(ROLE_BADGE_FONT_SIZE_VP)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(authorBadgeToken().bgStart)
   }
 }

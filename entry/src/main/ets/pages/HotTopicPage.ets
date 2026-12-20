@@ -1,7 +1,7 @@
 /** 热榜话题详情：原生话题介绍与帖子列表，共用应用内导航和帖子交互。 */
 
 import { common } from '@kit.AbilityKit';
-import { ContainerReader, LengthMetrics, Size } from '@kit.ArkUI';
+import { ContainerReader, LengthMetrics, Size, UIUtils } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { authSession, AuthSession } from '../auth/AuthSession';
 import { HotTopicCardInfo } from '../model/HotTopicCard';
@@ -19,8 +19,11 @@ import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import {
-  containerFeedContentWidthVp, containerReadingMaxCapVp, containerReadingMaxWidth, resolveContainerWidthVp
+  FEED_CONTAINER_BREAKPOINTS, FeedGridMetrics, containerFeedContentWidthVp, containerReadingMaxCapVp,
+  containerReadingMaxWidth, maxFeedMediaHeightVp, resolveContainerWidthVp, resolveFeedGridMetrics
 } from '../common/appearance/ContainerLayout';
+import { FeedAnchorGuard, threadReuseId } from '../model/FeedHeightEstimator';
+import { syncFeedWaterFlowSections } from '../components/FeedWaterFlowHelper';
 import { PageHeader } from '../components/PageHeader';
 import { GlassCircleButton } from '../components/GlassCircleButton';
 import { PageState, ListFooter } from '../components/PageState';
@@ -60,7 +63,6 @@ export struct HotTopicPage {
   @Local viewerItems: ViewerImage[] = [];
   @Local viewerIndex: number = 0;
   private cardActions: ThreadCardActionsVM = new ThreadCardActionsVM();
-  private imageScrollers: Map<number, ListScroller> = new Map<number, ListScroller>();
   /** 续页复用旧对象；刷新产生的新对象即使同 tid 也重新绑定卡片内容。 */
   private cardKeys: WeakMap<ThreadBrief, string> = new WeakMap<ThreadBrief, string>();
   private nextCardKey: number = 0;
@@ -101,7 +103,6 @@ export struct HotTopicPage {
     this.alive = false;
     this.cards.reset();
     this.vm.dispose();
-    this.imageScrollers.clear();
   }
 
   private configureCards(): void {
@@ -118,7 +119,6 @@ export struct HotTopicPage {
   onItemsChanged(): void {
     if (!this.alive) { return; }
     this.cards.sync(this.vm.items);
-    this.trimImageScrollers();
   }
 
   @Monitor('auth.snapshot')
@@ -153,23 +153,6 @@ export struct HotTopicPage {
     return key;
   }
 
-  private imageScroller(tid: number): ListScroller {
-    let scroller: ListScroller | undefined = this.imageScrollers.get(tid);
-    if (scroller === undefined) {
-      scroller = new ListScroller();
-      this.imageScrollers.set(tid, scroller);
-    }
-    return scroller;
-  }
-
-  private trimImageScrollers(): void {
-    const retained: Set<number> = new Set<number>();
-    for (const item of this.vm.items) { retained.add(item.tid); }
-    this.imageScrollers.forEach((_scroller: ListScroller, tid: number): void => {
-      if (!retained.has(tid)) { this.imageScrollers.delete(tid); }
-    });
-  }
-
   private async refresh(retry: boolean = false): Promise<void> {
     if (this.refreshPending) { return; }
     this.refreshPending = true;
@@ -181,7 +164,6 @@ export struct HotTopicPage {
       this.refreshPending = false;
       if (this.alive) {
         this.refreshing = false;
-        this.trimImageScrollers();
       }
     }
   }
@@ -190,7 +172,6 @@ export struct HotTopicPage {
     if (this.vm.sort === sort || this.vm.loading) { return; }
     await this.vm.selectSort(sort);
     if (!this.alive) { return; }
-    this.trimImageScrollers();
     if (this.vm.error.length === 0) { this.listScroller.scrollEdge(Edge.Top); }
   }
 
@@ -278,12 +259,70 @@ export struct HotTopicPage {
     }.width('100%').padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
   }
 
+  private topicSections: WaterFlowSections = UIUtils.makeObserved(new WaterFlowSections());
+  private topicAnchor: FeedAnchorGuard = new FeedAnchorGuard();
+  private lastTopicColumns: number = 1;
+
+  private feedGridMetrics(): FeedGridMetrics {
+    return resolveFeedGridMetrics(this.effectiveContainerWidth(), windowBreakpoint.heightBreakpoint, false);
+  }
+
+  private feedMaxMediaHeightVp(): number {
+    return maxFeedMediaHeightVp(this.containerSize.height > 0 ? this.containerSize.height : windowBreakpoint.heightVp);
+  }
+
+  private syncTopicSections(): void {
+    const headerCount: number = 2
+      + (this.vm.error.length > 0 ? 1 : 0)
+      + (this.vm.loading && !this.refreshing ? 1 : 0);
+    const footerCount: number =
+      (this.vm.items.length === 0 && !this.vm.loading && this.vm.error.length === 0 ? 1 : 0)
+      + (this.vm.items.length > 0 && this.visibleTopicThreads.length === 0 &&
+        !this.vm.loading && this.vm.error.length === 0 ? 1 : 0)
+      + (this.vm.items.length > 0 ? 1 : 0);
+    syncFeedWaterFlowSections(this.topicSections, {
+      headerCount: headerCount,
+      feedCount: this.visibleTopicThreads.length,
+      footerCount: footerCount,
+      metrics: this.feedGridMetrics(),
+      fullBleedSingleColumn: this.fullBleedFeed()
+    });
+  }
+
+  @Monitor('containerSize', 'vm.items', 'vm.error', 'vm.loading', 'refreshing', 'blocks.hidden', 'blocks.blockedForums', 'blocks.blockedUsers')
+  onTopicLayoutOrDataChanged(): void {
+    const nextCols: number = this.feedGridMetrics().columns;
+    const colsChanged: boolean = nextCols !== this.lastTopicColumns;
+    this.lastTopicColumns = nextCols;
+    if (colsChanged) {
+      const anchor: number = this.topicAnchor.beginTransition();
+      this.syncTopicSections();
+      setTimeout(() => {
+        try {
+          if (anchor > 0) {
+            this.listScroller.scrollToIndex(anchor, false, ScrollAlign.START);
+          }
+        } catch {
+          // 静默忽略
+        } finally {
+          this.topicAnchor.endTransition();
+        }
+      }, 16);
+    } else {
+      this.syncTopicSections();
+    }
+  }
+
   @Builder
   ThreadCard(item: ThreadBrief) {
     ThreadPreviewCard({
       tid: item.tid,
-      useImageLayoutPreference: true,
-      contentWidthHint: this.feedContentWidth(),
+      cardMode: this.feedGridMetrics().cardMode,
+      multiColumn: this.feedGridMetrics().columns > 1,
+      maxMediaHeightVp: this.feedMaxMediaHeightVp(),
+      contentWidthHint: this.feedGridMetrics().columns > 1
+        ? Math.max(160, this.feedGridMetrics().cardWidthVp - ThreadCardLayout.SIDE_PADDING * 2)
+        : this.feedContentWidth(),
       authorName: this.cardInfo(item, this.cards.revision).authorName,
       authorAvatar: this.cardInfo(item, this.cards.revision).authorAvatar,
       forumName: item.sourceForum, forumAvatar: this.cardInfo(item, this.cards.revision).sourceForumAvatar,
@@ -294,7 +333,6 @@ export struct HotTopicPage {
       agreeCount: this.cardInfo(item, this.cards.revision).agreeCount, replyCount: item.replyCount,
       shareCount: this.cardInfo(item, this.cards.revision).shareCount,
       menu: buildThreadCardMenu(this.getUIContext(), this.cardInfo(item, this.cards.revision)),
-      imageScroller: this.imageScroller(item.tid),
       canOpenAuthor: this.cardInfo(item, this.cards.revision).authorId > 0 ||
         this.cardInfo(item, this.cards.revision).authorAvatar.length > 0,
       canOpenForum: item.sourceForum.length > 0,
@@ -326,61 +364,74 @@ export struct HotTopicPage {
   @Builder
   TopicList() {
     Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
-      List({ space: this.fullBleedFeed() ? 0 : ThreadCardLayout.LIST_GAP, scroller: this.listScroller }) {
-        ListItem() { this.TopicIntro() }
-        ListItem() { this.SortBar() }
+      WaterFlow({
+        scroller: this.listScroller,
+        sections: this.topicSections,
+        layoutMode: WaterFlowLayoutMode.SLIDING_WINDOW
+      }) {
+        FlowItem() { this.TopicIntro() }.width('100%')
+        FlowItem() { this.SortBar() }.width('100%')
         if (this.vm.error.length > 0) {
-          ListItem() {
+          FlowItem() {
             PageState({ compact: true, message: this.vm.error, actionLabel: '重试',
               onAction: (): void => { void this.refresh(true); } })
           }
+          .width('100%')
           .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
         }
         if (this.vm.loading && !this.refreshing) {
-          ListItem() { PageState({ compact: true, loading: true, message: '正在更新讨论…' }) }
+          FlowItem() { PageState({ compact: true, loading: true, message: '正在更新讨论…' }) }
+            .width('100%')
             .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
         }
-        /*
-         * 与首页 `ForumListView.FeedList` 同一处理：帖子流走 Repeat 虚拟列表，按可视区 + 预加载区创建、滑出回收；
-         * 键沿用 `cardKey`（对象身份 + 递增号）。`reusable` 不开 —— 开过之后反而更慢。
-         * 简介、排序栏、错误/空态、页脚仍留在 Repeat 之外。
-         */
         Repeat<ThreadBrief>(this.visibleTopicThreads)
           .each((ri: RepeatItem<ThreadBrief>) => {
-            ListItem() { this.ThreadCard(ri.item) }
-              .padding({
-                left: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
-                right: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN
+            FlowItem() { this.ThreadCard(ri.item) }
+              .width('100%')
+              .reuse({
+                reuseId: (): string => threadReuseId(
+                  this.feedGridMetrics().cardMode,
+                  this.threadImages(ri.item).length,
+                  ri.item.video !== undefined
+                )
               })
           })
           .key((item: ThreadBrief): string => this.cardKey(item))
           .virtualScroll({ totalCount: this.visibleTopicThreads.length })
         if (this.vm.items.length === 0 && !this.vm.loading && this.vm.error.length === 0) {
-          ListItem() { PageState({ message: '这个话题暂时没有可展示的帖子' }) }
+          FlowItem() { PageState({ message: '这个话题暂时没有可展示的帖子' }) }
+            .width('100%')
             .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
         }
         if (this.vm.items.length > 0 && this.visibleTopicThreads.length === 0 &&
           !this.vm.loading && this.vm.error.length === 0) {
-          ListItem() {
+          FlowItem() {
             PageState({ message: '当前已加载的帖子均被屏蔽或隐藏',
               actionLabel: this.vm.hasMore && !this.vm.loadingMore && this.vm.moreError.length === 0 ? '继续加载' : '',
               onAction: (): void => { void this.vm.loadMore(); } })
           }
+          .width('100%')
           .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
         }
         if (this.vm.items.length > 0) {
-          ListItem() {
+          FlowItem() {
             ListFooter({ loading: this.vm.loadingMore, error: this.vm.moreError, hasMore: this.vm.hasMore,
               endText: '暂时没有更多讨论', onRetry: (): void => { void this.vm.loadMore(); } })
           }
+          .width('100%')
           .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
         }
       }.width('100%').height('100%')
-        .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
-        .alignSelf(ItemAlign.Center)
+        .cachedCount(Math.max(3, this.feedGridMetrics().columns * 3))
         .edgeEffect(motionEdgeEffect()).scrollBar(BarState.Off)
-        .onReachEnd((): void => {
-          if (this.visibleTopicThreads.length > 0 && this.vm.moreError.length === 0) { void this.vm.loadMore(); }
+        .onAppear(() => { this.syncTopicSections(); })
+        .onScrollIndex((first: number, last: number): void => {
+          this.topicAnchor.onScrollIndex(first);
+          const prefetch: number = Math.max(12, this.feedGridMetrics().columns * 6);
+          if (this.visibleTopicThreads.length > 0 && this.vm.moreError.length === 0 &&
+            last + prefetch >= this.visibleTopicThreads.length) {
+            void this.vm.loadMore();
+          }
         })
     }.width('100%').layoutWeight(1).refreshOffset(PULL_REFRESH_OFFSET)
       .onStateChange((state: RefreshStatus): void => {
@@ -423,7 +474,7 @@ export struct HotTopicPage {
           }
         }.width('100%').height('100%')
       }
-      .breakpointConfig({ width: [600, 840] })
+      .breakpointConfig({ width: FEED_CONTAINER_BREAKPOINTS })
       .width('100%')
       .height('100%')
     }.hideTitleBar(true)

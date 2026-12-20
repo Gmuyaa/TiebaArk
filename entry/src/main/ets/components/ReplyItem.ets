@@ -8,7 +8,7 @@ import { COMMENT_NICKNAME_SIZE } from '../common/appearance/PostTypography';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { AvatarComponent } from './AvatarComponent';
 import { ThreadAuthorBadge } from './ThreadAuthorBadge';
-import { ThreadBawuBadge } from './ThreadBawuBadge';
+import { UserBawuBadge } from './RoleBadge';
 import { ForumLevelBadge } from './ForumLevelBadge';
 import { UserGrowthBadge } from './UserGrowthBadge';
 import { ReplyMetaBar } from './ReplyMetaBar';
@@ -108,8 +108,11 @@ export struct ReplyItem {
                 ThreadAuthorBadge();
               }
               if (this.item.author.isBawu) {
-                ThreadBawuBadge({ text: '吧务', textColor: DetailTheme.ACCENT_DARK,
-                  backgroundColor: DetailTheme.ACCENT_LIGHT, borderColor: DetailTheme.ACCENT });
+                UserBawuBadge({
+                  isBawu: this.item.author.isBawu,
+                  bawuType: this.item.author.bawuType,
+                  bawuTitle: this.item.author.bawuTitle
+                });
               }
             }
             .width('100%')
@@ -214,8 +217,11 @@ export struct ReplyItem {
                   ThreadAuthorBadge();
                 }
                 if (this.item.author.isBawu) {
-                  ThreadBawuBadge({ text: '吧务', textColor: DetailTheme.ACCENT_DARK,
-                    backgroundColor: DetailTheme.ACCENT_LIGHT, borderColor: DetailTheme.ACCENT });
+                  UserBawuBadge({
+                    isBawu: this.item.author.isBawu,
+                    bawuType: this.item.author.bawuType,
+                    bawuTitle: this.item.author.bawuTitle
+                  });
                 }
               }
               .layoutWeight(1)

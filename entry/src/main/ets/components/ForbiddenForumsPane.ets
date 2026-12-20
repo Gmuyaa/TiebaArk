@@ -91,7 +91,7 @@ export struct ForbiddenForumsPane {
       ListItem() { Row().height(Math.max(0, this.topInset - 10)).width('100%') }
       if (this.vm.items.length === 0 && (this.vm.loading || (this.vm.loaded && this.vm.error.length === 0))) {
         ListItem() {
-          SettingsInfoRow({ label: this.vm.loading ? '正在读取…' : '账号暂无屏蔽吧', showDivider: false })
+          SettingsInfoRow({ label: this.vm.loading ? '正在读取…' : '暂无屏蔽吧', showDivider: false })
         }.backgroundColor(AppTheme.CARD).borderRadius(SettingsLayout.CARD_RADIUS)
       }
       Repeat<ForbiddenForum>(this.vm.items)
@@ -140,7 +140,7 @@ export struct ForbiddenForumsPane {
   ForumRow(item: ForbiddenForum) {
     Row() {
       SettingsEntryRow({
-        label: item.name.length > 0 ? (item.name.endsWith('吧') ? item.name : `${item.name}吧`) : '吧名未返回',
+        label: item.name.length > 0 ? (item.name.endsWith('吧') ? item.name : `${item.name}吧`) : '未知贴吧',
         summary: '',
         avatarUrl: item.avatar, avatarName: item.name,
         showChevron: false,

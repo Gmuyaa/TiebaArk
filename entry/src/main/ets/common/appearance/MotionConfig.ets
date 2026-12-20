@@ -80,8 +80,8 @@ export function springFeelLabel(feel: SpringFeel): string {
 
 export function springFeelDescription(feel: SpringFeel): string {
   return normalizeSpringFeel(feel) === SpringFeel.SNAPPY
-    ? '响应更迅速、回弹更干脆紧凑'
-    : '阻尼柔和跟手，接近原生弹簧物理质感';
+    ? '响应迅速，回弹利落干脆'
+    : '柔和跟手，过渡自然舒展';
 }
 
 /** 设置首页「动效」右侧摘要：完整模式展示当前弹簧手感名，简约/关闭展示对应模式名。 */

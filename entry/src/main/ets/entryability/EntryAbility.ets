@@ -15,6 +15,7 @@ import { materialManager } from '../common/material/MaterialManager';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
 import { threadActionBarStore } from '../common/appearance/ThreadActionBarStore';
 import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
+import { smWideColumnsStore } from '../common/appearance/SmWideColumnsStore';
 import { threadDetailStyleStore } from '../common/appearance/ThreadDetailStyleStore';
 import { homeTopNavStore } from '../common/appearance/HomeTopNavStore';
 import { homeFollowTabStore } from '../common/appearance/HomeFollowTabStore';
@@ -24,7 +25,6 @@ import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
 import { appIconStore } from '../common/appearance/AppIconStore';
 import { imageLoadStore } from '../common/appearance/ImageLoadStore';
-import { imageLayoutStore } from '../common/appearance/ImageLayoutStore';
 import { voicePlayerStyleStore } from '../common/appearance/VoicePlayerStyleStore';
 import { forumDefaultTabStore } from '../common/appearance/ForumDefaultTabStore';
 import { superResolutionStore } from '../common/appearance/SuperResolutionStore';
@@ -42,6 +42,7 @@ import { IMAGE_DISK_CACHE_BYTES } from '../model/CachePolicy';
 import { trimExportCache } from '../utils/ExportCachePolicy';
 import { flushForumAvatarCache } from '../utils/ForumAvatarPrefs';
 import { launchDisclaimerStore } from '../utils/LaunchDisclaimerStore';
+import { commentRiskWarningStore } from '../utils/CommentRiskWarningStore';
 import { closeSharedHttpSession } from '../net/HttpClient';
 import { startPostConsentServices, stopPostConsentServices } from '../viewmodel/AppStartup';
 
@@ -69,12 +70,12 @@ export default class EntryAbility extends UIAbility {
     appIconStore.refresh().catch(() => {});
 
     imageLoadStore.load(this.context).catch(() => {});
-    imageLayoutStore.load(this.context).catch(() => {});
     voicePlayerStyleStore.load(this.context).catch(() => {});
     forumDefaultTabStore.load(this.context).catch(() => {});
 
     superResolutionStore.load(this.context).catch(() => {});
     longImageMinimapStore.load(this.context).catch(() => {});
+    commentRiskWarningStore.load(this.context).catch(() => {});
 
     if (launchDisclaimerStore.accepted) {
       startPostConsentServices(this.context);
@@ -88,6 +89,7 @@ export default class EntryAbility extends UIAbility {
 
     threadActionBarStore.load(this.context).catch(() => {});
     feedCardStyleStore.load(this.context).catch(() => {});
+    smWideColumnsStore.load(this.context).catch(() => {});
     threadDetailStyleStore.load(this.context).catch(() => {});
 
     // 首页顶部频道页签样式偏好：同上（异步、不 await、异常已吞）；`style` 是 `@Trace` 的。
@@ -159,7 +161,7 @@ export default class EntryAbility extends UIAbility {
     }
     const argb: number = visualThemeStore.isPaper
       ? (themeModeStore.isDark ? 0xFF202522 : 0xFFF3EEE4)
-      : (themeModeStore.isDark ? 0xFF000000 : 0xFFF2F2F7);
+      : (themeModeStore.isDark ? 0xFF000000 : 0xFFF4F4F6);
     try {
       window.setStartWindowBackgroundColor('entry', 'EntryAbility', ColorMetrics.numeric(argb))
         .catch((e: Error) => {

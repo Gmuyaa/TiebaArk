@@ -15,6 +15,11 @@ export struct MaterialTabs {
   @Param maskHeight: number = 0;
   @Param barVisible: boolean = true;
   @Param applyShadow: boolean = true;
+  /** 宽屏侧边竖向导航栏模式（lg/xl 断点按需启用）。 */
+  @Param verticalBar: boolean = false;
+  @Param sideBarWidth: number = 80;
+  /** 智感握姿水平偏移（vp）：平板/折叠屏下随左右手握持靠边。 */
+  @Param barTranslateX: number = 0;
   /** ArkUI 前景组件自行设置材质；TabBar 只提供合法生效区域，不再叠加悬浮面。 */
   @Param componentMaterial: boolean = false;
   @Param controller: TabsController | undefined = undefined;
@@ -36,6 +41,12 @@ export struct MaterialTabs {
   aboutToAppear(): void {
     // 放开真正 TabBar 的子节点裁切，阴影无需靠扩大整片承载区来容纳。
     this.componentBarModifier.clip(false);
+    this.componentBarModifier.translate({ x: this.barTranslateX });
+  }
+
+  @Monitor('barTranslateX')
+  private onBarTranslateXChanged(): void {
+    this.componentBarModifier.translate({ x: this.barTranslateX });
   }
 
   @Builder
@@ -62,24 +73,26 @@ export struct MaterialTabs {
   build() {
     if (materialManager.useArkUI) {
       Stack() {
-        Tabs({ controller: this.controller, barPosition: BarPosition.End,
-          barModifier: this.componentMaterial ? this.componentBarModifier : undefined }) {
+        Tabs({ controller: this.controller,
+          barPosition: this.verticalBar ? BarPosition.Start : BarPosition.End,
+          barModifier: (this.componentMaterial || this.barTranslateX !== 0) ? this.componentBarModifier : undefined }) {
           this.pages()
         }
-        .vertical(false).barMode(BarMode.Fixed).scrollable(false)
+        .vertical(this.verticalBar).barMode(BarMode.Fixed).scrollable(false)
         .animationDuration(this.animationDuration)
         .animationCurve(this.animationCurve ?? Curve.EaseOut)
         .animationMode(this.animationMode)
         .customContentTransition(this.customContentTransition)
         // 不带隐式动画标志：宿主逐帧驱动 barHeight（scale 每帧变），收尾的 collapsed 切换时栏体 alpha 已为 0，
         // 隐式动画会把浮面→贴底的锚点切换也播出来，收起尾巴看起来像"换了个位置接着收"。
-        .barHeight(this.barVisible ? this.barHeight : 0)
+        .barHeight(this.verticalBar ? '100%' : (this.barVisible ? this.barHeight : 0))
+        .barWidth(this.verticalBar ? (this.barVisible ? this.sideBarWidth : 0) : undefined)
         // 子组件已有官方材质；纯承载 TabBar 不再额外开启整片重叠模糊。
-        .barOverlap(!this.componentMaterial)
+        .barOverlap(!this.componentMaterial && !this.verticalBar)
         .barBackgroundColor(Color.Transparent).barBackgroundBlurStyle(BlurStyle.NONE)
         .backgroundColor(Color.Transparent)
         // 首页过渡结束后才切换 barVisible，撤销浮面以保证后续布局不会重新露出缩小的底栏。
-        .barFloatingStyle(this.componentMaterial || !this.barVisible ? undefined : {
+        .barFloatingStyle(this.componentMaterial || !this.barVisible || this.verticalBar ? undefined : {
           barWidth: { smallBarWidth: this.barWidth,
             mediumBarWidth: this.barWidth, largeBarWidth: this.barWidth },
           barSideMargin: this.barSideMargin,

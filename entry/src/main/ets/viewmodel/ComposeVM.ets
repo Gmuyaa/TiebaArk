@@ -7,26 +7,24 @@ import { authSession } from '../auth/AuthSession';
 import { UploadedPostImage, uploadedImageToken } from '../model/ImageUpload';
 import { ForumTab, postableForumTabs } from '../model/ThreadList';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
-import { ImagePrepareResult, prepareUploadImage } from '../utils/ImagePrepare';
+import { prepareUploadImage } from '../utils/ImagePrepare';
 import { ImageUploadVM } from './ImageUploadVM';
 import { deleteForumSnapshot } from '../utils/ForumSnapshotStore';
 import { cachedForumId, cachedForumTabs, ForumCacheGuard, publishForumRead } from './ForumReadCache';
 import { accountWithPortrait } from './SessionOwner';
 
-export const COMPOSE_TYPES: string[] = ['文章', '帖子', '视频', '求助'];
-
 /** 标题长度区间：与发帖页输入框提示"5–31个字"、`maxLength(31)` 保持一致。 */
 export const TITLE_MIN_LENGTH: number = 5;
 export const TITLE_MAX_LENGTH: number = 31;
+export const MAX_MEDIA_COUNT: number = 9;
 
+export type MediaUploadState = 'idle' | 'pending' | 'uploading' | 'done' | 'failed';
 
-/** 未接入发布的选项：发布前必须让用户明确知道会被忽略，不能静默丢弃。 */
-export function unsupportedComposeOptions(draft: ComposeDraft): string[] {
-  const list: string[] = [];
-    // 话题、展示范围、内容声明已接入发布参数，不列在这里。
-  if (draft.mood.length > 0) { list.push(`心情（${draft.mood}）`); }
-  return list;
+/** 规范化话题名称：剥离首尾空白及多余的 `#`。 */
+export function normalizeTopicName(raw: string): string {
+  return raw.trim().replace(/^#+/, '').replace(/#+$/, '').trim();
 }
+
 /**
  * 组装正文：文字在前，已上传图片的 `#(pic,<id>,<w>,<h>)` 逐行追加在后。这是官方客户端的正文形态
  * （见 `model/ImageUpload.ets` 的 `uploadedImageToken`）。
@@ -49,8 +47,7 @@ export function composeBodyContent(body: string, images: UploadedPostImage[]): s
  * 认话题，缺文本时整条被忽略。用户已在标题或正文里手打过同一个话题就不重复插。
  */
 export function composeBodyWithTopic(body: string, title: string, topic: string): string {
-  // 选项写入的是纯名字，但用户手打过 `#名字#` 形态的也一并容错
-  const name: string = topic.trim().replace(/^#+/, '').replace(/#+$/, '');
+  const name: string = normalizeTopicName(topic);
   if (name.length === 0) { return body; }
   const tag: string = `#${name}#`;
   if (title.includes(tag) || body.includes(tag)) { return body; }
@@ -71,7 +68,7 @@ class ResolvedForumMeta {
   avatar: string = '';
 }
 
-/** 编辑内容只保留在本次页面内，退出即丢弃。 */
+/** 单一发帖编辑流草稿状态。 */
 @ObservedV2
 export class ComposeDraft {
   @Trace title: string = '';
@@ -85,25 +82,24 @@ export class ComposeDraft {
   @Trace topicId: number = 0;
   @Trace visibility: string = '全场景可见';
   @Trace declaration: string = '';
-  @Trace mood: string = '';
   @Trace media: string[] = [];
-  @Trace video: string = '';
 }
 
 @ObservedV2
 export class ComposeVM {
-  @Trace type: number = 1;
-  @Trace drafts: ComposeDraft[] = [new ComposeDraft(), new ComposeDraft(), new ComposeDraft(), new ComposeDraft()];
+  @Trace draft: ComposeDraft = new ComposeDraft();
   @Trace picking: boolean = false;
   @Trace error: string = '';
-  /** 当前草稿所选吧的可发帖版块分区；空数组表示无分区或未选吧。 */
+  /** 当前所选吧的可发帖版块分区；空数组表示无分区或未选吧。 */
   @Trace forumSections: ForumTab[] = [];
   @Trace sectionsLoading: boolean = false;
   @Trace sectionsError: string = '';
-  /** 发布进行中：发布按钮与关闭动作都应让位，避免重复提交 */
+  /** 发布进行中：发布按钮、编辑输入与关闭动作均让位，避免重复提交。 */
   @Trace publishing: boolean = false;
-  /** 发布阶段提示（如"正在上传图片 2/3"）；空闲时为空串 */
+  /** 发布阶段提示（如"正在上传图片 2/3"）；空闲时为空串。 */
   @Trace publishStep: string = '';
+  /** 与 `draft.media` 按下标对齐的单张图片上传状态。 */
+  @Trace mediaUploadStates: MediaUploadState[] = [];
   private alive: boolean = true;
   private publishEpoch: number = 0;
   private sectionEpoch: number = 0;
@@ -112,31 +108,108 @@ export class ComposeVM {
   private api: TiebaApi = new TiebaApi();
   private uploader: ImageUploadVM = new ImageUploadVM();
 
-  get draft(): ComposeDraft { return this.drafts[this.type]; }
-
   clearError(): void {
     if (this.error.length > 0) { this.error = ''; }
   }
 
+  private fillUploadStates(count: number, state: MediaUploadState): MediaUploadState[] {
+    const out: MediaUploadState[] = [];
+    for (let i = 0; i < count; i++) { out.push(state); }
+    return out;
+  }
+
+  resetMediaUploadStates(): void {
+    this.mediaUploadStates = this.fillUploadStates(this.draft.media.length, 'idle');
+  }
+
+  private setMediaUploadState(index: number, state: MediaUploadState): void {
+    if (index < 0 || index >= this.mediaUploadStates.length) { return; }
+    const next: MediaUploadState[] = this.mediaUploadStates.slice();
+    next[index] = state;
+    this.mediaUploadStates = next;
+  }
+
+  removeMedia(uri: string): void {
+    if (this.publishing) { return; }
+    const idx: number = this.draft.media.indexOf(uri);
+    if (idx < 0) { return; }
+    const nextMedia: string[] = this.draft.media.slice();
+    nextMedia.splice(idx, 1);
+    this.draft.media = nextMedia;
+    this.mediaUploadStates = this.fillUploadStates(nextMedia.length, 'idle');
+    this.clearError();
+  }
+
   moveMedia(from: number, to: number): void {
+    if (this.publishing) { return; }
     const list: string[] = this.draft.media;
     if (from === to || from < 0 || to < 0 || from >= list.length || to >= list.length) { return; }
     const next: string[] = list.slice();
     const moved: string = next.splice(from, 1)[0];
     next.splice(to, 0, moved);
     this.draft.media = next;
+    this.mediaUploadStates = this.fillUploadStates(next.length, 'idle');
     this.clearError();
   }
 
-  supportsSections(): boolean {
-    return this.type === 0 || this.type === 1;
+  setCustomTopic(raw: string): boolean {
+    const normalized: string = normalizeTopicName(raw);
+    if (normalized.length === 0) { return false; }
+    this.draft.topic = normalized;
+    this.draft.topicId = 0;
+    this.clearError();
+    return true;
   }
 
-  hasContent(): boolean {
-    return this.drafts.some((draft: ComposeDraft): boolean => draft.title.length > 0 || draft.body.length > 0 ||
-      draft.media.length > 0 || draft.video.length > 0 || draft.forum.length > 0 || draft.tabId > 0 ||
-      draft.topic.length > 0 || draft.declaration.length > 0 || draft.mood.length > 0 ||
-      draft.visibility !== '全场景可见');
+  clearTopic(): void {
+    this.draft.topic = '';
+    this.draft.topicId = 0;
+    this.clearError();
+  }
+
+  /**
+   * 判断用户是否产生了值得挽留的编辑内容。
+   * 从某个吧点进发帖页时系统自动带入的 `initialRouteForum` 不算用户编辑，
+   * 避免零输入退出也弹出「保留草稿？」弹窗。
+   */
+  hasUserEdits(initialRouteForum: string = ''): boolean {
+    const d: ComposeDraft = this.draft;
+    if (d.title.trim().length > 0 || d.body.trim().length > 0 || d.media.length > 0 ||
+      d.tabId > 0 || d.topic.trim().length > 0 || d.declaration.length > 0 ||
+      d.visibility !== '全场景可见') {
+      return true;
+    }
+    const routeForum: string = initialRouteForum.trim();
+    const currentForum: string = d.forum.trim();
+    if (currentForum.length > 0 && currentForum !== routeForum) {
+      return true;
+    }
+    return false;
+  }
+
+  hasContent(initialRouteForum: string = ''): boolean {
+    return this.hasUserEdits(initialRouteForum);
+  }
+
+  /** 一键清空草稿；`keepForum = true` 时保留当前选中的吧与已加载版块。 */
+  resetDraft(keepForum: boolean = false): void {
+    if (this.publishing) { return; }
+    const prevForum: string = keepForum ? this.draft.forum : '';
+    const prevForumId: number = keepForum ? this.draft.forumId : 0;
+    const prevForumAvatar: string = keepForum ? this.draft.forumAvatar : '';
+    const next: ComposeDraft = new ComposeDraft();
+    next.forum = prevForum;
+    next.forumId = prevForumId;
+    next.forumAvatar = prevForumAvatar;
+    this.draft = next;
+    this.mediaUploadStates = [];
+    this.error = '';
+    if (!keepForum) {
+      this.sectionEpoch++;
+      this.forumSections = [];
+      this.sectionsError = '';
+      this.sectionsLoading = false;
+    }
   }
 
   dispose(): void {
@@ -168,7 +241,7 @@ export class ComposeVM {
   }
 
   /**
-   * 选中发布目标吧：切到不同的吧时清空旧版块分区，按需从缓存或 `frs/page` 补齐板块列表与缺失的 `forumId`。
+   * 选中发布目标吧：切到不同的吧时清空旧版块分区，按需从缓存或 `frs/page` 补齐版块列表与缺失的 `forumId`。
    */
   async selectForum(context: common.UIAbilityContext | undefined, name: string, id: number,
     avatar: string = '', knownTabs?: ForumTab[]): Promise<void> {
@@ -228,8 +301,8 @@ export class ComposeVM {
     await this.fetchForumSections(context, name);
   }
 
-  /** 切换发帖类型后将界面展示的版块列表同步到新草稿所选的吧。 */
-  syncSectionsForCurrentDraft(context: common.UIAbilityContext | undefined): void {
+  /** 将当前所选吧的版块分区从缓存或网络同步到界面（用于恢复草稿等场景）。 */
+  syncSections(context: common.UIAbilityContext | undefined): void {
     this.sectionEpoch++;
     this.sectionsLoading = false;
     this.sectionsError = '';
@@ -258,6 +331,7 @@ export class ComposeVM {
   }
 
   toggleSection(tab: ForumTab): void {
+    if (this.publishing) { return; }
     const name: string = tab.name.trim();
     if (tab.id <= 0 || name.length === 0) { return; }
     if (this.draft.tabId === tab.id) {
@@ -293,10 +367,9 @@ export class ComposeVM {
       const fetchedId: number = response.data.forum.id;
       const fetchedAvatar: string = response.data.forum.avatar;
       this.rememberForumMeta(forumName, fetchedId, fetchedAvatar);
-      for (const item of this.drafts) {
-        if (item.forum !== forumName) { continue; }
-        if (item.forumId <= 0 && fetchedId > 0) { item.forumId = fetchedId; }
-        if (item.forumAvatar.length === 0 && fetchedAvatar.length > 0) { item.forumAvatar = fetchedAvatar; }
+      if (this.draft.forum === forumName) {
+        if (this.draft.forumId <= 0 && fetchedId > 0) { this.draft.forumId = fetchedId; }
+        if (this.draft.forumAvatar.length === 0 && fetchedAvatar.length > 0) { this.draft.forumAvatar = fetchedAvatar; }
       }
       const sections: ForumTab[] = postableForumTabs(response.data.tabs);
       this.sectionCache.set(forumName, sections);
@@ -308,37 +381,32 @@ export class ComposeVM {
     }
   }
 
-  async pickMedia(asVideo: boolean = false): Promise<void> {
-    if (this.picking || !this.alive) { return; }
-    const type: number = this.type;
-    const draft: ComposeDraft = this.drafts[type];
-    const video: boolean = type === 2 || asVideo;
-    const remaining: number = video ? 1 : 9 - draft.media.length;
-    if (remaining <= 0) { this.error = '最多添加9张图片'; return; }
+  async pickMedia(): Promise<void> {
+    if (this.picking || this.publishing || !this.alive) { return; }
+    const remaining: number = MAX_MEDIA_COUNT - this.draft.media.length;
+    if (remaining <= 0) { this.error = `最多添加${MAX_MEDIA_COUNT}张图片`; return; }
     this.picking = true;
     this.error = '';
     try {
       const picker: photoAccessHelper.PhotoViewPicker = new photoAccessHelper.PhotoViewPicker();
       const selected = await picker.select({
-        MIMEType: video ? photoAccessHelper.PhotoViewMIMETypes.VIDEO_TYPE : photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE,
+        MIMEType: photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE,
         maxSelectNumber: remaining
       });
       if (!this.alive || selected.photoUris.length === 0) { return; }
-      // 结果归属打开选取器时的草稿，切页签不会将附件放进另一篇。
-      if (asVideo && type !== 2) { draft.video = selected.photoUris[0]; }
-      else {
-        draft.media = video ? selected.photoUris.slice(0, 1) :
-          Array.from(new Set<string>(draft.media.concat(selected.photoUris))).slice(0, 9);
-      }
+      const merged: string[] = Array.from(new Set<string>(this.draft.media.concat(selected.photoUris)))
+        .slice(0, MAX_MEDIA_COUNT);
+      this.draft.media = merged;
+      this.mediaUploadStates = this.fillUploadStates(merged.length, 'idle');
     } catch (err) {
-      if (this.alive) { this.error = video ? '选择视频失败，请重试' : '选择图片失败，请重试'; }
+      if (this.alive) { this.error = '选择图片失败，请重试'; }
     } finally {
       if (this.alive) { this.picking = false; }
     }
   }
 
   /**
-   * 发布前的本地校验；返回空串表示可以发。只挡**确定发不出去或会违背用户意图**的情况，
+   * 发布前的本地校验；返回空串表示可以发。只挡确定发不出去或违背平台规则的情况，
    * 不预先猜测服务端风控。
    */
   publishBlocked(): string {
@@ -348,8 +416,6 @@ export class ComposeVM {
     if (draft.forumId <= 0) {
       return this.sectionsLoading ? '正在获取吧信息，请稍候' : '请先选择要发布到哪个吧';
     }
-    if (this.type === 2) { return '视频帖暂未接入发布，请先切换为帖子或文章'; }
-    if (draft.video.length > 0) { return '视频附件暂未接入发布，请先移除'; }
     const title: string = draft.title.trim();
     if (title.length === 0) { return '请输入标题'; }
     if (title.length < TITLE_MIN_LENGTH || title.length > TITLE_MAX_LENGTH) {
@@ -360,14 +426,10 @@ export class ComposeVM {
   }
 
   /**
-   * 发布：校验 → 逐张上传图片 → 拼正文 → 提交 `/c/c/thread/add` → 成功后清空草稿与吧缓存。
-   * 图片是**串行**上传的：任一张失败就整体中止且已选图片保留，用户可重试；不并发是为了和回复框
-   * 同一套顺序语义，也避免多张同时失败后分不清哪张缺。
+   * 发布：校验 → 串行上传图片（逐张同步状态） → 拼正文 → 提交 `/c/c/thread/add` → 成功后清空草稿与吧缓存。
    */
   async publish(context: common.UIAbilityContext): Promise<ComposePublishResult> {
     const result: ComposePublishResult = new ComposePublishResult();
-    // 失败一律从这里出：界面提示、VM.error 常驻、hilog 留一条带步骤的痕迹。
-    // hilog 缓冲会被系统其它应用的日志冲掉，所以界面必须常驻显示原因，不能只弹一次 toast。
     const fail = (message: string): ComposePublishResult => {
       result.message = message;
       this.error = message;
@@ -381,19 +443,16 @@ export class ComposeVM {
 
     const account: string = accountWithPortrait();
     if (account.length === 0) { return fail('账号信息未就绪，请稍后重试'); }
-    const type: number = this.type;
-    const draft: ComposeDraft = this.drafts[type];
+    const draft: ComposeDraft = this.draft;
     const title: string = draft.title.trim();
     const body: string = draft.body;
     const media: string[] = draft.media.slice();
     const forumName: string = draft.forum.trim();
     const fid: number = draft.forumId;
-    const tabId: number = (type === 0 || type === 1) ? draft.tabId : 0;
+    const tabId: number = draft.tabId;
     const tabName: string = tabId > 0 ? draft.tabName.trim() : '';
     const topicId: number = draft.topicId;
     const topicName: string = draft.topic.trim();
-    // 展示范围与内容声明：官方 PC 发帖页把范围映射成 is_hide（'0' 全场景可见 / '1' 个人主页不可见），
-    // 内容声明直接传下发文案本身（见 `AddThreadParams.build` 注释里的取证）
     const isHide: string = draft.visibility === '个人主页不可见' ? '1' : '0';
     const contentStatement: string = draft.declaration;
     const mine: number = ++this.publishEpoch;
@@ -402,24 +461,35 @@ export class ComposeVM {
     this.publishing = true;
     this.publishStep = '';
     this.error = '';
+    this.mediaUploadStates = this.fillUploadStates(media.length, 'pending');
     try {
       const images: UploadedPostImage[] = [];
       for (let i = 0; i < media.length; i++) {
         if (!current()) { return fail('发布已取消'); }
         this.publishStep = `正在上传图片 ${i + 1}/${media.length}`;
+        this.setMediaUploadState(i, 'uploading');
         const prepared = await prepareUploadImage(media[i], forumName, current);
         if (!current()) { return fail('发布已取消'); }
-        if (prepared.cancelled) { return fail('图片上传已中断，请重试'); }
+        if (prepared.cancelled) {
+          this.setMediaUploadState(i, 'failed');
+          return fail('图片上传已中断，请重试');
+        }
         if (prepared.input === undefined) {
+          this.setMediaUploadState(i, 'failed');
           return fail(prepared.message.length > 0 ? prepared.message : '图片准备失败，请重试');
         }
         await this.uploader.upload(context, prepared.input);
         if (!current()) { return fail('发布已取消'); }
-        if (this.uploader.error.length > 0) { return fail(this.uploader.error); }
+        if (this.uploader.error.length > 0) {
+          this.setMediaUploadState(i, 'failed');
+          return fail(this.uploader.error);
+        }
         const uploaded: UploadedPostImage | undefined = this.uploader.image;
         if (uploaded === undefined || uploadedImageToken(uploaded).length === 0) {
+          this.setMediaUploadState(i, 'failed');
           return fail('图片上传未确认完成，请重试');
         }
+        this.setMediaUploadState(i, 'done');
         const snapshot: UploadedPostImage = new UploadedPostImage();
         snapshot.id = uploaded.id;
         snapshot.width = uploaded.width;
@@ -429,7 +499,7 @@ export class ComposeVM {
         images.push(snapshot);
       }
 
-      this.publishStep = '正在提交';
+      this.publishStep = '正在提交…';
       const content: string = composeBodyContent(composeBodyWithTopic(body, title, topicName), images);
       const device = await DeviceIdentity.ensure(context);
       if (!current()) { result.message = '发布已取消'; return result; }
@@ -445,9 +515,8 @@ export class ComposeVM {
       result.tid = response.result.tid;
       result.tidText = response.result.tidText;
       result.message = '发布成功';
-      // 该吧的列表快照已经过时：留着会让用户回到吧页看不见新帖
       try { await deleteForumSnapshot(context, authSession.forumCacheUid()); } catch (err) { /* 清缓存失败不影响发布结果 */ }
-      this.clearDrafts();
+      this.clearDraft();
       return result;
     } finally {
       if (mine === this.publishEpoch) {
@@ -458,9 +527,10 @@ export class ComposeVM {
     }
   }
 
-  /** 发布成功后清掉四个页签的全部草稿：内容已经发出，不应再以"待发"状态留着。 */
-  private clearDrafts(): void {
-    this.drafts = [new ComposeDraft(), new ComposeDraft(), new ComposeDraft(), new ComposeDraft()];
+  /** 发布成功后清空草稿与状态。 */
+  private clearDraft(): void {
+    this.draft = new ComposeDraft();
+    this.mediaUploadStates = [];
     this.forumSections = [];
     this.sectionsError = '';
     this.sectionsLoading = false;

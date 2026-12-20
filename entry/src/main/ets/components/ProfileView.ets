@@ -2,21 +2,15 @@
 
 import { RootPageHeader } from './PageHeader';
 import { SettingsCard, SettingsEntryRow } from './SettingsComponents';
-import { router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { authSession } from '../auth/AuthSession';
-import { AuthSnapshot, LoginResult } from '../auth/AuthModel';
+import { AuthSnapshot } from '../auth/AuthModel';
 import { AppTheme } from '../theme/Theme';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
-import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
-import {
-  AccountSwitcherDialogContent, AccountSwitcherEntry, accountSwitcherDialogOptions,
-  accountSwitcherListMaxHeight
-} from './AccountSwitcherDialog';
 import { AvatarComponent } from './AvatarComponent';
-import { ForumActionButton } from './ForumActionButton';
 import { GlassCircleButton } from './GlassCircleButton';
 import { ThemeModeIcon } from './ThemeModeIcon';
+import { UserGrowthBadge } from './UserGrowthBadge';
 import { portraitUrl } from '../model/ThreadDetail';
 import { formatCount } from '../model/UserProfile';
 import { NavigationService } from '../navigation/AppNavigation';
@@ -78,32 +72,11 @@ export struct ProfileView {
     return portraitUrl(authSession.snapshot.portrait, authSession.avatarRevision);
   }
 
-  private expValueText(snapshot: AuthSnapshot): string {
-    if (!snapshot.socialLoaded) { return '—'; }
-    if (snapshot.levelTargetScore > 0) {
-      return `${snapshot.levelScore}/${snapshot.levelTargetScore}`;
+  private accountSubtitle(snapshot: AuthSnapshot): string {
+    if (snapshot.tiebaUid.length > 0) {
+      return `贴吧 ID ${snapshot.tiebaUid}`;
     }
-    if (snapshot.levelScore > 0) {
-      return `经验 ${snapshot.levelScore}`;
-    }
-    return '—';
-  }
-
-  private expProgressPercent(snapshot: AuthSnapshot): number {
-    if (!snapshot.socialLoaded || snapshot.levelTargetScore <= 0) { return 0; }
-    const ratio: number = Math.min(1, Math.max(0, snapshot.levelScore / snapshot.levelTargetScore));
-    return Math.round(ratio * 100);
-  }
-
-  /**
-   * 经验条底轨色：用**中性叠加色**，不用 `SURFACE_MUTED`。
-   *
-   * 这一格直接落在页面背景上（`AppTheme.BG`），而 `SURFACE_MUTED`（浅色 #F0F0F4、纸色 #EFEAE0）
-   * 与背景（#F2F2F7 / #F3EEE4）几乎是同一个灰，整条底轨看不出来、右端边界也糊。
-   * 0.09 黑 / 0.14 白在深浅两套背景下都能压出可见边界，且不随主题色偏移。
-   */
-  private expTrackColor(): ResourceColor {
-    return themeModeStore.isDark ? '#24FFFFFF' : '#17000000';
+    return '查看个人主页';
   }
 
   /** 未登录/失效时的一句话提示；已登录时返回空串（不占用渲染） */
@@ -131,56 +104,6 @@ export struct ProfileView {
     return this.countText(snapshot, value);
   }
 
-  /*
-   * 等级与经验条**不接收参数**：@Builder 的按值参数在被替换的对象上不会触发内部刷新（快照整体替换时
-   * 昵称会变、这里的 Lv. 与经验却停在上一个账号，切号后只有重启才正常），所以和 statValue 一样，
-   * 在本 Builder 自己体内读 @Trace 源。
-   */
-  @Builder
-  ProfileExperienceBar() {
-    Column({ space: 5 }) {
-      Row({ space: 6 }) {
-        Text(authSession.snapshot.socialLoaded && authSession.snapshot.levelId > 0
-          ? `Lv.${authSession.snapshot.levelId}` : 'Lv.—')
-          .fontSize(12.5)
-          .fontWeight(FontWeight.Bold)
-          .fontStyle(FontStyle.Italic)
-          .fontColor(AppTheme.ACCENT_DARK)
-          .fontFeature('"tnum" 1')
-          .flexShrink(0)
-        Blank().layoutWeight(1)
-        Text(this.expValueText(authSession.snapshot))
-          .fontSize(11)
-          .fontColor(AppTheme.TEXT_SUB)
-          .fontFeature('"tnum" 1')
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-
-      Stack({ alignContent: Alignment.Start }) {
-        Row()
-          .width('100%')
-          .height(5)
-          .borderRadius(2.5)
-          .backgroundColor(this.expTrackColor())
-        if (this.expProgressPercent(authSession.snapshot) > 0) {
-          Row()
-            .width(`${this.expProgressPercent(authSession.snapshot)}%`)
-            .height(5)
-            .borderRadius(2.5)
-            .backgroundColor(AppTheme.ACCENT)
-        }
-      }
-      .width('100%')
-      .height(5)
-    }
-    .width('100%')
-    .margin({ top: 2 })
-    .alignItems(HorizontalAlign.Start)
-  }
-
   /**
    * 外观切换按钮的图标：当前档位对应的原生图标（太阳 / 月亮 / 左右半实心圆）。直接读 `themeModeStore.pref`
    * 与 `isDark`（`@Trace`），档位或系统深浅一变就重跑 Builder，图标自动换到新档位那一态。
@@ -190,106 +113,12 @@ export struct ProfileView {
     ThemeModeIcon({ mode: themeModeStore.pref, isDark: themeModeStore.isDark, iconSize: HEADER_ICON })
   }
 
-  @Local switchingAccountUid: number = 0;
-  private accountDialogId: number = 0;
-  private accountDialogSeq: number = 0;
-  private accountDialogOpening: boolean = false;
-
-  aboutToDisappear(): void {
-    this.closeAccountSwitcher();
-  }
-
   private hostContext(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
-  private showToast(message: string): void {
-    try { this.getUIContext().getPromptAction().showToast({ message }); } catch (_) {}
-  }
-
   private cycleThemeMode(): void {
     themeModeStore.setMode(nextThemeModePref(themeModeStore.pref), this.hostContext());
-  }
-
-  private openAccountSwitcher(): void {
-    authSession.refreshSavedAccounts(this.hostContext());
-    if (this.accountDialogOpening || this.accountDialogId !== 0) {
-      return;
-    }
-    this.accountDialogOpening = true;
-    const seq: number = ++this.accountDialogSeq;
-    this.getUIContext().getPromptAction().openCustomDialog(
-      accountSwitcherDialogOptions(
-        (): void => { this.AccountSwitcherDialog(); },
-        windowBreakpoint.widthVp,
-        (): boolean => this.switchingAccountUid === 0 && !authSession.switchingAccount,
-        (): void => {
-          if (this.accountDialogSeq === seq) {
-            this.accountDialogId = 0;
-            this.accountDialogOpening = false;
-          }
-        }
-      )
-    ).then((id: number): void => {
-      if (this.accountDialogSeq !== seq) {
-        try { this.getUIContext().getPromptAction().closeCustomDialog(id); } catch (_) {}
-        return;
-      }
-      this.accountDialogId = id;
-      this.accountDialogOpening = false;
-    }).catch((): void => {
-      if (this.accountDialogSeq === seq) {
-        this.accountDialogId = 0;
-        this.accountDialogOpening = false;
-      }
-    });
-  }
-
-  private closeAccountSwitcher(): void {
-    this.accountDialogSeq++;
-    this.accountDialogOpening = false;
-    const id: number = this.accountDialogId;
-    this.accountDialogId = 0;
-    if (id !== 0) {
-      try {
-        this.getUIContext().getPromptAction().closeCustomDialog(id);
-      } catch (_) {}
-    }
-  }
-
-  private async handleSwitchAccount(entry: AccountSwitcherEntry): Promise<void> {
-    if (this.switchingAccountUid > 0 || authSession.switchingAccount || entry.isCurrent || entry.uid <= 0) {
-      return;
-    }
-    this.switchingAccountUid = entry.uid;
-    try {
-      const result: LoginResult = await authSession.switchAccount(this.hostContext(), entry.uid);
-      if (!result.ok) {
-        this.showToast(result.message);
-        return;
-      }
-      this.closeAccountSwitcher();
-      this.showToast(`已切换到 ${entry.displayName}`);
-    } finally {
-      this.switchingAccountUid = 0;
-    }
-  }
-
-  private handleAddAccount(): void {
-    this.closeAccountSwitcher();
-    try {
-      void this.getUIContext().getRouter().pushUrl({ url: 'pages/Login' });
-    } catch (_) {}
-  }
-
-  @Builder
-  AccountSwitcherDialog() {
-    AccountSwitcherDialogContent({
-      maxListHeight: accountSwitcherListMaxHeight(windowBreakpoint.heightVp),
-      switchingUid: this.switchingAccountUid,
-      onSelectAccount: (entry: AccountSwitcherEntry): void => { void this.handleSwitchAccount(entry); },
-      onAddAccount: (): void => { this.handleAddAccount(); }
-    })
   }
 
   @Builder
@@ -330,14 +159,28 @@ export struct ProfileView {
               traceTag: 'self'
             })
             Column({ space: 5 }) {
-              Text(this.accountTitle(authSession.snapshot))
-                .fontSize(21)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(AppTheme.TEXT_MAIN)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Row({ space: 6 }) {
+                Text(this.accountTitle(authSession.snapshot))
+                  .fontSize(21)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(AppTheme.TEXT_MAIN)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .flexShrink(1)
+                if (authSession.snapshot.isLoggedIn() && authSession.snapshot.socialLoaded &&
+                  authSession.snapshot.levelId >= 0) {
+                  UserGrowthBadge({ level: authSession.snapshot.levelId, regular: true })
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
               if (authSession.snapshot.isLoggedIn()) {
-                this.ProfileExperienceBar()
+                Text(this.accountSubtitle(authSession.snapshot))
+                  .fontSize(13)
+                  .fontColor(AppTheme.TEXT_MUTED)
+                  .fontFeature('"tnum" 1')
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
               } else if (this.noteLine(authSession.snapshot).length > 0) {
                 Text(this.noteLine(authSession.snapshot))
                   .fontSize(12.5)
@@ -350,12 +193,6 @@ export struct ProfileView {
           }
           .layoutWeight(1)
           .alignItems(VerticalAlign.Center)
-          .onClick((): void => {
-            if (authSession.snapshot.isLoggedIn()) {
-              NavigationService.openUser({ uid: authSession.snapshot.uid,
-                portrait: authSession.snapshot.portrait, name: this.accountTitle(authSession.snapshot) });
-            }
-          })
 
           if (!authSession.snapshot.isLoggedIn()) {
             Button('登录')
@@ -365,17 +202,6 @@ export struct ProfileView {
               .backgroundColor(AppTheme.ACCENT)
               .fontColor(AppTheme.ON_ACCENT)
               .onClick((): void => { void this.getUIContext().getRouter().pushUrl({ url: 'pages/Login' }); })
-          } else {
-            ForumActionButton({
-              label: '切换账号',
-              actionSymbol: $r('sys.symbol.chevron_down'),
-              trailingSymbol: true,
-              pillWidth: 88,
-              minTouchHeight: 32,
-              useMaterial: true,
-              accessibilityLabel: '切换账号',
-              onTap: (): void => { this.openAccountSwitcher(); }
-            })
           }
         }
         .width('100%')
@@ -383,6 +209,12 @@ export struct ProfileView {
         .padding({ top: 6, bottom: 6 })
         .margin({ top: 12 })
         .alignItems(VerticalAlign.Center)
+        .onClick((): void => {
+          if (authSession.snapshot.isLoggedIn()) {
+            NavigationService.openUser({ uid: authSession.snapshot.uid,
+              portrait: authSession.snapshot.portrait, name: this.accountTitle(authSession.snapshot) });
+          }
+        })
 
         if (authSession.snapshot.isLoggedIn()) {
           Row() {

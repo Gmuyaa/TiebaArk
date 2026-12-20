@@ -126,7 +126,7 @@ export struct ForumIdentity {
   }
 
   private heroActionFg(): ResourceColor {
-    return this.heroActionIsMuted() ? '#E6FFFFFF' : '#FFFFFF';
+    return this.heroActionIsMuted() ? '#E6FFFFFF' : AppTheme.ON_ACCENT;
   }
 
   @Builder

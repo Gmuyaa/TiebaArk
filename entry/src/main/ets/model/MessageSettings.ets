@@ -40,10 +40,10 @@ export function parseMessageSettings(text: string): MessageSettings {
 export const ALL_MESSAGE_MASK_VALUES: number[] = [0, 1, 3];
 
 export function messageMaskLabel(value: number): string {
-  if (value === 0) { return '接收全部私信'; }
-  if (value === 1) { return '拒收陌生人私信'; }
-  if (value === 3) { return '拒收全部私信'; }
-  return '未确认';
+  if (value === 0) { return '接收全部'; }
+  if (value === 1) { return '拒收陌生人'; }
+  if (value === 3) { return '拒收全部'; }
+  return '暂未获取';
 }
 
 export function messageMaskOptionLabels(): string[] {

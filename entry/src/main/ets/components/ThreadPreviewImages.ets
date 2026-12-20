@@ -2,8 +2,8 @@ import { display } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { AppTheme } from '../theme/Theme';
 import {
-  CARD_IMAGE_GAP, FULL_BLEED_IMAGE_GAP, FeedImageBox, FeedImageInfo, feedImageBox, feedImageInfo,
-  feedPreviewInfo, previewRowHeight, rememberMeasuredImage, PREVIEW_GAP, PREVIEW_RADIUS
+  CARD_IMAGE_GAP, FULL_BLEED_IMAGE_GAP, FeedImageBox, FeedImageInfo, feedImageInfo,
+  feedPreviewInfo, rememberMeasuredImage, PREVIEW_GAP, PREVIEW_RADIUS
 } from '../model/HomeFeedPresentation';
 import { ImageLoadStore, imageLoadStore } from '../common/appearance/ImageLoadStore';
 import {
@@ -13,9 +13,7 @@ import {
 import { ContentImage } from '../model/ThreadDetail';
 import { ImageTransitionGallery, ImageTransitionSource, ImageTransitionTarget } from './ImageTransition';
 import { ImageTransitionCrop, imageTransitionCrop } from '../model/ImageTransitionCrop';
-import { ImageLayoutMode } from '../model/ImageLayout';
 import { ReadingDecodeSize, readingImageInfo } from '../model/PostImageLayout';
-import { ImageLayoutStore, imageLayoutStore } from '../common/appearance/ImageLayoutStore';
 import {
   FeedImageTransform, modernFeedDecodeSize, modernFeedImageBox, modernFeedImageBoxForColumns,
   modernFeedImageGap, modernFeedImageTransform, modernFeedPreviewIndices, modernFeedTotalLabel
@@ -28,335 +26,6 @@ interface PreviewImageComplete {
   width: number;
   height: number;
   loadingStatus: number;
-}
-
-@ComponentV2
-struct ThreadPreviewImage {
-  @Local private sharedBindingEnabled: boolean = true;
-  private imageTransition: ImageTransitionSource = new ImageTransitionSource((enabled: boolean): void => {
-    this.sharedBindingEnabled = enabled;
-  });
-  @Require @Param url: string;
-  @Param origin: string = '';
-  /** 在本卡 `images` 里的下标（回报容器高度用） */
-  @Param index: number = 0;
-  @Param transitionGallery: ImageTransitionGallery | undefined = undefined;
-  @Param contentWidth: number = 300;
-  @Param multiple: boolean = false;
-  @Param density: number = 1;
-  @Event onOpen: () => void = (): void => {};
-
-  @Event onBoxHeight: (index: number, height: number) => void = (_index: number, _height: number): void => {};
-  @Local imageLoad: ImageLoadStore = imageLoadStore;
-  @Local private policy: ImageLoadPolicy = imageLoadStore.currentPolicy();
-  @Local loaded: boolean = false;
-  @Local failed: boolean = false;
-  /** 本次加载确认到的实际源尺寸；空 = 还没加载出来，用缓存/占位框 */
-  @Local actual: FeedImageInfo = new FeedImageInfo();
-  @Local private staticFrame: image.PixelMap | undefined = undefined;
-  @Local private staticFrameUrl: string = '';
-  private staticFrameLoadingUrl: string = '';
-  private alive: boolean = false;
-  private visible: boolean = false;
-  private requestEpoch: number = 0;
-  private unregisterReturn: () => void = (): void => {};
-
-  aboutToAppear(): void {
-    this.alive = true;
-    this.policy = this.imageLoad.currentPolicy();
-    this.invalidateRequest();
-    this.registerReturnSource();
-    this.ensureStaticFrame();
-  }
-
-  private isOff(): boolean { return this.policy.quality === ImageQuality.OFF; }
-
-  private isGif(): boolean { return isGifFeedImage(feedImageInfo(this.url), this.url); }
-
-  private needsStaticGifFrame(): boolean {
-    return !this.isOff() && !this.policy.gifPlays && this.isGif();
-  }
-
-  private releaseStaticFrame(): void {
-    const prev: image.PixelMap | undefined = this.staticFrame;
-    this.staticFrame = undefined;
-    this.staticFrameUrl = '';
-    this.staticFrameLoadingUrl = '';
-    releaseStaticGifFrame(prev);
-  }
-
-  private ensureStaticFrame(): void {
-    if (!this.alive || !this.needsStaticGifFrame()) { return; }
-    const src: string = this.resolvedSource();
-    if (src.length === 0) { return; }
-    if (this.staticFrameUrl === src && this.staticFrame !== undefined) { return; }
-    if (this.staticFrameLoadingUrl === src) { return; }
-    const url: string = this.url;
-    const epoch: number = this.requestEpoch;
-    this.staticFrameLoadingUrl = src;
-    void loadStaticGifFrame(src).then((frame: image.PixelMap | undefined): void => {
-      if (!this.alive || this.isOff() || !this.needsStaticGifFrame() ||
-        epoch !== this.requestEpoch || url !== this.url || this.resolvedSource() !== src) {
-        releaseStaticGifFrame(frame);
-        return;
-      }
-      this.getUIContext().runScopedTask((): void => {
-        if (!this.alive || this.isOff() || !this.needsStaticGifFrame() ||
-          epoch !== this.requestEpoch || url !== this.url || this.resolvedSource() !== src) {
-          releaseStaticGifFrame(frame);
-          return;
-        }
-        this.staticFrameLoadingUrl = '';
-        if (frame === undefined) {
-          this.imageTransition.invalidate();
-          this.failed = true;
-          this.loaded = false;
-          return;
-        }
-        const old: image.PixelMap | undefined = this.staticFrame;
-        this.staticFrame = frame;
-        this.staticFrameUrl = src;
-        releaseStaticGifFrame(old);
-      });
-    });
-  }
-
-  private resolvedSource(): string { return feedPreviewSource(feedImageInfo(this.url), this.url, this.policy); }
-
-  private invalidateRequest(): void {
-    ++this.requestEpoch;
-    this.releaseStaticFrame();
-    this.imageTransition.invalidate();
-    this.loaded = false;
-    this.failed = false;
-  }
-
-  private originUrl(): string { return this.origin || feedImageInfo(this.url).origin || this.url; }
-
-  private registerReturnSource(): void {
-    this.unregisterReturn();
-    this.unregisterReturn = (): void => {};
-    if (!this.alive || this.transitionGallery === undefined) { return; }
-    const url: string = this.url;
-    const origin: string = this.originUrl();
-    const index: number = this.index;
-    this.unregisterReturn = this.transitionGallery.register(index, origin,
-      (): ImageTransitionTarget | undefined => {
-        if (!this.alive || !this.visible || this.isOff() || !this.loaded ||
-          url !== this.url || origin !== this.originUrl() || index !== this.index ||
-          !this.imageTransition.canOpenShared()) { return undefined; }
-        return new ImageTransitionTarget(this.imageTransition, this.resolvedSource(), origin, 0,
-          undefined, undefined, undefined, this.sourceAspectRatio());
-      });
-  }
-
-  @Monitor('transitionGallery')
-  onReturnGalleryChanged(): void {
-    this.imageTransition.invalidate();
-    this.registerReturnSource();
-  }
-
-  @Monitor('imageLoad.revision')
-  onPolicyChanged(): void {
-    const prevOff: boolean = this.isOff();
-    const prevSource: string = this.resolvedSource();
-    const prevStatic: boolean = this.needsStaticGifFrame();
-    this.policy = this.imageLoad.currentPolicy();
-    const nextOff: boolean = this.isOff();
-    const nextSource: string = this.resolvedSource();
-    const nextStatic: boolean = this.needsStaticGifFrame();
-    if (prevOff !== nextOff || prevSource !== nextSource || prevStatic !== nextStatic) {
-      this.invalidateRequest();
-      this.registerReturnSource();
-      this.ensureStaticFrame();
-    }
-  }
-
-  /**
-   * URL 变了（列表项复用）＝ 换成另一张图：成功态、失败态与实测尺寸一律作废，否则上一张图的尺寸会串到新图上。
-   */
-  @Monitor('url')
-  onUrlChanged(): void {
-    this.policy = this.imageLoad.currentPolicy();
-    this.invalidateRequest();
-    this.actual = new FeedImageInfo();
-    this.registerReturnSource();
-    this.ensureStaticFrame();
-  }
-
-  @Monitor('origin', 'index')
-  onTransitionIdentityChanged(): void {
-    this.imageTransition.invalidate();
-    this.registerReturnSource();
-  }
-
-  aboutToDisappear(): void {
-    this.unregisterReturn();
-    this.unregisterReturn = (): void => {};
-    this.alive = false;
-    this.visible = false;
-    this.invalidateRequest();
-  }
-
-  private frame(): FeedImageBox {
-    return feedImageBox(feedPreviewInfo(this.url), this.contentWidth, this.multiple, this.density);
-  }
-
-  private sourceAspectRatio(): number {
-    const info: FeedImageInfo = this.actual.width > 0 && this.actual.height > 0 ? this.actual : feedPreviewInfo(this.url);
-    return info.width > 0 && info.height > 0 ? info.width / info.height : 0;
-  }
-
-  private classicTopCropScale(frame: FeedImageBox): number {
-    if (!frame.long || !(frame.width > 0) || !(frame.height > 0)) { return 1; }
-    const drawn: FeedImageInfo = this.actual.width > 0 && this.actual.height > 0 ? this.actual : feedPreviewInfo(this.url);
-    if (!(drawn.width > 0) || !(drawn.height > 0)) { return 1; }
-    const srcRatio: number = drawn.width / drawn.height;
-    const boxRatio: number = frame.width / frame.height;
-    if (!(srcRatio > 0) || srcRatio >= boxRatio) { return 1; }
-    const scale: number = boxRatio / srcRatio;
-    return Number.isFinite(scale) && scale > 1 ? scale : 1;
-  }
-
-  /**
-   * 容器比例与本次实际绘制的资源比例不一致时 `Cover` 裁切填满，一致时沿用 `Contain`（此时等价，不会裁掉内容）。
-   * 长图在已知尺寸时改用 `Contain` + 顶部中心等比缩放，保证露出顶部而非居中裁切。
-   */
-  private imageFit(frame: FeedImageBox): ImageFit {
-    if (this.classicTopCropScale(frame) > 1) { return ImageFit.Contain; }
-    if (frame.long) { return ImageFit.Cover; }
-    const drawn: FeedImageInfo = this.actual;
-    if (!(drawn.width > 0) || !(drawn.height > 0)) { return ImageFit.Contain; }
-    const boxRatio: number = frame.width / frame.height;
-    const srcRatio: number = drawn.width / drawn.height;
-    const drift: number = Math.abs(boxRatio - srcRatio) / Math.max(boxRatio, srcRatio);
-    return drift > 0.05 ? ImageFit.Cover : ImageFit.Contain;
-  }
-
-  private classicImageScale(frame: FeedImageBox): ScaleOptions {
-    const scale: number = this.classicTopCropScale(frame);
-    return scale > 1 ? { x: scale, y: scale, centerX: '50%', centerY: 0 } : { x: 1, y: 1 };
-  }
-
-  private applyLoaded(event: PreviewImageComplete | undefined): void {
-    if (event === undefined || event.loadingStatus !== 1) { return; }
-    if (!(event.width > 0) || !(event.height > 0)) { return; }
-    const known: FeedImageInfo = feedImageInfo(this.url);
-    const measured: FeedImageInfo = new FeedImageInfo();
-    measured.width = event.width;
-    measured.height = event.height;
-    measured.long = known.long;
-    measured.origin = known.origin;
-    this.actual = measured;
-    this.loaded = true;
-    this.failed = false;
-    // 复用已确认的尺寸：滚出再滚入直接从真实尺寸开始，不再从占位框起步
-    rememberMeasuredImage(this.url, event.width, event.height, measured.long, measured.origin);
-  }
-
-  /**
-   * 绑定这次加载的回调：只有发起加载时那条 URL 仍是当前 URL 时才生效 —— 列表项复用后旧图的迟到回调不能写到新图上。
-   */
-  private completeHandler(url: string): (event?: PreviewImageComplete) => void {
-    const request: number = this.requestEpoch;
-    return (event?: PreviewImageComplete): void => {
-      if (!this.alive || (this.policy !== undefined && this.policy.quality === ImageQuality.OFF) ||
-        request !== this.requestEpoch || url !== this.url) { return; }
-      this.applyLoaded(event);
-      this.registerReturnSource();
-    };
-  }
-
-  private errorHandler(url: string): () => void {
-    const request: number = this.requestEpoch;
-    return (): void => {
-      if (!this.alive || (this.policy !== undefined && this.policy.quality === ImageQuality.OFF) ||
-        request !== this.requestEpoch || url !== this.url) { return; }
-      this.imageTransition.invalidate();
-      this.failed = true;
-      this.loaded = false;
-    };
-  }
-
-  build() {
-    Column() {
-      Stack({ alignContent: Alignment.TopStart }) {
-        if (this.isOff()) {
-          Text('点按查看图片')
-            .fontSize(12).fontColor(AppTheme.TEXT_SUB)
-            .width('100%').height('100%').textAlign(TextAlign.Center)
-        } else {
-          if (!this.loaded) {
-            Text(this.failed ? '图片加载失败' : '图片加载中…')
-              .fontSize(12).fontColor(AppTheme.TEXT_SUB)
-              .width('100%').height('100%').textAlign(TextAlign.Center)
-          }
-          if (this.resolvedSource().length > 0) {
-            if (this.needsStaticGifFrame()) {
-              if (this.staticFrame !== undefined && this.staticFrameUrl === this.resolvedSource()) {
-                Image(this.staticFrame)
-                  .width('100%')
-                  .height('100%')
-                  .objectFit(this.imageFit(this.frame()))
-                  .objectRepeat(ImageRepeat.NoRepeat)
-                  .scale(this.classicImageScale(this.frame()))
-                  .opacity(this.loaded ? 1 : 0)
-                  .onComplete(this.completeHandler(this.url))
-                  .onError(this.errorHandler(this.url))
-              }
-            } else {
-              ForEach([this.resolvedSource()], (src: string) => {
-                Image(src)
-                  // 共享转场临时改变外框尺寸时，内容必须跟随外框；固定vp会留下向左上角漂移的小图。
-                  .width('100%')
-                  .height('100%')
-                  .objectFit(this.imageFit(this.frame()))
-                  .objectRepeat(ImageRepeat.NoRepeat)
-                  .scale(this.classicImageScale(this.frame()))
-                  .opacity(this.loaded ? 1 : 0)
-                  .onComplete(this.completeHandler(this.url))
-                  .onError(this.errorHandler(this.url))
-              }, (src: string) => src)
-            }
-          }
-        }
-        if (this.frame().long && !this.isOff()) {
-          Text('长图').fontSize(11).fontColor(Color.White)
-            .backgroundColor('#88000000').borderRadius(5).padding(4).margin(8)
-        }
-        if (!this.isOff() && this.isGif()) {
-          Row() {
-            Text('GIF').fontSize(11).fontColor(Color.White)
-              .backgroundColor('#88000000').borderRadius(5)
-              .padding({ left: 5, right: 5, top: 3, bottom: 3 })
-          }.width('100%').height('100%').justifyContent(FlexAlign.End)
-            .alignItems(VerticalAlign.Bottom).padding(8).hitTestBehavior(HitTestMode.None)
-        }
-      }
-      // 外框与内部图片取同一份布局结果：图片多高，占位就多高，不留失效的占位高度
-      .width(this.frame().width)
-      .height(this.frame().height)
-      .backgroundColor(this.loaded ? Color.Transparent : AppTheme.SURFACE_MUTED)
-      .borderRadius(PREVIEW_RADIUS).clip(true)
-      .geometryTransition(this.sharedBindingEnabled && this.resolvedSource().length > 0
-        ? this.imageTransition.id(this.resolvedSource()) : '', { follow: true })
-      .renderFit(RenderFit.RESIZE_FILL)
-      .onClick(() => {
-        this.imageTransition.open(this.getUIContext(), this.resolvedSource(),
-          this.originUrl(), (): void => { this.onOpen(); }, 0,
-          !this.isOff() && this.loaded, undefined, undefined, undefined,
-          this.transitionGallery, this.index, this.sourceAspectRatio());
-      })
-    }.width(this.frame().width).height(this.frame().height)
-      .borderRadius(PREVIEW_RADIUS)
-      .border({ width: 0.5, color: AppTheme.DIVIDER })
-      // 父容器不参加共享几何，返回资格始终按原卡片位置判断，细边也不随转场放大成亮边。
-      .onVisibleAreaChange([0], (visible: boolean): void => { this.visible = visible; })
-      .onAreaChange((_old: Area, area: Area): void => {
-        const height: number = Number(area.height);
-        if (height > 0) { this.onBoxHeight(this.index, height); }
-      })
-  }
 }
 
 /** 首页方阵瓦片：等大方格 + 共享转场；评论多图也复用这套，见 ThreadDetail。 */
@@ -808,19 +477,13 @@ export struct ThreadPreviewImages {
   @Require @Param images: string[];
   /** 个人主页等入口直接提供的原图序列；其余入口沿用现有图片元数据。 */
   @Param originImages: string[] = [];
-  /** 只由首页与吧内列表开启；其他复用入口继续使用旧版。 */
-  @Param useImageLayoutPreference: boolean = false;
   @Param fullBleed: boolean = false;
   @Param contentWidthHint: number = 0;
-  @Local imageLayout: ImageLayoutStore = imageLayoutStore;
-  @Require @Param scroller: ListScroller;
+  /** 双列/多列信息流下只展示首图，多图时在右下角叠加 "+n"。 */
+  @Param singlePreview: boolean = false;
   @Event onOpenImage: (index: number) => void = (_index: number): void => {};
   @Local contentWidth: number = 300;
   @Local private measuredByArea: boolean = false;
-  /**
-   * 每张图容器的实测高度（vp），由子组件回报 —— 多图整行高度取其中的最大值。空数组 = 一张都还没量到，用占位行高。
-   */
-  @Local boxHeights: number[] = [];
   private density: number = 1;
   private transitionGallery: ImageTransitionGallery = new ImageTransitionGallery();
 
@@ -852,26 +515,27 @@ export struct ThreadPreviewImages {
 
   aboutToDisappear(): void { this.transitionGallery.dispose(); }
 
-  /** 多图整行高度：贴合内容（上限 PREVIEW_ROW_H），见 `previewRowHeight` */
-  private rowHeight(): number {
-    return previewRowHeight(this.boxHeights);
-  }
-
-  /**
-   * 子组件回报容器高度。只在真的变了才写状态（半 vp 容差），否则每次布局都触发一轮父组件重绘。
-   */
-  private reportBoxHeight(index: number, height: number): void {
-    if (index < 0 || index >= this.images.length) { return; }
-    const next: number[] = this.boxHeights.slice();
-    while (next.length < this.images.length) { next.push(0); }
-    if (Math.abs(next[index] - height) < 0.5) { return; }
-    next[index] = height;
-    this.boxHeights = next;
-  }
-
   build() {
     Column() {
-      if (this.useImageLayoutPreference && this.imageLayout.mode === ImageLayoutMode.MODERN) {
+      if (this.singlePreview && this.images.length > 0) {
+        Stack({ alignContent: Alignment.BottomEnd }) {
+          ModernThreadPreviewImage({ url: this.images[0], origin: this.originImages[0] || '',
+            index: 0, total: 1, showTotalLabel: false, contentWidth: this.contentWidth, density: this.density,
+            imageGap: this.resolvedGap(), transitionGallery: this.transitionGallery,
+            onOpen: (): void => { this.onOpenImage(0); } })
+          if (this.images.length > 1) {
+            Text(`+${this.images.length - 1}`)
+              .fontSize(11)
+              .fontColor(Color.White)
+              .fontFeature('"tnum" 1')
+              .backgroundColor('#88000000')
+              .borderRadius(5)
+              .padding({ left: 5, right: 5, top: 3, bottom: 3 })
+              .margin(8)
+              .hitTestBehavior(HitTestMode.None)
+          }
+        }
+      } else if (this.images.length > 0) {
         Row({ space: modernFeedImageGap(this.contentWidth, this.images.length, this.resolvedGap()) }) {
           ForEach(modernFeedPreviewIndices(this.images.length), (index: number) => {
             ModernThreadPreviewImage({ url: this.images[index], origin: this.originImages[index] || '',
@@ -880,31 +544,6 @@ export struct ThreadPreviewImages {
               onOpen: (): void => { this.onOpenImage(index); } })
           }, (index: number) => `${index}:${this.images[index]}`)
         }.width('100%').alignItems(VerticalAlign.Top)
-      } else if (this.images.length === 1) {
-        ThreadPreviewImage({ url: this.images[0], index: 0, contentWidth: this.contentWidth,
-          transitionGallery: this.transitionGallery,
-          origin: this.originImages[0] || '',
-          density: this.density,
-          onBoxHeight: (index: number, height: number): void => { this.reportBoxHeight(index, height); },
-          onOpen: (): void => { this.onOpenImage(0); } })
-      } else if (this.images.length > 1) {
-        List({ space: this.resolvedGap(), scroller: this.scroller }) {
-          ForEach(this.images, (url: string, index: number) => {
-            ListItem() {
-              ThreadPreviewImage({ url: url, index: index, contentWidth: this.contentWidth,
-                transitionGallery: this.transitionGallery,
-                origin: this.originImages[index] || '',
-                density: this.density, multiple: true,
-                onBoxHeight: (i: number, height: number): void => { this.reportBoxHeight(i, height); },
-                onOpen: (): void => { this.onOpenImage(index); } })
-            }.height(this.rowHeight())
-          }, (url: string, index: number) => `${index}:${url}`)
-        }
-        .listDirection(Axis.Horizontal).scrollBar(BarState.Off)
-        .scrollSnapAlign(ScrollSnapAlign.START).edgeEffect(EdgeEffect.None)
-        .width('100%').height(this.rowHeight())
-        .alignListItem(ListItemAlign.Start)
-        .nestedScroll({ scrollForward: NestedScrollMode.SELF_ONLY, scrollBackward: NestedScrollMode.SELF_ONLY })
       }
     }
     .width('100%').alignItems(HorizontalAlign.Start)

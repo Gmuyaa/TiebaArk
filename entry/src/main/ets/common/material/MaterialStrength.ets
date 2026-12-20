@@ -51,9 +51,9 @@ export function hdsLevelLabel(level: HdsMaterialLevelPref): string {
     case HdsMaterialLevelPref.AUTO:
       return '自动';
     case HdsMaterialLevelPref.EXQUISITE:
-      return '精美';
+      return '极致';
     case HdsMaterialLevelPref.GENTLE:
-      return '轻柔';
+      return '均衡';
     case HdsMaterialLevelPref.SMOOTH:
       return '流畅';
     default:

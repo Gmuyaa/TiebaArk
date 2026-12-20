@@ -31,17 +31,17 @@ export interface HomeTopNavOption {
 export const ALL_HOME_TOP_NAV_OPTIONS: HomeTopNavOption[] = [
   {
     value: HomeTopNavStyle.EDITORIAL,
-    label: '杂志大字号',
+    label: '大字标题',
     desc: '当前频道放大为粗体大标题，无外框胶囊，右侧圆形搜索'
   },
   {
     value: HomeTopNavStyle.HERO_DROPDOWN,
-    label: '大标题下拉',
+    label: '下拉切换',
     desc: '左上角仅留当前频道大标题与下拉切换菜单，极简聚焦'
   },
   {
     value: HomeTopNavStyle.BALANCED_ISLAND,
-    label: '居中微岛',
+    label: '居中胶囊',
     desc: '顶部居中三段玻璃微胶囊，右侧独立圆形搜索球'
   }
 ];

@@ -492,7 +492,7 @@ export function supportGroups(): SupportGroup[] {
   return [
     {
       id: 'qq_group_1',
-      label: 'QQ群',
+      label: 'QQ 群',
       schemeUrl: qqGroupSchemeUrl('1137959522'),
       url: QQ_GROUP_URL
     }

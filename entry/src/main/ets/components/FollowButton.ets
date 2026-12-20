@@ -75,7 +75,7 @@ export struct FollowButton {
     return this.vm.known && this.vm.following && !this.vm.pending;
   }
   private flatForeground(): ResourceColor {
-    return this.followedAppearance() || (!this.vm.known && !this.busy()) ? AppTheme.TEXT_SUB : '#FFFFFF';
+    return this.followedAppearance() || (!this.vm.known && !this.busy()) ? AppTheme.TEXT_SUB : AppTheme.ON_ACCENT;
   }
 
   private flatBackground(): ResourceColor {

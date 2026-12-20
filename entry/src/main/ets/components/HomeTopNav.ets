@@ -7,6 +7,7 @@ import { motionConfig, motionDuration } from '../common/appearance/MotionPolicy'
 import { FrameCallback } from '@kit.ArkUI';
 import { MaterialTabs } from './MaterialTabs';
 import { AppTheme } from '../theme/Theme';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { fontScaleStore, FontSizeScaleStore } from '../common/appearance/FontSizeScaleStore';
 import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
@@ -278,7 +279,7 @@ export struct HomeTopNav {
             .maxLines(1)
             .flexShrink(0)
             .fontWeight(this.selectedChannel === label ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(this.selectedChannel === label ? AppTheme.ACCENT_DARK : this.unselectedChannelColor())
+            .fontColor(this.selectedChannel === label ? AppTheme.ACCENT : this.unselectedChannelColor())
             .padding({ left: this.itemPadding(), right: this.itemPadding() })
             .onAreaChange((_old: Area, area: Area) => {
               this.updateChannelWidth(index, Number(area.width));
@@ -302,6 +303,10 @@ export struct HomeTopNav {
       : (this.style === HomeTopNavStyle.LIGHT_LABELS ? AppTheme.TEXT_MAIN : AppTheme.TAB_UNDERLINE_TEXT);
   }
 
+  private capsuleThumbColor(): ResourceColor {
+    return themeModeStore.isDark ? '#33FFFFFF' : '#14000000';
+  }
+
   /**
    * 选中底。`FILL_ISLAND`：高 40vp（官方悬浮面的内容盒高）、宽 = 槽位 − 左右各 4vp，不加投影、描边、
    * 单独模糊与下划线，字号字位都不变。视觉层级：外壳给官方材质，这一层只给"选中的是哪一个"。
@@ -315,7 +320,7 @@ export struct HomeTopNav {
         .width(this.islandSlotWidth() - ISLAND_FILL_INSET * 2)
         .height(ISLAND_INNER_H)
         .borderRadius(ISLAND_INNER_H / 2)
-        .backgroundColor(AppTheme.ACCENT_LIGHT)
+        .backgroundColor(this.capsuleThumbColor())
         .margin({ top: (this.itemHeight() - ISLAND_INNER_H) / 2 })
         .translate({ x: this.islandFillX() })
         .animation(motionConfig.responsiveParam())
@@ -324,8 +329,7 @@ export struct HomeTopNav {
         .width(kind === FILL_LINE ? 14 : this.channelWidth(this.selectedIndex()))
         .height(kind === FILL_LINE ? 3 : SELECTED_H)
         .borderRadius(kind === FILL_LINE ? 1.5 : SELECTED_H / 2)
-        .backgroundColor(kind === FILL_LINE ? AppTheme.ACCENT : AppTheme.ACCENT_LIGHT)
-        .opacity(kind === FILL_LINE ? 1 : 0.7)
+        .backgroundColor(kind === FILL_LINE ? AppTheme.ACCENT : this.capsuleThumbColor())
         .margin({ top: kind === FILL_LINE
           ? (this.itemHeight() + this.measuredTextH) / 2 + 3
           : (this.itemHeight() - SELECTED_H) / 2 })
@@ -518,7 +522,7 @@ export struct HomeTopNav {
           Text(label)
             .fontSize(this.selectedChannel === label ? 26 : 16)
             .fontWeight(this.selectedChannel === label ? FontWeight.Bold : FontWeight.Medium)
-            .fontColor(this.selectedChannel === label ? AppTheme.TEXT_MAIN : AppTheme.TEXT_MUTED)
+            .fontColor(this.selectedChannel === label ? AppTheme.ACCENT : AppTheme.TEXT_MUTED)
             .lineHeight(this.selectedChannel === label ? 32 : 24)
             .animation(motionConfig.responsiveParam())
             .accessibilityText(label)
@@ -619,7 +623,7 @@ export struct HomeTopNav {
           .width((pillWidth - 8) / this.channelLabels().length)
           .height(30)
           .borderRadius(15)
-          .backgroundColor(AppTheme.ACCENT_LIGHT)
+          .backgroundColor(this.capsuleThumbColor())
           .translate({ x: this.selectedChannelIndex() * ((pillWidth - 8) / this.channelLabels().length), y: 0 })
           .animation(motionConfig.responsiveParam())
           .hitTestBehavior(HitTestMode.None)

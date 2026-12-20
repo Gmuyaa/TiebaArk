@@ -11,6 +11,10 @@ import { HdsNavDestination } from '@kit.UIDesignKit';
 import { PageHeader } from '../components/PageHeader';
 import { AvatarComponent } from '../components/AvatarComponent';
 import { ForumLevelBadge } from '../components/ForumLevelBadge';
+import { RoleBadge } from '../components/RoleBadge';
+import {
+  RoleBadgeKind, formatMemberRoleBadgeLabel, resolveMemberRoleKind
+} from '../common/appearance/RoleBadgeDesign';
 import { ForumAvatarImage, forumAvatarRadius } from '../components/ForumAvatarImage';
 import { PostContentInline } from '../components/PostContentInline';
 import { DirectoryKind, DirectoryRoleGroup, DirectoryUser, ForumRuleSection, fanFollowTime, groupUsersByRole } from '../model/PageDirectory';
@@ -379,8 +383,14 @@ export struct DirectoryPage {
       Column({ space: 4 }) {
         Text(user.name).fontSize(15.5).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (user.level > 0 || this.teamExtraText(user).length > 0) {
+        if (resolveMemberRoleKind(user.role) !== RoleBadgeKind.NONE || user.level > 0 || this.teamExtraText(user).length > 0) {
           Row({ space: 6 }) {
+            if (resolveMemberRoleKind(user.role) !== RoleBadgeKind.NONE) {
+              RoleBadge({
+                kind: resolveMemberRoleKind(user.role),
+                label: formatMemberRoleBadgeLabel(user.role)
+              })
+            }
             if (user.level > 0) {
               ForumLevelBadge({ level: user.level, levelName: user.levelName })
             }

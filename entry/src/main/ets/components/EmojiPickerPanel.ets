@@ -71,7 +71,7 @@ export struct EmojiPickerPanel {
         .height(REPLY_EMOJI_TAB_SIZE)
         .borderRadius(REPLY_EMOJI_TAB_SIZE / 2)
         .justifyContent(FlexAlign.Center)
-        .backgroundColor(this.tab === 0 ? '#FFFFFF' : Color.Transparent)
+        .backgroundColor(this.tab === 0 ? AppTheme.CARD : Color.Transparent)
         .id('emoji-tab-builtin').accessibilityText('贴吧表情').accessibilitySelected(this.tab === 0)
         .onClick(() => {
           this.onTabChange(0);
@@ -86,7 +86,7 @@ export struct EmojiPickerPanel {
         .height(REPLY_EMOJI_TAB_SIZE)
         .borderRadius(REPLY_EMOJI_TAB_SIZE / 2)
         .justifyContent(FlexAlign.Center)
-        .backgroundColor(this.tab === 1 ? '#FFFFFF' : Color.Transparent)
+        .backgroundColor(this.tab === 1 ? AppTheme.CARD : Color.Transparent)
         .id('emoji-tab-saved').accessibilityText('收藏表情').accessibilitySelected(this.tab === 1)
         .onClick(() => {
           this.onTabChange(1);

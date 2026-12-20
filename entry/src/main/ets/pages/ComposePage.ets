@@ -1,11 +1,11 @@
 /**
- * 发帖页：类型页签、标题与正文编辑器、图片/表情、@ 与话题、吧选择、发布动作。
- * 草稿与选项状态在 `ComposeVM`、`ComposeOptionsVM`，发布走 `TiebaApi`；本页只做布局、
- * 键盘避让与面板开关。
+ * 发帖页：单一发帖编辑流，顶栏选吧胶囊与实底发布按钮、吸顶进度/草稿提示、
+ * 沉浸式标题与正文编辑器、响应式三列九宫格（含单图上传态）、紧凑元信息胶囊与精简悬浮工具栏。
  */
 import { common } from '@kit.AbilityKit';
 import { KeyboardAvoidMode as PageKeyboardAvoidMode, LengthMetrics, window } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
+import { ComposeForumPill } from '../components/ComposeForumPill';
 import { ComposeMaterialBar } from '../components/ComposeMaterialBar';
 import { EmojiPickerPanel } from '../components/EmojiPickerPanel';
 import { emojiPanelHeight, emojiPanelGridHeight, emojiPanelDialogOptions } from '../components/EmojiPanelDialog';
@@ -28,15 +28,19 @@ import { ComposePageParams, NavigationService } from '../navigation/AppNavigatio
 import { AppTheme } from '../theme/Theme';
 import { authSession } from '../auth/AuthSession';
 import {
-  SavedComposeSnapshot, SavedComposeTab, clearComposeDraft, hasSavedComposeContent,
-  loadComposeDraft, saveComposeDraft
+  SavedComposeSnapshot, SavedComposeTab, buildSingleComposeSnapshot, clearComposeDraft,
+  hasSavedComposeContent, loadComposeDraft, pickPrimaryComposeTab, saveComposeDraft
 } from '../utils/DraftStore';
 import { readStatusBarVp, STATUS_BAR_FALLBACK_VP } from '../utils/SafeArea';
 import { ComposeForumOption, ComposeOptionsVM } from '../viewmodel/ComposeOptionsVM';
-import { COMPOSE_TYPES, TITLE_MIN_LENGTH, TITLE_MAX_LENGTH, ComposeDraft, ComposePublishResult, ComposeVM, unsupportedComposeOptions } from '../viewmodel/ComposeVM';
+import {
+  TITLE_MIN_LENGTH, TITLE_MAX_LENGTH, MAX_MEDIA_COUNT, MediaUploadState,
+  ComposeDraft, ComposePublishResult, ComposeVM, normalizeTopicName
+} from '../viewmodel/ComposeVM';
 
 const TOP_BAR_HEIGHT: number = 40;
-const MEDIA_PREVIEW_SIZE: number = 96;
+const PUBLISH_BTN_WIDTH: number = 72;
+const MEDIA_GRID_GAP: number = 8;
 
 @ComponentV2
 export struct ComposePage {
@@ -48,6 +52,8 @@ export struct ComposePage {
   @Local previewUrls: string[] = [];
   @Local previewIndex: number = 0;
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
+  @Local topChromeH: number = STATUS_BAR_FALLBACK_VP + TOP_BAR_HEIGHT + 20;
+  @Local editorContentW: number = 320;
   @Local sheet: boolean = false;
   @Local sheetKind: string = '';
   @Local optionDraft: ComposeDraft = new ComposeDraft();
@@ -58,6 +64,13 @@ export struct ComposePage {
   @Local keyboardVp: number = 0;
   @Local lastKeyboardVp: number = 0;
   @Local emojiAwaitKeyboard: boolean = false;
+  @Local draggingMediaIndex: number = -1;
+  @Local safeBottomVp: number = AppTheme.BAR_SAFE_H;
+  @Local draftBannerVisible: boolean = false;
+  @Local draftOriginForum: string = '';
+  private draftOriginForumId: number = 0;
+  private draftOriginForumAvatar: string = '';
+  private initialRouteForum: string = '';
   private keyboardWin: window.Window | undefined = undefined;
   private keyboardAreaCb: ((data: window.AvoidAreaOptions) => void) | undefined = undefined;
   private keyboardWatchSeq: number = 0;
@@ -65,18 +78,15 @@ export struct ComposePage {
   private emojiDialogId: number = 0;
   private emojiDialogSeq: number = 0;
   private emojiDialogOpening: boolean = false;
-  private screenWvp: number = 0;
-  @Local safeBottomVp: number = AppTheme.BAR_SAFE_H;
-  private bodyControllers: RichEditorController[] = [new RichEditorController(), new RichEditorController(),
-    new RichEditorController(), new RichEditorController()];
-  private rebuildingBodies: boolean[] = [false, false, false, false];
-  private bodyReady: boolean[] = [false, false, false, false];
+  @Local screenWvp: number = 360;
+  private bodyController: RichEditorController = new RichEditorController();
+  private rebuildingBody: boolean = false;
+  private bodyReady: boolean = false;
   private closing: boolean = false;
   private draftSaveTimer: number = -1;
   private discardingDraft: boolean = false;
   private publishedOk: boolean = false;
   private draftLoadSeq: number = 0;
-  @Local draggingMediaIndex: number = -1;
   private previousKeyboardMode: PageKeyboardAvoidMode | undefined = undefined;
 
   private hostContext(): common.UIAbilityContext {
@@ -84,29 +94,21 @@ export struct ComposePage {
   }
 
   private buildDraftSnapshot(): SavedComposeSnapshot {
-    const snap: SavedComposeSnapshot = new SavedComposeSnapshot();
-    snap.type = this.vm.type;
-    snap.tabs = [];
-    for (let i = 0; i < this.vm.drafts.length; i++) {
-      const src: ComposeDraft = this.vm.drafts[i];
-      const tab: SavedComposeTab = new SavedComposeTab();
-      tab.title = src.title;
-      tab.body = src.body;
-      tab.forum = src.forum;
-      tab.forumId = src.forumId;
-      tab.forumAvatar = src.forumAvatar;
-      tab.tabId = src.tabId;
-      tab.tabName = src.tabName;
-      tab.topic = src.topic;
-      tab.topicId = src.topicId;
-      tab.visibility = src.visibility;
-      tab.declaration = src.declaration;
-      tab.mood = src.mood;
-      tab.media = src.media.slice();
-      tab.video = src.video;
-      snap.tabs.push(tab);
-    }
-    return snap;
+    const src: ComposeDraft = this.vm.draft;
+    const tab: SavedComposeTab = new SavedComposeTab();
+    tab.title = src.title;
+    tab.body = src.body;
+    tab.forum = src.forum;
+    tab.forumId = src.forumId;
+    tab.forumAvatar = src.forumAvatar;
+    tab.tabId = src.tabId;
+    tab.tabName = src.tabName;
+    tab.topic = src.topic;
+    tab.topicId = src.topicId;
+    tab.visibility = src.visibility;
+    tab.declaration = src.declaration;
+    tab.media = src.media.slice();
+    return buildSingleComposeSnapshot(tab);
   }
 
   private scheduleDraftSave(): void {
@@ -115,7 +117,7 @@ export struct ComposePage {
     this.draftSaveTimer = setTimeout((): void => {
       this.draftSaveTimer = -1;
       if (this.discardingDraft || this.publishedOk) { return; }
-      this.syncBody(this.vm.type);
+      this.syncBody();
       const snap: SavedComposeSnapshot = this.buildDraftSnapshot();
       void saveComposeDraft(this.hostContext(), authSession.forumCacheSessionKey(), snap);
     }, 800);
@@ -130,46 +132,79 @@ export struct ComposePage {
     const saved: SavedComposeSnapshot | undefined =
       await loadComposeDraft(context, authSession.forumCacheSessionKey());
     if (seq !== this.draftLoadSeq || saved === undefined || !hasSavedComposeContent(saved)) { return; }
-    if (this.vm.hasContent()) {
-      const routeOnly: boolean = hasRouteForum &&
-        this.vm.drafts.every((d: ComposeDraft): boolean =>
-          d.title.trim().length === 0 && d.body.trim().length === 0 &&
-          d.media.length === 0 && d.video.length === 0);
-      if (!routeOnly) { return; }
-    }
+    const primary: SavedComposeTab | undefined = pickPrimaryComposeTab(saved);
+    if (primary === undefined) { return; }
+    if (this.vm.hasUserEdits(this.initialRouteForum)) { return; }
+
     const routeForumName: string = hasRouteForum ? (this.routeParams?.forumName ?? '').trim() : '';
     const routeForumId: number = hasRouteForum ? (this.routeParams?.forumId ?? 0) : 0;
     const routeForumAvatar: string = hasRouteForum ? (this.routeParams?.forumAvatar ?? '') : '';
     const routeTabs: ForumTab[] | undefined = hasRouteForum ? this.routeParams?.tabs : undefined;
 
-    for (let i = 0; i < this.vm.drafts.length && i < saved.tabs.length; i++) {
-      const dst: ComposeDraft = this.vm.drafts[i];
-      const src: SavedComposeTab = saved.tabs[i];
-      dst.title = src.title;
-      dst.body = src.body;
-      dst.forum = src.forum;
-      dst.forumId = src.forumId;
-      dst.forumAvatar = src.forumAvatar;
-      dst.tabId = src.tabId;
-      dst.tabName = src.tabName;
-      dst.topic = src.topic;
-      dst.topicId = src.topicId;
-      dst.visibility = src.visibility;
-      dst.declaration = src.declaration;
-      dst.mood = src.mood;
-      dst.media = src.media.slice();
-      dst.video = src.video;
+    const dst: ComposeDraft = this.vm.draft;
+    dst.title = primary.title;
+    dst.body = primary.body;
+    dst.topic = primary.topic;
+    dst.topicId = primary.topicId;
+    dst.visibility = primary.visibility;
+    dst.declaration = primary.declaration;
+    dst.media = primary.media.slice();
+    this.vm.resetMediaUploadStates();
+
+    const savedForum: string = primary.forum.trim();
+    if (hasRouteForum && routeForumName.length > 0) {
+      if (savedForum.length > 0 && savedForum !== routeForumName) {
+        this.draftOriginForum = savedForum;
+        this.draftOriginForumId = primary.forumId;
+        this.draftOriginForumAvatar = primary.forumAvatar;
+      } else if (savedForum === routeForumName) {
+        dst.tabId = primary.tabId;
+        dst.tabName = primary.tabName;
+      }
+      if (dst.forum !== routeForumName) {
+        void this.vm.selectForum(context, routeForumName, routeForumId, routeForumAvatar, routeTabs);
+      } else {
+        this.vm.syncSections(context);
+      }
+    } else if (savedForum.length > 0) {
+      dst.forum = savedForum;
+      dst.forumId = primary.forumId;
+      dst.forumAvatar = primary.forumAvatar;
+      dst.tabId = primary.tabId;
+      dst.tabName = primary.tabName;
+      this.vm.syncSections(context);
     }
-    this.vm.type = saved.type >= 0 && saved.type < this.vm.drafts.length ? saved.type : 1;
-    if (hasRouteForum && routeForumName.length > 0 && this.vm.draft.forum !== routeForumName) {
-      void this.vm.selectForum(context, routeForumName, routeForumId, routeForumAvatar, routeTabs);
-    } else if (this.vm.draft.forum.length > 0) {
-      this.vm.syncSectionsForCurrentDraft(context);
+
+    if (this.bodyReady) {
+      this.restoreBody();
     }
-    if (this.bodyReady[this.vm.type]) {
-      this.restoreBody(this.vm.type);
+    this.draftBannerVisible = true;
+  }
+
+  private clearRestoredDraft(): void {
+    if (this.vm.publishing) { return; }
+    this.clearDraftTimer();
+    this.draftBannerVisible = false;
+    this.draftOriginForum = '';
+    this.draftOriginForumId = 0;
+    this.draftOriginForumAvatar = '';
+    const keepForum: boolean = this.initialRouteForum.length > 0;
+    this.vm.resetDraft(keepForum);
+    if (this.bodyReady) {
+      this.restoreBody();
     }
-    try { this.getUIContext().getPromptAction().showToast({ message: '已恢复上次草稿', duration: 1600 }); } catch (_) {}
+    void clearComposeDraft(this.hostContext(), authSession.forumCacheSessionKey());
+    try { this.getUIContext().getPromptAction().showToast({ message: '已清空草稿', duration: 1400 }); } catch (_) {}
+  }
+
+  private switchToDraftOriginForum(): void {
+    const origin: string = this.draftOriginForum.trim();
+    if (origin.length === 0 || this.vm.publishing) { return; }
+    void this.vm.selectForum(this.hostContext(), origin, this.draftOriginForumId, this.draftOriginForumAvatar);
+    this.draftOriginForum = '';
+    this.draftOriginForumId = 0;
+    this.draftOriginForumAvatar = '';
+    this.scheduleDraftSave();
   }
 
   aboutToAppear(): void {
@@ -177,11 +212,18 @@ export struct ComposePage {
     this.trackKeyboard();
     const context: common.UIAbilityContext = this.hostContext();
     readStatusBarVp(context)
-      .then((height: number): void => { this.statusBarH = height; }).catch((): void => {});
+      .then((height: number): void => {
+        this.statusBarH = height;
+        if (this.topChromeH < height + TOP_BAR_HEIGHT + 16) {
+          this.topChromeH = height + TOP_BAR_HEIGHT + 20;
+        }
+      }).catch((): void => {});
     void this.quickOptions.loadForums(context);
-    const hasRouteForum: boolean = this.routeParams !== undefined && (this.routeParams.forumName ?? '').trim().length > 0;
+    const routeName: string = (this.routeParams?.forumName ?? '').trim();
+    const hasRouteForum: boolean = this.routeParams !== undefined && routeName.length > 0;
+    this.initialRouteForum = hasRouteForum ? routeName : '';
     if (hasRouteForum && this.routeParams !== undefined) {
-      void this.vm.selectForum(context, this.routeParams.forumName ?? '', this.routeParams.forumId ?? 0,
+      void this.vm.selectForum(context, routeName, this.routeParams.forumId ?? 0,
         this.routeParams.forumAvatar ?? '', this.routeParams.tabs);
     }
     void this.restorePersistedDraft(context, hasRouteForum);
@@ -191,7 +233,7 @@ export struct ComposePage {
     ++this.draftLoadSeq;
     this.clearDraftTimer();
     if (!this.discardingDraft && !this.publishedOk) {
-      this.syncBody(this.vm.type);
+      this.syncBody();
       const snap: SavedComposeSnapshot = this.buildDraftSnapshot();
       if (hasSavedComposeContent(snap)) {
         void saveComposeDraft(this.hostContext(), authSession.forumCacheSessionKey(), snap);
@@ -283,6 +325,12 @@ export struct ComposePage {
     this.animateEmojiLayout((): void => { this.emojiOpen = false; this.emojiAwaitKeyboard = false; });
   }
 
+  private dismissInput(): void {
+    this.collapseEmoji();
+    this.bodyController.stopEditing();
+    this.getUIContext().getFocusController().clearFocus();
+  }
+
   private openEmojiPanelDialog(): void {
     if (this.emojiDialogId !== 0 || this.emojiDialogOpening || !this.emojiOpen) { return; }
     this.emojiDialogOpening = true;
@@ -336,8 +384,11 @@ export struct ComposePage {
       try { this.getUIContext().getPromptAction().showToast({ message: '正在发布中，请稍候' }); } catch (_) {}
       return;
     }
-    this.syncBody(this.vm.type);
-    if (!this.vm.hasContent()) { NavigationService.back(); return; }
+    this.syncBody();
+    if (!this.vm.hasContent(this.initialRouteForum)) {
+      NavigationService.back();
+      return;
+    }
     this.closing = true;
     this.getUIContext().getPromptAction().showDialog({
       title: '保留草稿？',
@@ -362,6 +413,7 @@ export struct ComposePage {
   }
 
   private openOption(kind: string): void {
+    if (this.vm.publishing) { return; }
     this.collapseEmoji();
     this.getUIContext().getFocusController().clearFocus();
     this.sheetKind = kind;
@@ -369,12 +421,12 @@ export struct ComposePage {
     this.sheet = true;
   }
 
-  private syncBody(type: number): void {
-    if (!this.bodyReady[type] || this.rebuildingBodies[type]) { return; }
-    const next: string = readEmojiEditor(this.bodyControllers[type], this.emojiPicker.memeTokenTable(),
+  private syncBody(): void {
+    if (!this.bodyReady || this.rebuildingBody) { return; }
+    const next: string = readEmojiEditor(this.bodyController, this.emojiPicker.memeTokenTable(),
       new Map<string, string>()).text;
-    if (next !== this.vm.drafts[type].body) {
-      this.vm.drafts[type].body = next;
+    if (next !== this.vm.draft.body) {
+      this.vm.draft.body = next;
       this.vm.clearError();
       this.scheduleDraftSave();
     }
@@ -382,25 +434,24 @@ export struct ComposePage {
 
   @Monitor('visualSettings.theme', 'themeSettings.isDark')
   refreshEditorColors(): void {
-    for (let type: number = 0; type < this.bodyControllers.length; type++) {
-      if (!this.bodyReady[type] || this.rebuildingBodies[type]) { continue; }
-      this.bodyControllers[type].setTypingStyle({ fontSize: 16, fontColor: AppTheme.TEXT_MAIN });
-      updateEmojiEditorTextColor(this.bodyControllers[type], AppTheme.TEXT_MAIN);
-    }
+    if (!this.bodyReady || this.rebuildingBody) { return; }
+    this.bodyController.setTypingStyle({ fontSize: 16, fontColor: AppTheme.TEXT_MAIN });
+    updateEmojiEditorTextColor(this.bodyController, AppTheme.TEXT_MAIN);
   }
 
-  private restoreBody(type: number): void {
-    this.bodyReady[type] = true;
-    this.rebuildingBodies[type] = true;
+  private restoreBody(): void {
+    this.bodyReady = true;
+    this.rebuildingBody = true;
     try {
-      this.bodyControllers[type].setTypingStyle({ fontSize: 16, fontColor: AppTheme.TEXT_MAIN });
-      restoreEmojiEditor(this.bodyControllers[type], this.vm.drafts[type].body, this.emojiPicker.memeTokenTable(), AppTheme.TEXT_MAIN);
+      this.bodyController.setTypingStyle({ fontSize: 16, fontColor: AppTheme.TEXT_MAIN });
+      restoreEmojiEditor(this.bodyController, this.vm.draft.body, this.emojiPicker.memeTokenTable(), AppTheme.TEXT_MAIN);
     }
-    finally { this.rebuildingBodies[type] = false; }
+    finally { this.rebuildingBody = false; }
   }
 
   private toggleEmoji(): void {
-    this.syncBody(this.vm.type);
+    if (this.vm.publishing) { return; }
+    this.syncBody();
     if (this.emojiOpen) {
       this.awaitEmojiKeyboard();
       this.getUIContext().getFocusController().activate(true, false);
@@ -408,31 +459,30 @@ export struct ComposePage {
     } else {
       this.clearKeyboardWait();
       this.animateEmojiLayout((): void => { this.emojiAwaitKeyboard = false; this.emojiOpen = true; });
-      this.bodyControllers[this.vm.type].stopEditing();
+      this.bodyController.stopEditing();
       this.getUIContext().getFocusController().clearFocus();
       this.openEmojiPanelDialog();
     }
   }
 
   private insertEmoji(url: string): void {
-    if (url.length === 0) { return; }
-    const controller: RichEditorController = this.bodyControllers[this.vm.type];
-    const caret: number = controller.getCaretOffset();
+    if (url.length === 0 || this.vm.publishing) { return; }
+    const caret: number = this.bodyController.getCaretOffset();
     const options: RichEditorImageSpanOptions = { imageStyle: { size: [22, 22] } };
     if (caret >= 0) { options.offset = caret; }
-    controller.addImageSpan(emojiSrc(url), options);
-    this.syncBody(this.vm.type);
+    this.bodyController.addImageSpan(emojiSrc(url), options);
+    this.syncBody();
   }
 
   private deleteEmoji(): void {
-    const controller: RichEditorController = this.bodyControllers[this.vm.type];
-    const spans: Array<RichEditorImageSpanResult | RichEditorTextSpanResult> = controller.getSpans();
+    if (this.vm.publishing) { return; }
+    const spans: Array<RichEditorImageSpanResult | RichEditorTextSpanResult> = this.bodyController.getSpans();
     if (spans.length === 0) { return; }
-    const caret: number = controller.getCaretOffset();
+    const caret: number = this.bodyController.getCaretOffset();
     const end: number = caret >= 0 ? caret : spans[spans.length - 1].offsetInSpan[1];
     if (end <= 0) { return; }
-    controller.deleteSpans({ start: end - 1, end: end });
-    this.syncBody(this.vm.type);
+    this.bodyController.deleteSpans({ start: end - 1, end: end });
+    this.syncBody();
   }
 
   @Builder
@@ -448,89 +498,33 @@ export struct ComposePage {
       onDelete: (): void => { this.deleteEmoji(); } })
   }
 
-  private isOptionPanel(): boolean {
-    return ['选择的吧', '添加话题', '设置展示范围', '内容声明'].includes(this.sheetKind);
+  private async pickImages(): Promise<void> {
+    if (this.vm.publishing) { return; }
+    const beforeCount: number = this.vm.draft.media.length;
+    await this.vm.pickMedia();
+    if (this.vm.draft.media.length !== beforeCount) {
+      this.scheduleDraftSave();
+    }
+    if (this.vm.error.length > 0) {
+      try { this.getUIContext().getPromptAction().showToast({ message: this.vm.error }); } catch (_) {}
+    }
   }
 
-  private async pick(asVideo: boolean = false): Promise<void> {
-    await this.vm.pickMedia(asVideo);
-    if (this.vm.error.length > 0) { try { this.getUIContext().getPromptAction().showToast({ message: this.vm.error }); } catch (_) {} }
+  private isPublishReady(): boolean {
+    return !this.vm.publishing && this.vm.publishBlocked().length === 0;
   }
 
-  private bodyHint(): string {
-    if (this.vm.type === 3) { return '描述你遇到的问题和已尝试的方法'; }
-    if (this.vm.type === 0) { return '分享你的想法，最多可添加9张图片'; }
-    return '分享你的想法…';
-  }
-
-  @Builder
-  TypeTabs() {
-    Row() {
-      ForEach(COMPOSE_TYPES, (label: string, index: number) => {
-        Column() {
-          Text(label).fontSize(16).fontWeight(this.vm.type === index ? FontWeight.Bold : FontWeight.Normal)
-            .fontColor(this.vm.type === index ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB).maxLines(1)
-            .maxFontScale(1.25)
-        }.layoutWeight(1).height(TOP_BAR_HEIGHT).justifyContent(FlexAlign.Center)
-          .borderRadius(TOP_BAR_HEIGHT / 2)
-          .accessibilityText(label).accessibilitySelected(this.vm.type === index)
-          .id(`compose-type-${index}`)
-          .onClick((): void => {
-            this.syncBody(this.vm.type);
-            this.collapseEmoji();
-            this.getUIContext().getFocusController().clearFocus();
-            this.vm.type = index;
-            this.vm.syncSectionsForCurrentDraft(this.hostContext());
-          })
-      }, (label: string): string => label)
-    }.width('100%').height('100%').padding({ left: 4, right: 4 })
-  }
-
-  @Builder
-  PublishAction() {
-    Row({ space: 4 }) {
-      if (this.vm.publishing) { LoadingProgress().width(16).height(16).color(AppTheme.TEXT_SUB) }
-      Text(this.vm.publishing ? '发布中' : '发布').fontSize(14).fontWeight(FontWeight.Bold)
-        .fontColor(this.vm.publishing ? AppTheme.TEXT_SUB :
-          (this.vm.publishBlocked().length === 0 ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB))
-        .maxLines(1).maxFontScale(1.25).textOverflow({ overflow: TextOverflow.Ellipsis })
-    }.width('100%').height('100%').justifyContent(FlexAlign.Center)
-      .enabled(!this.vm.publishing).borderRadius(TOP_BAR_HEIGHT / 2)
-      .id('compose-publish').accessibilityGroup(true)
-      .accessibilityText(this.vm.publishing ? '正在发布' : '发布')
-      .onClick((): void => { void this.startPublish(); })
-  }
-
-  /**
-   * 发布入口：先同步编辑器里的正文，再走本地校验 → 未支持选项确认 → 提交。
-   *
-   * 未支持的选项（展示范围/内容声明/话题/心情）先让用户确认会被忽略，
-   * 而不是发出去之后才发现设置没生效。
-   */
   private async startPublish(): Promise<void> {
     if (this.vm.publishing) { return; }
-    this.syncBody(this.vm.type);
+    this.syncBody();
     const blocked: string = this.vm.publishBlocked();
     if (blocked.length > 0) {
       try { this.getUIContext().getPromptAction().showToast({ message: blocked }); } catch (_) {}
       return;
     }
-    const ignored: string[] = unsupportedComposeOptions(this.vm.draft);
-    if (ignored.length > 0) {
-      let confirmed: boolean = false;
-      try {
-        const result = await this.getUIContext().getPromptAction().showDialog({
-          title: '这些选项本次发布不会生效',
-          message: `${ignored.join('、')}尚未接入发布接口，继续发布将忽略以上设置。`,
-          buttons: [{ text: '取消', color: AppTheme.TEXT_MAIN }, { text: '继续发布', color: AppTheme.ACCENT }]
-        });
-        confirmed = result.index === 1;
-      } catch (_) {}
-      if (!confirmed || this.vm.publishing) { return; }
-    }
     this.collapseEmoji();
+    this.bodyController.stopEditing();
     this.getUIContext().getFocusController().clearFocus();
-    // 发布成功会清空草稿，吧名必须在提交前留住
     const forumName: string = this.vm.draft.forum;
     const outcome: ComposePublishResult =
       await this.vm.publish(this.getUIContext().getHostContext() as common.UIAbilityContext);
@@ -539,30 +533,33 @@ export struct ComposePage {
       return;
     }
     this.publishedOk = true;
+    this.draftBannerVisible = false;
     this.clearDraftTimer();
     void clearComposeDraft(this.hostContext(), authSession.forumCacheSessionKey());
     try { this.getUIContext().getPromptAction().showToast({ message: '发布成功' }); } catch (_) {}
-    // 先关掉发帖页再进新帖：返回时回到吧页/首页，而不是回到已清空的编辑器
     NavigationService.back();
     if (outcome.tid > 0) {
       NavigationService.openThreadDetail({ tid: outcome.tid, forumName: forumName });
     }
   }
 
-  @Builder
-  Header() {
-    Row({ space: 8 }) {
-      GlassCircleButton({ symbol: $r('sys.symbol.xmark'), diameter: TOP_BAR_HEIGHT,
-        iconWeight: FontWeight.Regular, accessibilityLabel: '关闭发帖页',
-        onTap: (): void => { this.close(); } })
-        .borderRadius(TOP_BAR_HEIGHT / 2)
-      ComposeMaterialBar({ barHeight: TOP_BAR_HEIGHT, content: (): void => { this.TypeTabs(); } }).layoutWeight(1)
-      ComposeMaterialBar({ barHeight: TOP_BAR_HEIGHT, content: (): void => { this.PublishAction(); } }).width(72)
-    }.width('100%').padding({ left: 16, right: 16, top: this.statusBarH + 8, bottom: 16 })
+  private forumPillMaxWidth(): number {
+    const available: number = this.screenWvp - 32 - TOP_BAR_HEIGHT - PUBLISH_BTN_WIDTH - 24;
+    return Math.max(120, Math.min(240, Math.floor(available)));
+  }
+
+  private mediaTileSize(): number {
+    const width: number = this.editorContentW > 0 ? this.editorContentW : Math.max(240, this.screenWvp - 40);
+    return Math.max(76, Math.floor((width - MEDIA_GRID_GAP * 2) / 3));
+  }
+
+  private mediaUploadStateAt(index: number): MediaUploadState {
+    if (index < 0 || index >= this.vm.mediaUploadStates.length) { return 'idle'; }
+    return this.vm.mediaUploadStates[index];
   }
 
   private openMediaPreview(index: number): void {
-    if (this.vm.type === 2 || this.vm.draft.media.length === 0) { return; }
+    if (this.vm.publishing || this.vm.draft.media.length === 0) { return; }
     this.collapseEmoji();
     this.getUIContext().getFocusController().clearFocus();
     this.previewUrls = this.vm.draft.media.slice();
@@ -579,6 +576,12 @@ export struct ComposePage {
 
   private handleSelectForum(item: ComposeForumOption): void {
     void this.vm.selectForum(this.hostContext(), item.name, item.id, item.avatar);
+    if (item.name.trim() === this.draftOriginForum) {
+      this.draftOriginForum = '';
+      this.draftOriginForumId = 0;
+      this.draftOriginForumAvatar = '';
+    }
+    this.scheduleDraftSave();
   }
 
   private titleShortage(): number {
@@ -586,397 +589,632 @@ export struct ComposePage {
     return trimmed > 0 && trimmed < TITLE_MIN_LENGTH ? TITLE_MIN_LENGTH - trimmed : 0;
   }
 
-  @Builder
-  Media() {
-    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(10), cross: LengthMetrics.vp(10) } }) {
-      ForEach(this.vm.draft.media, (uri: string, index: number) => {
-        Stack({ alignContent: Alignment.TopEnd }) {
-          if (this.vm.type === 2) {
-            Column({ space: 8 }) {
-              SymbolGlyph($r('sys.symbol.video')).fontSize(30).fontColor([AppTheme.ACCENT])
-              Text('已选择视频').fontSize(13).fontColor(AppTheme.TEXT_MAIN)
-            }.width(MEDIA_PREVIEW_SIZE).height(MEDIA_PREVIEW_SIZE).justifyContent(FlexAlign.Center).backgroundColor(AppTheme.SURFACE_MUTED)
-          } else {
-            Image(uri).width(MEDIA_PREVIEW_SIZE).height(MEDIA_PREVIEW_SIZE).objectFit(ImageFit.Cover)
-              .accessibilityText(`查看第${index + 1}张图片，长按可拖动调整顺序`)
-              .onClick((): void => { this.openMediaPreview(index); })
-            if (this.vm.draft.media.length > 1) {
-              Row() {
-                if (index > 0) {
-                  SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(12).fontColor([Color.White])
-                    .padding({ left: 6, right: 6, top: 4, bottom: 4 })
-                    .accessibilityText(`将第${index + 1}张图片前移`)
-                    .onClick((): void => {
-                      this.vm.moveMedia(index, index - 1);
-                      this.scheduleDraftSave();
-                    })
-                }
-                Text(`${index + 1}`).fontSize(10).fontWeight(FontWeight.Medium).fontColor(Color.White)
-                  .layoutWeight(1).textAlign(TextAlign.Center)
-                if (index < this.vm.draft.media.length - 1) {
-                  SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([Color.White])
-                    .padding({ left: 6, right: 6, top: 4, bottom: 4 })
-                    .accessibilityText(`将第${index + 1}张图片后移`)
-                    .onClick((): void => {
-                      this.vm.moveMedia(index, index + 1);
-                      this.scheduleDraftSave();
-                    })
-                }
-              }
-              .width(MEDIA_PREVIEW_SIZE)
-              .height(22)
-              .backgroundColor('#7A000000')
-              .alignItems(VerticalAlign.Center)
-              .position({ x: 0, y: MEDIA_PREVIEW_SIZE - 22 })
-            }
-          }
-          Row() { CloseIcon({ iconSize: 12 }).width(12).height(12) }
-            .width(24).height(24).margin({ top: 4, right: 4 })
-            .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-            .backgroundColor(AppTheme.CARD).opacity(0.92).borderRadius(12).accessibilityText('移除附件')
-            .onClick((): void => {
-              this.vm.draft.media = this.vm.draft.media.filter((value: string): boolean => value !== uri);
-              this.vm.clearError();
-              this.scheduleDraftSave();
-            })
-        }
-        .borderRadius(16)
-        .clip(true)
-        .opacity(this.draggingMediaIndex === index ? 0.55 : 1)
-        .draggable(this.vm.type !== 2 && this.vm.draft.media.length > 1)
-        .onDragStart((): void => {
-          this.draggingMediaIndex = index;
-        })
-        .onDrop((): void => {
-          const from: number = this.draggingMediaIndex;
-          this.draggingMediaIndex = -1;
-          if (from >= 0 && from !== index) {
-            this.vm.moveMedia(from, index);
-            this.scheduleDraftSave();
-          }
-        })
-        .onDragEnd((): void => {
-          this.draggingMediaIndex = -1;
-        })
-      }, (uri: string): string => uri)
-      if (this.vm.draft.video.length > 0) {
-        Stack({ alignContent: Alignment.TopEnd }) {
-          Column({ space: 8 }) {
-            SymbolGlyph($r('sys.symbol.video')).fontSize(30).fontColor([AppTheme.ACCENT])
-            Text('已选择视频').fontSize(13).fontColor(AppTheme.TEXT_MAIN)
-          }.width(MEDIA_PREVIEW_SIZE).height(MEDIA_PREVIEW_SIZE).justifyContent(FlexAlign.Center).backgroundColor(AppTheme.SURFACE_MUTED)
-          Row() { CloseIcon({ iconSize: 12 }).width(12).height(12) }
-            .width(24).height(24).margin({ top: 4, right: 4 })
-            .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-            .backgroundColor(AppTheme.CARD).opacity(0.92).borderRadius(12).accessibilityText('移除视频')
-            .onClick((): void => { this.vm.draft.video = ''; this.vm.clearError(); })
-        }.borderRadius(16).clip(true)
-      }
-      if ((this.vm.type === 2 && this.vm.draft.media.length === 0) ||
-        (this.vm.type !== 2 && this.vm.draft.media.length < 9)) {
-        Column({ space: 8 }) {
-          SymbolGlyph(this.vm.type === 2 ? $r('sys.symbol.video') : $r('sys.symbol.plus'))
-            .fontSize(28).maxFontScale(1).fontWeight(FontWeight.Lighter).fontColor([AppTheme.TEXT_SUB])
-          Text(this.vm.picking ? '选择中…' : (this.vm.type === 2 ? '选择视频' :
-            (this.vm.draft.media.length > 0 ? `${this.vm.draft.media.length}/9` : '添加图片')))
-            .fontSize(12).fontColor(AppTheme.TEXT_SUB)
-        }.width(MEDIA_PREVIEW_SIZE).height(MEDIA_PREVIEW_SIZE).justifyContent(FlexAlign.Center).backgroundColor(AppTheme.SURFACE_MUTED)
-          .borderRadius(16).enabled(!this.vm.picking).opacity(this.vm.picking ? 0.5 : 1)
-          .id('compose-add-media').accessibilityGroup(true)
-          .accessibilityText(this.vm.type === 2 ? '选择视频' : `添加图片，已选${this.vm.draft.media.length}张，最多9张`)
-          .onClick((): void => { void this.pick(); })
-      }
-    }.width('100%').padding({ top: 12, bottom: 16 })
+  private hasCustomSettings(): boolean {
+    return this.vm.draft.visibility !== '全场景可见' || this.vm.draft.declaration.length > 0;
   }
 
-  private optionValue(title: string): string {
-    if (title === '选择的吧') { return this.vm.draft.forum || '选择合适的吧'; }
-    if (title === '添加心情') { return this.vm.draft.mood || '选择心情'; }
-    if (title === '悬赏帖贝') { return '暂未开放'; }
-    if (title === '添加话题') {
-      const topic: string = this.vm.draft.topic.trim().replace(/^#+|#+$/g, '');
-      return topic.length > 0 ? `#${topic}#` : '添加话题';
-    }
-    if (title === '设置展示范围') { return this.vm.draft.visibility; }
-    return this.vm.draft.declaration || '未设置';
+  private formattedTopic(): string {
+    return normalizeTopicName(this.vm.draft.topic);
   }
 
-  private optionHasCustomValue(title: string): boolean {
-    if (title === '添加话题') { return this.vm.draft.topic.trim().length > 0; }
-    if (title === '添加心情') { return this.vm.draft.mood.length > 0; }
-    if (title === '设置展示范围') { return this.vm.draft.visibility !== '全场景可见'; }
-    if (title === '内容声明') { return this.vm.draft.declaration.length > 0; }
-    return false;
-  }
-
-  private showSectionRow(): boolean {
-    return this.vm.supportsSections() && this.vm.draft.forum.length > 0 &&
+  private showSectionStrip(): boolean {
+    return this.vm.draft.forum.length > 0 &&
       (this.vm.sectionsLoading || this.vm.sectionsError.length > 0 || this.vm.forumSections.length > 0);
   }
 
-  @Builder
-  ForumAndSectionCard() {
-    Column() {
-      Row({ space: 12 }) {
-        SymbolGlyph($r('sys.symbol.message')).fontSize(18).maxFontScale(1)
-          .fontColor([this.vm.draft.forum.length > 0 ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB])
-          .flexShrink(0).accessibilityLevel('no')
-        Text('发布到').fontSize(14).fontColor(AppTheme.TEXT_MAIN).maxLines(1).layoutWeight(1)
-        Row({ space: 6 }) {
-          if (this.vm.draft.forum.length > 0) {
-            ForumAvatarImage({ url: this.vm.draft.forumAvatar, forumName: this.vm.draft.forum,
-              avatarSize: 20, radius: forumAvatarRadius(20) })
-          }
-          Text(this.vm.draft.forum || '选择合适的吧').fontSize(13)
-            .fontWeight(this.vm.draft.forum.length > 0 ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(this.vm.draft.forum.length > 0 ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        }.constraintSize({ maxWidth: '58%' }).flexShrink(1).alignItems(VerticalAlign.Center)
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).maxFontScale(1).fontColor([AppTheme.TEXT_SUB])
-          .flexShrink(0).accessibilityLevel('no')
-      }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
-        .id('compose-forum-row').accessibilityGroup(true)
-        .accessibilityText(`发布到，${this.vm.draft.forum || '选择合适的吧'}`)
-        .onClick((): void => { this.openOption('选择的吧'); })
+  private showQuickForumStrip(): boolean {
+    return this.vm.draft.forum.length === 0 && this.quickOptions.quickForums.length > 0;
+  }
 
-      if (this.quickOptions.quickForums.length > 0) {
+  @Builder
+  PublishAction() {
+    Row({ space: 4 }) {
+      if (this.vm.publishing) {
+        LoadingProgress().width(15).height(15).color(AppTheme.TEXT_SUB)
+      }
+      Text(this.vm.publishing ? '发布中' : '发布')
+        .fontSize(14)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.isPublishReady() ? AppTheme.ON_ACCENT : AppTheme.TEXT_SUB)
+        .maxLines(1)
+        .maxFontScale(1.2)
+    }
+    .width(PUBLISH_BTN_WIDTH)
+    .height(TOP_BAR_HEIGHT)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .borderRadius(TOP_BAR_HEIGHT / 2)
+    .backgroundColor(this.isPublishReady() ? AppTheme.ACCENT : AppTheme.SURFACE_MUTED)
+    .opacity(this.vm.publishing ? 0.72 : 1)
+    .enabled(!this.vm.publishing)
+    .clickEffect(!this.vm.publishing ? motionConfig.clickEffect(ClickEffectLevel.MIDDLE) : null)
+    .id('compose-publish')
+    .accessibilityGroup(true)
+    .accessibilityText(this.vm.publishing ? '正在发布' : '发布')
+    .onClick((): void => { void this.startPublish(); })
+  }
+
+  @Builder
+  Header() {
+    Row({ space: 8 }) {
+      GlassCircleButton({
+        symbol: $r('sys.symbol.xmark'),
+        diameter: TOP_BAR_HEIGHT,
+        iconWeight: FontWeight.Regular,
+        accessibilityLabel: '关闭发帖页',
+        onTap: (): void => { this.close(); }
+      })
+        .borderRadius(TOP_BAR_HEIGHT / 2)
+
+      Row() {
+        ComposeForumPill({
+          forumName: this.vm.draft.forum,
+          avatarUrl: this.vm.draft.forumAvatar,
+          maxWidth: this.forumPillMaxWidth(),
+          pillHeight: TOP_BAR_HEIGHT,
+          disabled: this.vm.publishing,
+          onTap: (): void => { this.openOption('选择的吧'); }
+        })
+      }
+      .layoutWeight(1)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+
+      this.PublishAction()
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: this.statusBarH + 8, bottom: 10 })
+  }
+
+  @Builder
+  StickyBanners() {
+    Column({ space: 8 }) {
+      if (this.vm.publishing || this.vm.publishStep.length > 0) {
+        Row({ space: 10 }) {
+          LoadingProgress().width(16).height(16).color(AppTheme.ACCENT_DARK)
+          Text(this.vm.publishStep.length > 0 ? this.vm.publishStep : '正在发布…')
+            .fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+        .borderRadius(14)
+        .backgroundColor(AppTheme.ACCENT_LIGHT)
+        .id('compose-publish-progress')
+      } else if (this.vm.error.length > 0) {
+        Row({ space: 10 }) {
+          Text(`发布失败：${this.vm.error}`)
+            .fontSize(13).fontColor(AppTheme.DANGER_TEXT).layoutWeight(1)
+            .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text('重试')
+            .fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppTheme.ACCENT_DARK)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(12).backgroundColor(AppTheme.CARD)
+            .onClick((): void => { void this.startPublish(); })
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).maxFontScale(1).fontColor([AppTheme.TEXT_SUB])
+            .padding(4)
+            .accessibilityText('关闭错误提示')
+            .onClick((): void => { this.vm.clearError(); })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 10, top: 10, bottom: 10 })
+        .borderRadius(14)
+        .backgroundColor(AppTheme.SURFACE_MUTED)
+        .alignItems(VerticalAlign.Center)
+        .id('compose-publish-error')
+      }
+
+      if (this.draftBannerVisible && !this.vm.publishing) {
+        Row({ space: 8 }) {
+          Text(this.draftOriginForum.length > 0 && this.draftOriginForum !== this.vm.draft.forum
+            ? `已恢复草稿（原属 ${this.draftOriginForum}吧）`
+            : '已恢复上次草稿')
+            .fontSize(12).fontColor(AppTheme.TEXT_SUB).layoutWeight(1)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.draftOriginForum.length > 0 && this.draftOriginForum !== this.vm.draft.forum) {
+            Text('切回原吧')
+              .fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppTheme.ACCENT_DARK)
+              .padding({ left: 6, right: 6, top: 3, bottom: 3 })
+              .onClick((): void => { this.switchToDraftOriginForum(); })
+          }
+          Text('清空')
+            .fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppTheme.DANGER_TEXT)
+            .padding({ left: 6, right: 6, top: 3, bottom: 3 })
+            .id('compose-draft-clear')
+            .onClick((): void => { this.clearRestoredDraft(); })
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(13).maxFontScale(1).fontColor([AppTheme.TEXT_MUTED])
+            .padding(4)
+            .accessibilityText('关闭草稿提示')
+            .onClick((): void => { this.draftBannerVisible = false; })
+        }
+        .width('100%')
+        .padding({ left: 12, right: 8, top: 8, bottom: 8 })
+        .borderRadius(12)
+        .backgroundColor(AppTheme.SURFACE_MUTED)
+        .alignItems(VerticalAlign.Center)
+        .id('compose-draft-banner')
+      }
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: windowBreakpoint.wideMaxWidth() })
+    .padding({ left: 16, right: 16, bottom: (this.vm.publishing || this.vm.error.length > 0 || this.draftBannerVisible) ? 8 : 0 })
+  }
+
+  @Builder
+  ContextStrip() {
+    if (this.showQuickForumStrip()) {
+      Row({ space: 8 }) {
+        Text('发到').fontSize(12).fontColor(AppTheme.TEXT_MUTED).flexShrink(0)
         Scroll() {
           Row({ space: 8 }) {
             ForEach(this.quickOptions.quickForums, (item: ComposeForumOption) => {
               Row({ space: 6 }) {
-                ForumAvatarImage({ url: item.avatar, forumName: item.name,
-                  avatarSize: 18, radius: forumAvatarRadius(18) })
-                Text(item.name).fontSize(13).maxLines(1)
-                  .fontWeight(this.vm.draft.forum === item.name ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(this.vm.draft.forum === item.name ? AppTheme.ACCENT_DARK : AppTheme.TEXT_MAIN)
-              }.padding({ left: 8, right: 10, top: 6, bottom: 6 }).borderRadius(14)
-                .backgroundColor(this.vm.draft.forum === item.name ? AppTheme.ACCENT_LIGHT : AppTheme.CARD)
-                .accessibilityGroup(true).accessibilityText(`快捷选择${item.name}吧`)
-                .accessibilitySelected(this.vm.draft.forum === item.name)
-                .onClick((): void => { this.handleSelectForum(item); })
+                ForumAvatarImage({
+                  url: item.avatar,
+                  forumName: item.name,
+                  avatarSize: 18,
+                  radius: forumAvatarRadius(18),
+                  onLoadError: (): void => { void this.quickOptions.retryAvatar(item.name, item.id); }
+                })
+                Text(item.name).fontSize(13).maxLines(1).fontColor(AppTheme.TEXT_MAIN)
+              }
+              .padding({ left: 8, right: 10, top: 6, bottom: 6 })
+              .borderRadius(14)
+              .backgroundColor(AppTheme.SURFACE_MUTED)
+              .accessibilityGroup(true)
+              .accessibilityText(`快捷选择${item.name}吧`)
+              .onClick((): void => { this.handleSelectForum(item); })
             }, (item: ComposeForumOption): string => `${item.name}|${item.avatar}|${item.id}`)
-          }.padding({ left: 12, right: 12 })
-        }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-          .padding({ top: 2, bottom: this.showSectionRow() ? 10 : 8 })
-      }
-
-      if (this.showSectionRow()) {
-        Divider().strokeWidth(0.5).color(AppTheme.DIVIDER).padding({ left: 12, right: 12 })
-        Row({ space: 10 }) {
-          Row({ space: 4 }) {
-            Text('版块分区').fontSize(13).fontColor(AppTheme.TEXT_SUB).maxLines(1)
-            SymbolGlyph($r('sys.symbol.info_circle')).fontSize(14).maxFontScale(1).fontColor([AppTheme.TEXT_MUTED])
-          }.alignItems(VerticalAlign.Center).flexShrink(0)
-            .accessibilityGroup(true).accessibilityText('版块分区说明')
-            .onClick((): void => { this.showSectionHelp(); })
-
-          if (this.vm.sectionsLoading) {
-            Row({ space: 6 }) {
-              LoadingProgress().width(14).height(14).color(AppTheme.TEXT_SUB)
-              Text('读取版块中…').fontSize(12).fontColor(AppTheme.TEXT_SUB)
-            }.layoutWeight(1)
-          } else if (this.vm.sectionsError.length > 0) {
-            Row({ space: 8 }) {
-              Text('读取失败').fontSize(12).fontColor(AppTheme.TEXT_SUB)
-              Text('重试').fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppTheme.ACCENT_DARK)
-                .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-                .onClick((): void => { void this.vm.retryForumSections(this.hostContext()); })
-            }.layoutWeight(1)
-          } else {
-            Scroll() {
-              Row({ space: 8 }) {
-                ForEach(this.vm.forumSections, (tab: ForumTab) => {
-                  Text(tab.name).fontSize(13).maxLines(1)
-                    .fontWeight(this.vm.draft.tabId === tab.id ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.vm.draft.tabId === tab.id ? AppTheme.ACCENT_DARK : AppTheme.TEXT_MAIN)
-                    .padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(14)
-                    .backgroundColor(this.vm.draft.tabId === tab.id ? AppTheme.ACCENT_LIGHT : AppTheme.CARD)
-                    .id(`compose-section-${tab.id}`)
-                    .accessibilityText(`版块分区，${tab.name}`)
-                    .accessibilitySelected(this.vm.draft.tabId === tab.id)
-                    .onClick((): void => { this.vm.toggleSection(tab); })
-                }, (tab: ForumTab): string => `${tab.id}|${tab.name}`)
-              }.padding({ right: 12 })
-            }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
           }
-        }.width('100%').padding({ left: 12, top: 10, bottom: 6 }).alignItems(VerticalAlign.Center)
-          .id('compose-section-row')
+        }
+        .layoutWeight(1)
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
       }
-    }.width('100%').backgroundColor(AppTheme.SURFACE_MUTED).borderRadius(16)
-      .padding({ top: 4, bottom: 4 })
+      .width('100%')
+      .padding({ top: 4, bottom: 10 })
+      .alignItems(VerticalAlign.Center)
+      .id('compose-quick-forums')
+    } else if (this.showSectionStrip()) {
+      Row({ space: 8 }) {
+        Row({ space: 4 }) {
+          Text('分区').fontSize(12).fontColor(AppTheme.TEXT_SUB).maxLines(1)
+          SymbolGlyph($r('sys.symbol.info_circle')).fontSize(13).maxFontScale(1).fontColor([AppTheme.TEXT_MUTED])
+        }
+        .alignItems(VerticalAlign.Center)
+        .flexShrink(0)
+        .accessibilityGroup(true)
+        .accessibilityText('版块分区说明')
+        .onClick((): void => { this.showSectionHelp(); })
+
+        if (this.vm.sectionsLoading) {
+          Row({ space: 6 }) {
+            LoadingProgress().width(14).height(14).color(AppTheme.TEXT_SUB)
+            Text('读取版块中…').fontSize(12).fontColor(AppTheme.TEXT_SUB)
+          }.layoutWeight(1)
+        } else if (this.vm.sectionsError.length > 0) {
+          Row({ space: 8 }) {
+            Text('版块读取失败').fontSize(12).fontColor(AppTheme.TEXT_SUB)
+            Text('重试').fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppTheme.ACCENT_DARK)
+              .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+              .onClick((): void => { void this.vm.retryForumSections(this.hostContext()); })
+          }.layoutWeight(1)
+        } else {
+          Scroll() {
+            Row({ space: 8 }) {
+              ForEach(this.vm.forumSections, (tab: ForumTab) => {
+                Text(tab.name)
+                  .fontSize(12)
+                  .maxLines(1)
+                  .fontWeight(this.vm.draft.tabId === tab.id ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.vm.draft.tabId === tab.id ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
+                  .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+                  .borderRadius(13)
+                  .backgroundColor(this.vm.draft.tabId === tab.id ? AppTheme.ACCENT_LIGHT : AppTheme.SURFACE_MUTED)
+                  .id(`compose-section-${tab.id}`)
+                  .accessibilityText(`版块分区，${tab.name}`)
+                  .accessibilitySelected(this.vm.draft.tabId === tab.id)
+                  .onClick((): void => {
+                    this.vm.toggleSection(tab);
+                    this.scheduleDraftSave();
+                  })
+              }, (tab: ForumTab): string => `${tab.id}|${tab.name}`)
+            }
+          }
+          .layoutWeight(1)
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+        }
+      }
+      .width('100%')
+      .padding({ top: 4, bottom: 10 })
+      .alignItems(VerticalAlign.Center)
+      .id('compose-section-row')
+    }
   }
 
   @Builder
-  OptionRow(symbol: Resource, title: string, showDivider: boolean = true) {
-    Column() {
-      Row({ space: 12 }) {
-        SymbolGlyph(symbol).fontSize(18).maxFontScale(1)
-          .fontColor([this.optionHasCustomValue(title) ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB])
-          .flexShrink(0).accessibilityLevel('no')
-        Text(title).fontSize(14).fontColor(AppTheme.TEXT_MAIN)
-          .maxLines(2).layoutWeight(1)
-        Text(this.optionValue(title)).fontSize(13)
-          .fontColor(this.optionHasCustomValue(title) ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
-          .fontWeight(this.optionHasCustomValue(title) ? FontWeight.Medium : FontWeight.Normal)
-          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: '48%' }).flexShrink(1)
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).maxFontScale(1).fontColor([AppTheme.TEXT_SUB])
-          .flexShrink(0).accessibilityLevel('no')
-      }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
-        .borderRadius(12).accessibilityGroup(true).accessibilityText(`${title}，${this.optionValue(title)}`)
-        .onClick((): void => { this.openOption(title); })
-      if (showDivider) {
-        Divider().strokeWidth(0.5).color(AppTheme.DIVIDER).padding({ left: 42, right: 12 })
+  MediaUploadOverlay(state: MediaUploadState) {
+    if (state === 'pending') {
+      Column() {
+        Text('等待中').fontSize(11).fontColor(Color.White).fontWeight(FontWeight.Medium)
       }
-    }.width('100%')
+      .width('100%').height('100%')
+      .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      .backgroundColor('#66000000')
+    } else if (state === 'uploading') {
+      Column({ space: 4 }) {
+        LoadingProgress().width(20).height(20).color(Color.White)
+        Text('上传中').fontSize(11).fontColor(Color.White).fontWeight(FontWeight.Medium)
+      }
+      .width('100%').height('100%')
+      .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      .backgroundColor('#78000000')
+    } else if (state === 'failed') {
+      Column() {
+        Text('上传失败').fontSize(11).fontColor(Color.White).fontWeight(FontWeight.Medium)
+      }
+      .width('100%').height('100%')
+      .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      .backgroundColor('#99B3261E')
+    } else if (state === 'done') {
+      Row() {
+        SymbolGlyph($r('sys.symbol.checkmark_circle_fill')).fontSize(18).maxFontScale(1).fontColor([AppTheme.JADE])
+      }
+      .padding(4)
+      .borderRadius(12)
+      .backgroundColor('#CCFFFFFF')
+      .margin({ top: 6, right: 6 })
+    }
   }
 
   @Builder
-  Options() {
-    Column() {
-      if (this.vm.type === 3) {
-        this.OptionRow($r('sys.symbol.face_smiling'), '添加心情', true)
-        this.OptionRow($r('sys.symbol.gift'), '悬赏帖贝', true)
-        this.OptionRow($r('sys.symbol.eye'), '设置展示范围', false)
-      } else {
-        this.OptionRow($r('sys.symbol.hash'), '添加话题', true)
-        this.OptionRow($r('sys.symbol.eye'), '设置展示范围', true)
-        this.OptionRow($r('sys.symbol.info_circle'), '内容声明', false)
+  MediaGrid() {
+    if (this.vm.draft.media.length > 0) {
+      Flex({
+        wrap: FlexWrap.Wrap,
+        space: { main: LengthMetrics.vp(MEDIA_GRID_GAP), cross: LengthMetrics.vp(MEDIA_GRID_GAP) }
+      }) {
+        ForEach(this.vm.draft.media, (uri: string, index: number) => {
+          Stack({ alignContent: Alignment.TopEnd }) {
+            Image(uri)
+              .width(this.mediaTileSize())
+              .height(this.mediaTileSize())
+              .objectFit(ImageFit.Cover)
+              .accessibilityText(`查看第${index + 1}张图片，长按可拖动调整顺序`)
+              .onClick((): void => { this.openMediaPreview(index); })
+
+            if (this.vm.draft.media.length > 1 && this.mediaUploadStateAt(index) === 'idle') {
+              Text(`${index + 1}`)
+                .fontSize(10)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Color.White)
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(9)
+                .backgroundColor('#80000000')
+                .position({ x: 6, y: this.mediaTileSize() - 22 })
+                .hitTestBehavior(HitTestMode.None)
+            }
+
+            if (this.mediaUploadStateAt(index) !== 'idle') {
+              this.MediaUploadOverlay(this.mediaUploadStateAt(index))
+            }
+
+            if (!this.vm.publishing) {
+              Row() { CloseIcon({ iconSize: 11 }).width(11).height(11) }
+                .width(22).height(22).margin({ top: 5, right: 5 })
+                .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+                .backgroundColor(AppTheme.CARD).opacity(0.92).borderRadius(11)
+                .accessibilityText(`移除第${index + 1}张图片`)
+                .onClick((): void => {
+                  this.vm.removeMedia(uri);
+                  this.scheduleDraftSave();
+                })
+            }
+          }
+          .width(this.mediaTileSize())
+          .height(this.mediaTileSize())
+          .borderRadius(12)
+          .clip(true)
+          .opacity(this.draggingMediaIndex === index ? 0.55 : 1)
+          .draggable(!this.vm.publishing && this.vm.draft.media.length > 1)
+          .onDragStart((): void => {
+            this.draggingMediaIndex = index;
+          })
+          .onDrop((): void => {
+            const from: number = this.draggingMediaIndex;
+            this.draggingMediaIndex = -1;
+            if (from >= 0 && from !== index) {
+              this.vm.moveMedia(from, index);
+              this.scheduleDraftSave();
+            }
+          })
+          .onDragEnd((): void => {
+            this.draggingMediaIndex = -1;
+          })
+        }, (uri: string): string => uri)
+
+        if (this.vm.draft.media.length < MAX_MEDIA_COUNT && !this.vm.publishing) {
+          Column({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.plus'))
+              .fontSize(26).maxFontScale(1).fontWeight(FontWeight.Lighter).fontColor([AppTheme.TEXT_SUB])
+            Text(this.vm.picking ? '选择中…' : `${this.vm.draft.media.length}/${MAX_MEDIA_COUNT}`)
+              .fontSize(12).fontColor(AppTheme.TEXT_SUB)
+          }
+          .width(this.mediaTileSize())
+          .height(this.mediaTileSize())
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor(AppTheme.SURFACE_MUTED)
+          .borderRadius(12)
+          .enabled(!this.vm.picking)
+          .opacity(this.vm.picking ? 0.5 : 1)
+          .id('compose-add-media')
+          .accessibilityGroup(true)
+          .accessibilityText(`添加图片，已选${this.vm.draft.media.length}张，最多${MAX_MEDIA_COUNT}张`)
+          .onClick((): void => { void this.pickImages(); })
+        }
       }
-    }.width('100%').backgroundColor(AppTheme.SURFACE_MUTED).borderRadius(16)
-      .margin({ top: 12 }).padding({ top: 4, bottom: 4 })
+      .width('100%')
+      .padding({ top: 10, bottom: 14 })
+      .id('compose-media-grid')
+    }
   }
 
   @Builder
-  BodyEditor(type: number) {
-    RichEditor({ controller: this.bodyControllers[type] })
-      .caretColor(AppTheme.ACCENT)
-      .selectedBackgroundColor(AppTheme.SELECTION_BACKGROUND)
-      .id('compose-body').width('100%').constraintSize({ minHeight: type === 0 ? 220 : 136 }).maxLength(20000)
-      .placeholder(this.bodyHint(), { font: { size: 16 }, fontColor: AppTheme.TEXT_SUB })
-      .backgroundColor(Color.Transparent).padding({ top: 8, left: 0, right: 0, bottom: 8 })
-      .accessibilityText('正文')
-      .focusBox({ strokeWidth: LengthMetrics.vp(0) })
-      .onReady((): void => { this.restoreBody(type); })
-      .onDisAppear((): void => { this.bodyReady[type] = false; })
-      .onDidChange((): void => { this.syncBody(type); })
-      .onFocus((): void => { this.awaitEmojiKeyboard(); })
+  MetaChipsRow() {
+    Flex({
+      wrap: FlexWrap.Wrap,
+      space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) }
+    }) {
+      // 话题胶囊：已选时高亮并附带一键清除 ×
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.hash'))
+          .fontSize(13).maxFontScale(1)
+          .fontColor([this.formattedTopic().length > 0 ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB])
+          .accessibilityLevel('no')
+        Text(this.formattedTopic().length > 0 ? this.formattedTopic() : '添加话题')
+          .fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 160 })
+          .fontWeight(this.formattedTopic().length > 0 ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.formattedTopic().length > 0 ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
+        if (this.formattedTopic().length > 0 && !this.vm.publishing) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(11).maxFontScale(1).fontColor([AppTheme.ACCENT_DARK])
+            .padding({ left: 2, right: 2 })
+            .accessibilityText('清除已选话题')
+            .onClick((): void => {
+              this.vm.clearTopic();
+              this.scheduleDraftSave();
+            })
+        }
+      }
+      .padding({ left: 10, right: this.formattedTopic().length > 0 ? 8 : 11, top: 6, bottom: 6 })
+      .borderRadius(15)
+      .backgroundColor(this.formattedTopic().length > 0 ? AppTheme.ACCENT_LIGHT : AppTheme.SURFACE_MUTED)
+      .alignItems(VerticalAlign.Center)
+      .id('compose-chip-topic')
+      .accessibilityText(this.formattedTopic().length > 0 ? `话题，${this.formattedTopic()}` : '添加话题')
+      .onClick((): void => { this.openOption('添加话题'); })
+
+      // 展示范围胶囊
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.eye'))
+          .fontSize(13).maxFontScale(1)
+          .fontColor([this.vm.draft.visibility !== '全场景可见' ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB])
+          .accessibilityLevel('no')
+        Text(this.vm.draft.visibility)
+          .fontSize(13).maxLines(1)
+          .fontWeight(this.vm.draft.visibility !== '全场景可见' ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.vm.draft.visibility !== '全场景可见' ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
+      }
+      .padding({ left: 10, right: 11, top: 6, bottom: 6 })
+      .borderRadius(15)
+      .backgroundColor(this.vm.draft.visibility !== '全场景可见' ? AppTheme.ACCENT_LIGHT : AppTheme.SURFACE_MUTED)
+      .alignItems(VerticalAlign.Center)
+      .id('compose-chip-visibility')
+      .accessibilityGroup(true)
+      .accessibilityText(`展示范围，${this.vm.draft.visibility}`)
+      .onClick((): void => { this.openOption('设置展示范围'); })
+
+      // 内容声明胶囊
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.info_circle'))
+          .fontSize(13).maxFontScale(1)
+          .fontColor([this.vm.draft.declaration.length > 0 ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB])
+          .accessibilityLevel('no')
+        Text(this.vm.draft.declaration.length > 0 ? this.vm.draft.declaration : '内容声明')
+          .fontSize(13).maxLines(1)
+          .fontWeight(this.vm.draft.declaration.length > 0 ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.vm.draft.declaration.length > 0 ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
+      }
+      .padding({ left: 10, right: 11, top: 6, bottom: 6 })
+      .borderRadius(15)
+      .backgroundColor(this.vm.draft.declaration.length > 0 ? AppTheme.ACCENT_LIGHT : AppTheme.SURFACE_MUTED)
+      .alignItems(VerticalAlign.Center)
+      .id('compose-chip-declaration')
+      .accessibilityGroup(true)
+      .accessibilityText(`内容声明，${this.vm.draft.declaration || '未设置'}`)
+      .onClick((): void => { this.openOption('内容声明'); })
+    }
+    .width('100%')
+    .padding({ top: 10, bottom: 12 })
+    .id('compose-meta-chips')
   }
 
   @Builder
   Editor() {
     Column() {
-      if (this.vm.type !== 2 || this.vm.draft.media.length > 0) {
-        Row({ space: 8 }) {
-          Text(`标题  ${TITLE_MIN_LENGTH}–${TITLE_MAX_LENGTH}个字`).fontSize(12).fontColor(AppTheme.TEXT_SUB)
-            .layoutWeight(1)
-          if (this.titleShortage() > 0) {
-            Text(`还差 ${this.titleShortage()} 字`).fontSize(12).fontColor(AppTheme.DANGER_TEXT)
-          }
-          Text(`${this.vm.draft.title.length}/${TITLE_MAX_LENGTH}`).fontSize(12)
-            .fontColor(this.titleShortage() > 0 ? AppTheme.DANGER_TEXT : AppTheme.TEXT_SUB)
+      this.ContextStrip()
+
+      // 沉浸式标题行：无多余表单栏头，右侧轻量显示字数与不足提醒
+      Row({ space: 8 }) {
+        TextInput({
+          text: this.vm.draft.title,
+          placeholder: `填写标题（${TITLE_MIN_LENGTH}–${TITLE_MAX_LENGTH}字）`
+        })
+          .id('compose-title')
+          .layoutWeight(1)
+          .height(50)
+          .fontSize(19)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(AppTheme.TEXT_MAIN)
+          .placeholderColor(AppTheme.TEXT_MUTED)
+          .maxLength(TITLE_MAX_LENGTH)
+          .caretColor(AppTheme.ACCENT)
+          .selectedBackgroundColor(AppTheme.SELECTION_BACKGROUND)
+          .accessibilityText(`标题，${TITLE_MIN_LENGTH}至${TITLE_MAX_LENGTH}个字`)
+          .backgroundColor(Color.Transparent)
+          .padding(0)
+          .onFocus((): void => { this.awaitEmojiKeyboard(); })
+          .onChange((value: string): void => {
+            this.vm.draft.title = value;
+            this.vm.clearError();
+            this.scheduleDraftSave();
+          })
+
+        if (this.vm.draft.title.trim().length > 0) {
+          Text(this.titleShortage() > 0
+            ? `还差 ${this.titleShortage()} 字`
+            : `${this.vm.draft.title.length}/${TITLE_MAX_LENGTH}`)
+            .fontSize(12)
+            .fontColor(this.titleShortage() > 0 ? AppTheme.DANGER_TEXT : AppTheme.TEXT_MUTED)
+            .flexShrink(0)
             .id('compose-title-count')
-        }.width('100%').padding({ top: 8, bottom: 2 })
-        Row({ space: 6 }) {
-          if (this.vm.type === 3) {
-            Text('求助').fontSize(11).fontColor(AppTheme.ACCENT_DARK).padding(3).borderRadius(4)
-              .border({ width: 0.5, color: AppTheme.ACCENT })
-          }
-          TextInput({ text: this.vm.draft.title,
-            placeholder: this.vm.type === 3 ? '你想解决什么问题？' : '写一个清晰的标题' })
-            .id('compose-title').layoutWeight(1).height(48).fontSize(18).fontWeight(FontWeight.Bold)
-            .fontColor(AppTheme.TEXT_MAIN).placeholderColor(AppTheme.TEXT_SUB).maxLength(TITLE_MAX_LENGTH)
-            .caretColor(AppTheme.ACCENT).selectedBackgroundColor(AppTheme.SELECTION_BACKGROUND)
-            .accessibilityText(`标题，${TITLE_MIN_LENGTH}至${TITLE_MAX_LENGTH}个字`)
-            .backgroundColor(Color.Transparent).padding(0)
-            .onFocus((): void => { this.awaitEmojiKeyboard(); })
-            .onChange((value: string): void => { this.vm.draft.title = value; this.vm.clearError(); this.scheduleDraftSave(); })
-        }.width('100%').border({ width: { bottom: 0.5 }, color: AppTheme.DIVIDER })
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .border({ width: { bottom: 0.5 }, color: AppTheme.DIVIDER })
+
+      // 沉浸式正文编辑区
+      RichEditor({ controller: this.bodyController })
+        .caretColor(AppTheme.ACCENT)
+        .selectedBackgroundColor(AppTheme.SELECTION_BACKGROUND)
+        .id('compose-body')
+        .width('100%')
+        .constraintSize({ minHeight: 164 })
+        .maxLength(20000)
+        .placeholder('分享你的想法…', { font: { size: 16 }, fontColor: AppTheme.TEXT_MUTED })
+        .backgroundColor(Color.Transparent)
+        .padding({ top: 14, left: 0, right: 0, bottom: 8 })
+        .accessibilityText('正文')
+        .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+        .onReady((): void => { this.restoreBody(); })
+        .onDisAppear((): void => { this.bodyReady = false; })
+        .onDidChange((): void => { this.syncBody(); })
+        .onFocus((): void => { this.awaitEmojiKeyboard(); })
+
+      if (this.vm.draft.body.trim().length > 0) {
         Row() {
-          Text('正文').fontSize(12).fontColor(AppTheme.TEXT_SUB).layoutWeight(1)
-          if (this.vm.draft.body.trim().length > 0) {
-            Text(`${this.vm.draft.body.trim().length} 字`).fontSize(12).fontColor(AppTheme.TEXT_SUB)
-          }
-        }.width('100%').padding({ top: 12 })
-        ForEach([this.vm.type], (type: number) => { this.BodyEditor(type) }, (type: number): string => String(type))
+          Blank()
+          Text(`${this.vm.draft.body.trim().length} 字`).fontSize(11).fontColor(AppTheme.TEXT_MUTED)
+        }.width('100%').padding({ bottom: 4 })
       }
-      this.Media()
-      if (this.vm.type !== 2 || this.vm.draft.media.length > 0) {
-        this.ForumAndSectionCard()
-        this.Options()
+
+      this.MediaGrid()
+      this.MetaChipsRow()
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: windowBreakpoint.wideMaxWidth() })
+    .padding({ left: 20, right: 20 })
+    .enabled(!this.vm.publishing)
+    .opacity(this.vm.publishing ? 0.78 : 1)
+    .onAreaChange((_old: Area, area: Area): void => {
+      const inner: number = Math.floor(Number(area.width) - 40);
+      if (inner > 120 && Math.abs(inner - this.editorContentW) >= 2) {
+        this.editorContentW = inner;
       }
-    }.width('100%').constraintSize({ maxWidth: windowBreakpoint.wideMaxWidth() }).padding({ left: 20, right: 20 })
+    })
   }
 
   @Builder
-  Tool(symbol: Resource, label: string, enabled: boolean, action: () => void) {
-    Row() {
-      if (label === '表情' && this.emojiOpen) {
-        SymbolGlyph($r('sys.symbol.keyboard')).fontSize(24).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
-      } else {
-        SymbolGlyph(symbol).fontSize(24).maxFontScale(1).fontColor([enabled ? AppTheme.TEXT_MAIN : AppTheme.TEXT_MUTED])
+  ToolButton(symbol: Resource, label: string, highlighted: boolean, badge: string, action: () => void) {
+    Row({ space: 3 }) {
+      SymbolGlyph(symbol)
+        .fontSize(22).maxFontScale(1)
+        .fontColor([highlighted ? AppTheme.ACCENT_DARK : AppTheme.TEXT_MAIN])
+      if (badge.length > 0) {
+        Text(badge)
+          .fontSize(11).fontWeight(FontWeight.Medium)
+          .fontColor(highlighted ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
+          .maxLines(1)
       }
-    }.layoutWeight(1).height(AppTheme.BAR_CONTENT_H).justifyContent(FlexAlign.Center).enabled(enabled)
-      .onClick(action).accessibilityText(enabled ? (label === '表情' && this.emojiOpen ? '键盘' : label) : label + '，暂未开放')
+    }
+    .layoutWeight(1)
+    .height(AppTheme.BAR_CONTENT_H)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .enabled(!this.vm.publishing)
+    .opacity(this.vm.publishing ? 0.45 : 1)
+    .accessibilityGroup(true)
+    .accessibilityText(badge.length > 0 ? `${label}，${badge}` : label)
+    .onClick(action)
   }
 
   @Builder
   Tools() {
     Row() {
-      if (this.vm.type === 0) {
-        this.Tool($r('sys.symbol.picture'), '图片', true, (): void => { void this.pick(); })
-        this.Tool($r('sys.symbol.face_smiling'), '表情', true, (): void => { this.toggleEmoji(); })
-        this.Tool($r('sys.symbol.at'), '提及用户', false, (): void => {})
-        this.Tool($r('sys.symbol.crown'), '会员工具', false, (): void => {})
-      } else {
-        this.Tool($r('sys.symbol.picture'), '图片', true, (): void => { void this.pick(); })
-        this.Tool($r('sys.symbol.video'), '视频', true, (): void => { void this.pick(true); })
-        this.Tool($r('sys.symbol.mic'), '语音', false, (): void => {})
-        this.Tool($r('sys.symbol.link'), '链接', false, (): void => {})
-        this.Tool($r('sys.symbol.face_smiling'), '表情', true, (): void => { this.toggleEmoji(); })
-        this.Tool($r('sys.symbol.crown'), '会员工具', false, (): void => {})
-        this.Tool($r('sys.symbol.plus'), '更多', true, (): void => { this.openOption('更多'); })
+      this.ToolButton(
+        $r('sys.symbol.picture'),
+        '图片',
+        this.vm.draft.media.length > 0,
+        this.vm.draft.media.length > 0 ? `${this.vm.draft.media.length}/${MAX_MEDIA_COUNT}` : '',
+        (): void => { void this.pickImages(); }
+      )
+      this.ToolButton(
+        this.emojiOpen ? $r('sys.symbol.keyboard') : $r('sys.symbol.face_smiling'),
+        this.emojiOpen ? '键盘' : '表情',
+        this.emojiOpen,
+        '',
+        (): void => { this.toggleEmoji(); }
+      )
+      this.ToolButton(
+        $r('sys.symbol.hash'),
+        '添加话题',
+        this.formattedTopic().length > 0,
+        '',
+        (): void => { this.openOption('添加话题'); }
+      )
+      this.ToolButton(
+        $r('sys.symbol.gearshape'),
+        '帖子设置',
+        this.hasCustomSettings(),
+        '',
+        (): void => { this.openOption('帖子设置'); }
+      )
+      if (this.keyboardVp > 0 || this.emojiOpen) {
+        this.ToolButton(
+          $r('sys.symbol.chevron_down'),
+          '收起键盘',
+          false,
+          '',
+          (): void => { this.dismissInput(); }
+        )
       }
-    }.id(this.vm.type === 0 ? 'compose-article-tools' : 'compose-post-tools')
-      .width('100%').height('100%').padding({ left: 8, right: 8 })
-  }
-
-  @Builder
-  Choice(value: string) {
-    Text(value || '不声明').fontSize(16).fontColor(AppTheme.TEXT_MAIN).width('100%').padding(16)
-      .onClick((): void => {
-        if (this.sheetKind === '添加心情') { this.vm.draft.mood = value; }
-        else { this.vm.draft.declaration = value; }
-        this.sheet = false;
-      })
+    }
+    .id('compose-tools')
+    .width('100%')
+    .height('100%')
+    .padding({ left: 8, right: 8 })
   }
 
   @Builder
   SheetContent() {
-    if (this.isOptionPanel()) {
-      ComposeOptionSheet({ kind: this.sheetKind, draft: this.optionDraft,
-        onSelectForum: (item: ComposeForumOption): void => { this.handleSelectForum(item); },
-        onClose: (): void => { this.sheet = false; this.vm.clearError(); } })
-    } else {
-    Scroll() {
-      Column({ space: 12 }) {
-        Text(this.sheetKind).fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppTheme.TEXT_MAIN)
-        if (this.sheetKind === '添加心情') {
-          this.Choice('在线等')
-          this.Choice('人麻了')
-          this.Choice('纠结中')
-        } else if (this.sheetKind === '更多') {
-          ForEach(['添加话题', '设置展示范围', '内容声明'], (title: string) => {
-            Text(title).fontSize(16).fontColor(AppTheme.TEXT_MAIN).width('100%').padding(16)
-              .onClick((): void => { this.openOption(title); })
-          }, (title: string): string => title)
-        } else {
-          Text('悬赏功能暂未开放。')
-            .fontSize(16).fontColor(AppTheme.TEXT_SUB)
-        }
-      }.width('100%').padding(24)
-    }.width('100%').height('100%').align(Alignment.TopStart).backgroundColor(AppTheme.CARD)
-    }
+    ComposeOptionSheet({
+      kind: this.sheetKind,
+      draft: this.optionDraft,
+      sharedVm: this.quickOptions,
+      onSelectForum: (item: ComposeForumOption): void => { this.handleSelectForum(item); },
+      onDraftChanged: (): void => { this.vm.clearError(); this.scheduleDraftSave(); },
+      onClose: (): void => { this.sheet = false; this.vm.clearError(); }
+    })
+  }
+
+  private sheetHeightValue(): SheetSize | number {
+    if (this.sheetKind === '设置展示范围') { return 220; }
+    if (this.sheetKind === '内容声明') { return 240; }
+    if (this.sheetKind === '帖子设置') { return 440; }
+    return SheetSize.LARGE;
   }
 
   build() {
@@ -985,65 +1223,80 @@ export struct ComposePage {
         Scroll() {
           Column() {
             this.Editor()
-            if (this.vm.publishing || this.vm.publishStep.length > 0) {
-              Row({ space: 8 }) {
-                LoadingProgress().width(14).height(14).color(AppTheme.TEXT_SUB)
-                Text(this.vm.publishStep.length > 0 ? this.vm.publishStep : '正在发布…')
-                  .fontSize(13).fontColor(AppTheme.TEXT_SUB)
-              }.width('100%').padding({ top: 12, bottom: 8, left: 20, right: 20 })
-            } else if (this.vm.error.length > 0) {
-              // 失败原因常驻：toast 一闪而过，hilog 缓冲也留不住，界面必须能读到整句并支持重试。
-              Row({ space: 12 }) {
-                Text(`发布失败：${this.vm.error}`)
-                  .fontSize(13).fontColor(AppTheme.DANGER_TEXT).layoutWeight(1)
-                Text('重试').fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppTheme.ACCENT_DARK)
-                  .padding({ left: 8, right: 4, top: 4, bottom: 4 })
-                  .onClick((): void => { void this.startPublish(); })
-              }.width('100%').margin({ top: 12 }).padding({ left: 20, right: 20 })
-                .alignItems(VerticalAlign.Center)
-            }
             // 内容保留在原生面板背后供材质取样；末尾占位仍让最后一项能滚到工具栏上方。
-            Column().width('100%').height(this.inputPanelHeight() +
-              (this.vm.type === 0 || this.vm.type === 1 ? AppTheme.BAR_TOTAL_H : 12))
+            Column().width('100%').height(this.inputPanelHeight() + AppTheme.BAR_TOTAL_H)
               .id('compose-tools-occlusion').accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
-          }.width('100%').padding({ top: this.statusBarH + TOP_BAR_HEIGHT + 24 })
-        }.id('compose-editor-scroll').width('100%').height('100%')
-          .scrollBar(BarState.Off).align(Alignment.TopStart)
-        this.Header()
-        if (this.vm.type === 0 || this.vm.type === 1) {
-          Stack({ alignContent: Alignment.Bottom }) {
-            Column() {
-              ComposeMaterialBar({ barHeight: AppTheme.BAR_CONTENT_H, content: (): void => { this.Tools(); } })
-                .padding({ left: 16, right: 16 }).margin({ bottom: AppTheme.BAR_SAFE_H + this.inputPanelHeight() })
-            }.width('100%')
-          }.width('100%').height('100%').hitTestBehavior(HitTestMode.Transparent)
+          }.width('100%').padding({ top: this.topChromeH })
         }
+        .id('compose-editor-scroll')
+        .width('100%')
+        .height('100%')
+        .scrollBar(BarState.Off)
+        .align(Alignment.TopStart)
+
+        // 顶部固定区：顶栏 + 吸顶进度/错误/草稿提示条
+        Column() {
+          this.Header()
+          this.StickyBanners()
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+        .id('compose-top-dock')
+        .onAreaChange((_old: Area, area: Area): void => {
+          const h: number = Math.ceil(Number(area.height));
+          if (h > 0 && Math.abs(h - this.topChromeH) >= 1) {
+            this.topChromeH = h;
+          }
+        })
+
+        // 底部悬浮工具栏
+        Stack({ alignContent: Alignment.Bottom }) {
+          Column() {
+            ComposeMaterialBar({ barHeight: AppTheme.BAR_CONTENT_H, content: (): void => { this.Tools(); } })
+              .padding({ left: 16, right: 16 })
+              .margin({ bottom: AppTheme.BAR_SAFE_H + this.inputPanelHeight() })
+          }.width('100%')
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+
         if (this.previewUrls.length > 0) {
-          ImageViewer({ imageUrls: this.previewUrls, initialIndex: this.previewIndex,
-            onClose: (): void => { this.previewUrls = []; this.previewIndex = 0; } })
+          ImageViewer({
+            imageUrls: this.previewUrls,
+            initialIndex: this.previewIndex,
+            onClose: (): void => { this.previewUrls = []; this.previewIndex = 0; }
+          })
             .zIndex(100)
         }
-      }.width('100%').height('100%').backgroundColor(AppTheme.CARD)
-        .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-        .bindSheet($$this.sheet, this.SheetContent(), {
-          height: this.sheetKind === '设置展示范围' ? 220 : (this.sheetKind === '内容声明' ? 240 : SheetSize.LARGE),
-          showClose: !this.isOptionPanel(), dragBar: false,
-          backgroundColor: AppTheme.CARD })
-    }.hideTitleBar(true)
-      .onShown((): void => { this.useEditorKeyboardMode(); this.trackKeyboard(); })
-      .onHidden((reason: VisibilityChangeReason): void => {
-        // 收藏管理覆盖当前编辑页，保留源面板以便返回；真实离场仍释放监听。
-        if (reason === VisibilityChangeReason.CONTENT_COVER && this.emojiManaging) { return; }
-        this.stopKeyboardTracking(); this.restoreKeyboardMode();
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(AppTheme.CARD)
+      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+      .bindSheet($$this.sheet, this.SheetContent(), {
+        preferType: windowBreakpoint.sheetType(),
+        height: windowBreakpoint.sheetHeight(this.sheetHeightValue()),
+        showClose: false,
+        dragBar: false,
+        backgroundColor: AppTheme.CARD
       })
-      .onBackPressed((): boolean => {
-        if (this.previewUrls.length > 0) {
-          this.previewUrls = []; this.previewIndex = 0; return true;
-        }
-        if (this.emojiOpen || this.emojiAwaitKeyboard) {
-          this.collapseEmoji(); return true;
-        }
-        this.close(); return true;
-      })
+    }
+    .hideTitleBar(true)
+    .onShown((): void => { this.useEditorKeyboardMode(); this.trackKeyboard(); })
+    .onHidden((reason: VisibilityChangeReason): void => {
+      // 收藏管理覆盖当前编辑页，保留源面板以便返回；真实离场仍释放监听。
+      if (reason === VisibilityChangeReason.CONTENT_COVER && this.emojiManaging) { return; }
+      this.stopKeyboardTracking(); this.restoreKeyboardMode();
+    })
+    .onBackPressed((): boolean => {
+      if (this.previewUrls.length > 0) {
+        this.previewUrls = []; this.previewIndex = 0; return true;
+      }
+      if (this.emojiOpen || this.emojiAwaitKeyboard) {
+        this.collapseEmoji(); return true;
+      }
+      this.close(); return true;
+    })
   }
 }

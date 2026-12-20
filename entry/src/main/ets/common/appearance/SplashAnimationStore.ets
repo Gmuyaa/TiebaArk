@@ -28,13 +28,13 @@ export function normalizeSplashStyle(raw: number): SplashAnimationStyle {
 }
 
 export function splashStyleLabel(style: SplashAnimationStyle): string {
-  return style === SplashAnimationStyle.SEAMLESS_HANDOFF ? '无缝衔接' : '直接进入';
+  return style === SplashAnimationStyle.SEAMLESS_HANDOFF ? '开屏过渡' : '直接进入';
 }
 
 export function splashStyleDesc(style: SplashAnimationStyle): string {
   return style === SplashAnimationStyle.SEAMLESS_HANDOFF
-    ? '冷启动首帧播放单次品牌图标穿透揭幕动画，不拦截提前滑动，减弱动态时自动跳过'
-    : '无开屏图标与等待，系统启动窗仅以主题同色底板过渡后首帧直达首页';
+    ? '启动时播放一次品牌图标过渡动画，不拦截提前滑动，系统减弱动态时自动跳过'
+    : '跳过开屏动画，直接进入首页';
 }
 
 @ObservedV2

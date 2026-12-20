@@ -22,7 +22,12 @@ export struct ForumExperience {
         Row({ space: 8 }) {
           // 等级在左、经验值在右，比原来「数值左 / 徽章右」看着不那么挤；
           // 徽章再单独上抬 2vp，视觉上不跟右侧数字贴同一条基线。
-          ForumLevelBadge({ level: this.level, levelName: this.levelName, forceOfficial: true })
+          ForumLevelBadge({
+            level: this.level,
+            levelName: this.levelName,
+            onHero: this.onHero,
+            forceOfficial: true
+          })
             .translate({ y: -FORUM_EXP_BADGE_LIFT })
             .id('forum-identity-level')
           Text(this.currentScore >= 0 && this.nextScore > 0 ? `${this.currentScore}/${this.nextScore}` :

@@ -17,6 +17,50 @@ export const FORUM_AVATAR_CACHE_MAX: number = 512;
 /** 落盘快照版本：格式改动时递增，旧版本整体丢弃而不是硬解析 */
 export const FORUM_AVATAR_SNAPSHOT_VERSION: number = 1;
 
+/** 真实毫秒级时间戳下限（避免把单测里的合成小时间戳误判为过期）。 */
+const REAL_EPOCH_MS_FLOOR: number = 1_000_000_000_000;
+/** `?tbpicau=` 签名过期前预留的安全缓冲（10 分钟），避免临界点拿到 CDN 的 200 占位图。 */
+const TBPICAU_EXPIRY_BUFFER_MS: number = 10 * 60 * 1000;
+
+/**
+ * 解析百度图床 `?tbpicau=YYYY-MM-DD-HH_<hex>` 中内嵌的北京时间（UTC+8）过期时刻（毫秒）。
+ * 不含该参数（如旧版 `imgsrc.baidu.com` 永久链接）或格式无法识别时返回 0。
+ */
+export function parseForumAvatarExpiryMs(url: string): number {
+  const trimmed: string = url.trim();
+  if (trimmed.length === 0) {
+    return 0;
+  }
+  const match: RegExpExecArray | null = /[?&]tbpicau=(\d{4})-(\d{2})-(\d{2})-(\d{2})_/.exec(trimmed);
+  if (match === null) {
+    return 0;
+  }
+  const year: number = Number(match[1]);
+  const month: number = Number(match[2]);
+  const day: number = Number(match[3]);
+  const hour: number = Number(match[4]);
+  if (!Number.isFinite(year) || month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23) {
+    return 0;
+  }
+  return Date.UTC(year, month - 1, day, hour - 8, 0, 0);
+}
+
+/**
+ * 判定吧头像 URL 是否已按 `?tbpicau=` 签名过期。
+ * 百度图床对过期签名不会返回 403/404，而是返回 HTTP 200 + 4262 字节“贴”字占位图，
+ * 必须在入缓存与渲染前主动丢弃，否则 `<Image>` 不会触发 `onError` 自愈。
+ */
+export function isForumAvatarUrlExpired(url: string, nowMs: number = Date.now()): boolean {
+  if (nowMs < REAL_EPOCH_MS_FLOOR) {
+    return false;
+  }
+  const expiryMs: number = parseForumAvatarExpiryMs(url);
+  if (expiryMs <= 0) {
+    return false;
+  }
+  return nowMs >= expiryMs - TBPICAU_EXPIRY_BUFFER_MS;
+}
+
 export class ForumAvatarCacheEntry {
   name: string = '';
   fid: number = 0;
@@ -64,11 +108,13 @@ export class ForumAvatarCache {
     if (name.length === 0) {
       return false;
     }
-    const url: string = avatarUrl.trim();
+    const rawUrl: string = avatarUrl.trim();
+    const url: string = isForumAvatarUrlExpired(rawUrl, nowMs) ? '' : rawUrl;
     const existing: ForumAvatarCacheEntry | undefined = this.entries.get(name);
     if (existing !== undefined) {
       const nextId: number = Number.isSafeInteger(forumId) && forumId > 0 ? forumId : existing.fid;
-      const nextUrl: string = url.length > 0 ? url : existing.url;
+      const keepExistingUrl: string = isForumAvatarUrlExpired(existing.url, nowMs) ? '' : existing.url;
+      const nextUrl: string = url.length > 0 ? url : keepExistingUrl;
       const urlChanged: boolean = nextUrl !== existing.url;
       const changed: boolean = nextId !== existing.fid || urlChanged;
       if (!changed && !refreshTime) {
@@ -82,6 +128,9 @@ export class ForumAvatarCache {
       this.entries.set(name, out);
       this.dirty = true;
       return true;
+    }
+    if (url.length === 0 && !(Number.isSafeInteger(forumId) && forumId > 0)) {
+      return false;
     }
     const out: ForumAvatarCacheEntry = new ForumAvatarCacheEntry();
     out.name = name;
@@ -116,6 +165,9 @@ export class ForumAvatarCache {
     }
     const entry: ForumAvatarCacheEntry | undefined = this.entries.get(name);
     if (entry === undefined || entry.url.length === 0) {
+      return '';
+    }
+    if (nowMs > 0 && isForumAvatarUrlExpired(entry.url, nowMs)) {
       return '';
     }
     if (ttlMs > 0) {

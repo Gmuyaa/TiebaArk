@@ -2,9 +2,17 @@ import { motionConfig, motionDuration, motionSwiperCurve } from '../common/appea
 import { haptics } from '../common/appearance/Haptics';
 import { materialAdapter } from '../common/material/MaterialAdapter';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
-import { ForumLinearBlurParams, resolveLinearTopBarBlur } from '../common/appearance/TopBarBlurStyleBuilder';
+import {
+  ForumLinearBlurParams,
+  emptyLinearBlurParams,
+  resolveLinearTopBarBlur,
+  resolveStatusBarLinearBlur
+} from '../common/appearance/TopBarBlurStyleBuilder';
+import { BottomScrimSurface } from './BottomFadeScrim';
+import { TopBarBlurScrim } from './TopBarBlurScrim';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { FeedCardStyleStore, feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
+import { SmWideColumnsStore, smWideColumnsStore } from '../common/appearance/SmWideColumnsStore';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { PaperLayout } from '../common/appearance/VisualTheme';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
@@ -14,7 +22,7 @@ import { FollowChanges, followChanges } from '../viewmodel/FollowActionVM';
 import { openUserByIdentity } from '../navigation/UserNavigation';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { ContainerReader, Size, promptAction, router } from '@kit.ArkUI';
+import { ContainerReader, Size, UIUtils, promptAction, router } from '@kit.ArkUI';
 import { ThreadPreviewCard } from './ThreadPreviewCard';
 import { ThreadCardActionsVM } from '../viewmodel/ThreadCardActionsVM';
 import { buildThreadCardMenu } from './ThreadCardMenu';
@@ -33,13 +41,20 @@ import { ViewerImage, viewerImagesForFeed } from '../model/ImageLoadPolicy';
 import { AppTheme } from '../theme/Theme';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import {
-  containerFeedContentWidthVp, containerReadingMaxCapVp, containerReadingMaxWidth, resolveContainerWidthVp
+  CardMode, FEED_CONTAINER_BREAKPOINTS, FeedGridMetrics, containerFeedContentWidthVp, containerReadingMaxCapVp,
+  containerReadingMaxWidth, maxFeedMediaHeightVp, resolveContainerWidthVp, resolveFeedGridMetrics
 } from '../common/appearance/ContainerLayout';
+import {
+  CardHeightInput, FeedAnchorGuard, FeedHeightEstimator, threadReuseId
+} from '../model/FeedHeightEstimator';
+import { syncFeedWaterFlowSections } from './FeedWaterFlowHelper';
 import { NavigationService } from '../navigation/AppNavigation';
 import { LoginEmptyView } from './LoginEmptyView';
 import { RefreshSpinner, HOME_REFRESH_OFFSET } from './RefreshSpinner';
 import { AuthSession, authSession } from '../auth/AuthSession';
-import { getCachedForumAvatarUrl, isForumAvatarFetched, putForumAvatar } from '../model/ForumAvatarStore';
+import {
+  getCachedForumAvatarUrl, getForumAvatar, isForumAvatarFetched, isForumAvatarUrlExpired, putForumAvatar
+} from '../model/ForumAvatarStore';
 import { FORUM_AVATAR_URL_TTL_MS } from '../model/CachePolicy';
 import { ForumAvatarQueue } from '../model/ForumAvatarQueue';
 import { fetchForumAvatarForPage } from '../viewmodel/PageFetch';
@@ -111,6 +126,8 @@ export struct ForumListView {
    */
   @Param cardLitType: hdsEffect.PointLightIlluminatedType = hdsEffect.PointLightIlluminatedType.NONE;
   @Param topNavigationHidden: boolean = false;
+  @Param statusBarHidden: boolean = false;
+  @Param collapsedTopNavigationHeight: number = 0;
   @Param scrollNavigationHidden: boolean = false;
   /** 与 Root HdsNavigation 共用列表控制器，供官方顶栏绑定滚动内容。 */
   @Param recommendScroller: ListScroller = new ListScroller();
@@ -143,6 +160,7 @@ export struct ForumListView {
   @Local hotVm: HotTopicVM = new HotTopicVM();
   @Local blocks: ThreadBlockStore = threadBlockStore;
   @Local feedCardPrefs: FeedCardStyleStore = feedCardStyleStore;
+  @Local smWidePrefs: SmWideColumnsStore = smWideColumnsStore;
   @Local private containerSize: Size = { width: 0, height: 0 };
   @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
 
@@ -173,7 +191,6 @@ export struct ForumListView {
   @Local hotRefreshing: boolean = false;
   // 顶部频道是 UI 状态，不与 vm.mode（指定吧浏览状态）绑定。
   @Local selectedChannel: string = '推荐';
-  private imageScrollers: Map<number, ListScroller> = new Map();
   /** 卡片流数据源：`LazyForEach` 只认它；整批替换与尾部追加分开通知。 */
   private recommendSource: ThreadBriefDataSource = new ThreadBriefDataSource();
   private followSource: ThreadBriefDataSource = new ThreadBriefDataSource();
@@ -189,28 +206,8 @@ export struct ForumListView {
     }
     return key;
   }
-  /** 只保留当前两份数据集的横滑位置；离屏不删除，刷新移除且另一频道也不再引用时释放。 */
-  @Monitor('vm.threads', 'followVm.threads')
-  pruneImageScrollers(): void {
-    const retained: Set<number> = new Set();
-    for (const item of this.vm.threads) { retained.add(item.tid); }
-    for (const item of this.followVm.threads) { retained.add(item.tid); }
-    this.imageScrollers.forEach((_scroller: ListScroller, tid: number): void => {
-      if (!retained.has(tid)) { this.imageScrollers.delete(tid); }
-    });
-  }
-
-  aboutToDisappear(): void {
-    this.imageScrollers.clear();
-  }
   @Event onOpenImages: (urls: string[], index: number, images?: ViewerImage[]) => void =
     (_urls: string[], _index: number, _images?: ViewerImage[]): void => {};
-
-  private imageScroller(tid: number): ListScroller {
-    let scroller: ListScroller | undefined = this.imageScrollers.get(tid);
-    if (!scroller) { scroller = new ListScroller(); this.imageScrollers.set(tid, scroller); }
-    return scroller;
-  }
 
   private openFeedImages(images: string[], index: number): void {
     this.onOpenImages(images.map((url: string): string => feedImageInfo(url).origin || url), index,
@@ -260,17 +257,38 @@ export struct ForumListView {
   }
 
   private topBarBlur(): ForumLinearBlurParams {
+    const viewportH: number = Math.max(400, this.viewportHeight);
+    const scrollY: number = this.activeChannelScrollY();
     if (this.topNavigationHidden) {
-      return { radius: 0, stops: [[0, 0], [0, 1]] };
+      if (this.collapsedTopNavigationHeight > 0) {
+        return resolveLinearTopBarBlur(
+          topBarBlurStore.snapshot(),
+          true,
+          scrollY,
+          this.statusBarH,
+          this.collapsedTopNavigationHeight,
+          viewportH
+        );
+      }
+      if (this.statusBarHidden) {
+        return emptyLinearBlurParams();
+      }
+      return resolveStatusBarLinearBlur(
+        topBarBlurStore.snapshot(),
+        true,
+        scrollY,
+        this.statusBarH,
+        viewportH
+      );
     }
     const toolbarH: number = Math.max(40, this.topNavigationRowHeight + 8);
     return resolveLinearTopBarBlur(
       topBarBlurStore.snapshot(),
       true,
-      this.activeChannelScrollY(),
+      scrollY,
       this.statusBarH,
       toolbarH,
-      Math.max(400, this.viewportHeight)
+      viewportH
     );
   }
 
@@ -289,8 +307,18 @@ export struct ForumListView {
       this.getUIContext().getHostContext() as common.UIAbilityContext;
 
     loadBrowseHistory(context).then((items: BrowseItem[]): void => {
+      // 浏览历史按时间倒序（最新在前），每个吧只取最新一条未过期的头像，且绝不覆盖已有新鲜缓存。
+      const seen: Set<string> = new Set<string>();
+      const nowMs: number = Date.now();
       for (const it of items) {
-        putForumAvatar(it.forumName, it.forumAvatar);
+        const name: string = it.forumName.trim();
+        if (name.length === 0 || seen.has(name)) { continue; }
+        const avatar: string = (it.forumAvatar ?? '').trim();
+        if (avatar.length === 0 || isForumAvatarUrlExpired(avatar, nowMs)) { continue; }
+        seen.add(name);
+        if (getForumAvatar(name).length === 0) {
+          putForumAvatar(name, avatar);
+        }
       }
     });
 
@@ -776,6 +804,12 @@ export struct ForumListView {
           fractionStops: this.topBarBlur().stops,
           direction: GradientDirection.Bottom
         })
+        if (this.collapsedTopNavigationHeight === 0) {
+          TopBarBlurScrim({
+            blurParams: this.topBarBlur(),
+            surfaceMode: visualThemeStore.isPaper ? BottomScrimSurface.DETAIL : BottomScrimSurface.PAGE
+          })
+        }
         // 玻璃头：悬浮层，最后声明 → 在内容层之上
         this.Header()
       }
@@ -791,7 +825,7 @@ export struct ForumListView {
       .clip(false)
       .backgroundColor(visualThemeStore.isPaper ? AppTheme.CARD : AppTheme.BG)
     }
-    .breakpointConfig({ width: [600, 840] })
+    .breakpointConfig({ width: FEED_CONTAINER_BREAKPOINTS })
     .width('100%')
     .height('100%')
   }
@@ -843,6 +877,95 @@ export struct ForumListView {
     return channel === '关注' ? this.visibleFollowThreads : this.visibleRecommendThreads;
   }
 
+  private recommendSections: WaterFlowSections = UIUtils.makeObserved(new WaterFlowSections());
+  private followSections: WaterFlowSections = UIUtils.makeObserved(new WaterFlowSections());
+  private recommendEstimator: FeedHeightEstimator = new FeedHeightEstimator();
+  private followEstimator: FeedHeightEstimator = new FeedHeightEstimator();
+  private recommendAnchor: FeedAnchorGuard = new FeedAnchorGuard();
+  private followAnchor: FeedAnchorGuard = new FeedAnchorGuard();
+  private lastFeedColumns: number = 1;
+  /** 大屏双指捏合密度切换：false = 少列 RICH 沉浸态，true = 多列 COMPACT 高密度态。 */
+  @Local private compactDensity: boolean = false;
+
+  private feedGridMetrics(): FeedGridMetrics {
+    return resolveFeedGridMetrics(this.effectiveContainerWidth(), windowBreakpoint.heightBreakpoint,
+      this.compactDensity, this.smWidePrefs.columns);
+  }
+
+  private feedMaxMediaHeightVp(): number {
+    const h: number = this.viewportHeight > 0 ? this.viewportHeight : windowBreakpoint.heightVp;
+    return maxFeedMediaHeightVp(h);
+  }
+
+  private estimatorOf(channel: string): FeedHeightEstimator {
+    return channel === '关注' ? this.followEstimator : this.recommendEstimator;
+  }
+
+  private anchorOf(channel: string): FeedAnchorGuard {
+    return channel === '关注' ? this.followAnchor : this.recommendAnchor;
+  }
+
+  private sectionsOf(channel: string): WaterFlowSections {
+    return channel === '关注' ? this.followSections : this.recommendSections;
+  }
+
+  private heightInputOf(item: ThreadBrief): CardHeightInput {
+    const firstUrl: string = item.images.length > 0 ? item.images[0] : item.coverImage;
+    const info = firstUrl.length > 0 ? feedImageInfo(firstUrl) : undefined;
+    return {
+      tid: item.tid,
+      titleLength: item.title.length,
+      summaryLength: item.summary.length,
+      imageCount: item.images.length > 0 ? item.images.length : (item.coverImage.length > 0 ? 1 : 0),
+      hasVideo: item.video !== undefined,
+      mediaWidthPx: info !== undefined ? info.width : 0,
+      mediaHeightPx: info !== undefined ? info.height : 0
+    };
+  }
+
+  private syncChannelSections(channel: string): void {
+    const threads: ThreadBrief[] = this.threadsOf(channel);
+    const metrics: FeedGridMetrics = this.feedGridMetrics();
+    syncFeedWaterFlowSections(this.sectionsOf(channel), {
+      headerCount: 1,
+      feedCount: threads.length,
+      footerCount: 1,
+      metrics: metrics,
+      fullBleedSingleColumn: this.fullBleedFeed()
+    });
+  }
+
+  @Monitor('containerSize', 'headerH', 'compactDensity', 'smWidePrefs.columns')
+  onFeedLayoutChanged(): void {
+    const nextCols: number = this.feedGridMetrics().columns;
+    const colsChanged: boolean = nextCols !== this.lastFeedColumns;
+    this.lastFeedColumns = nextCols;
+    if (colsChanged) {
+      const recAnchor: number = this.recommendAnchor.beginTransition();
+      const folAnchor: number = this.followAnchor.beginTransition();
+      this.syncChannelSections('推荐');
+      this.syncChannelSections('关注');
+      setTimeout(() => {
+        try {
+          if (recAnchor > 0) {
+            this.recommendScroller.scrollToIndex(recAnchor, false, ScrollAlign.START);
+          }
+          if (folAnchor > 0) {
+            this.followScroller.scrollToIndex(folAnchor, false, ScrollAlign.START);
+          }
+        } catch {
+          // 列表未挂载或已卸载时静默忽略
+        } finally {
+          this.recommendAnchor.endTransition();
+          this.followAnchor.endTransition();
+        }
+      }, 16);
+    } else {
+      this.syncChannelSections('推荐');
+      this.syncChannelSections('关注');
+    }
+  }
+
   /**
    * 把最新可见列表推给数据源。刷新、切频道、屏蔽规则变化都要经过这里 —— `LazyForEach` 只认数据源通知，
    * 少了这一步就会停在旧的一批（`Repeat` 正是栽在这条上，见 `FeedList` 的说明）。
@@ -851,6 +974,8 @@ export struct ForumListView {
   syncFeedSources(): void {
     this.recommendSource.sync(this.visibleRecommendThreads);
     this.followSource.sync(this.visibleFollowThreads);
+    this.syncChannelSections('推荐');
+    this.syncChannelSections('关注');
     // 数据到达即入队（不等卡片 onAppear），见 queueMissingAvatars 的说明。
     this.queueMissingAvatars(this.visibleRecommendThreads);
     this.queueMissingAvatars(this.visibleFollowThreads);
@@ -862,9 +987,12 @@ export struct ForumListView {
 
   @Builder
   FeedList(channel: string) {
-    List({ space: this.fullBleedFeed() ? 0 : ThreadCardLayout.LIST_GAP, scroller: channel === '关注' ? this.followScroller : this.recommendScroller }) {
-
-      ListItem() {
+    WaterFlow({
+      scroller: channel === '关注' ? this.followScroller : this.recommendScroller,
+      sections: this.sectionsOf(channel),
+      layoutMode: WaterFlowLayoutMode.SLIDING_WINDOW
+    }) {
+      FlowItem() {
         Row()
           .width('100%')
           .height(this.listSpacerH())
@@ -872,41 +1000,49 @@ export struct ForumListView {
 
       /*
        * 卡片流走 `LazyForEach` + `ThreadBriefDataSource`（按可视区 + 预加载区创建、滑出回收）。
-       * **不能换回 `Repeat`**：刷新整批替换数据后它不会重建已实例化的 `ListItem` —— 数据到了、构建跑了，
-       * item builder 一次都不执行，屏上停在旧一批。数据源把"整批替换"（`onDataReloaded`）与"尾部追加"
-       * （`onDataAdd`）分开通知，既保证刷新重建，又保证触底翻页不把已有卡片顶走。
+       * **不能换回 `Repeat`**：刷新整批替换数据后它不会重建已实例化的项。
+       * 配合 WaterFlow (SLIDING_WINDOW) + WaterFlowSections + reuseId 隔离，兼顾刷新稳定性与多列性能。
        */
       LazyForEach(this.sourceOf(channel), (item: ThreadBrief) => {
-        ListItem() {
+        FlowItem() {
           this.ThreadCard(item)
         }
-        .padding({ left: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
-          right: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN })
-
+        .width('100%')
+        .reuse({
+          reuseId: (): string => threadReuseId(
+            this.feedGridMetrics().cardMode,
+            item.images.length > 0 ? item.images.length : (item.coverImage.length > 0 ? 1 : 0),
+            item.video !== undefined
+          )
+        })
         .onAppear(() => {
           this.maybeQueueAvatar(item);
         })
       }, (item: ThreadBrief): string => this.cardKey(item))
 
-      ListItem() {
+      FlowItem() {
         this.FeedFooter(channel)
       }
     }
     .width('100%')
-    .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
-    .alignSelf(ItemAlign.Center)
-    .backgroundColor(!visualThemeStore.isPaper && this.feedCardPrefs.isFullBleed && !themeModeStore.isDark
-      ? AppTheme.CARD : Color.Transparent)
-    .cachedCount(3)
+    .backgroundColor(!visualThemeStore.isPaper && this.feedCardPrefs.isFullBleed && !themeModeStore.isDark &&
+      this.feedGridMetrics().columns === 1 ? AppTheme.CARD : Color.Transparent)
+    .cachedCount(Math.max(3, this.feedGridMetrics().columns * 3))
     .scrollBar(BarState.Off)
-
-    .onReachEnd(() => {
-      this.latchEndEdge();
-      this.loadMoreFor(channel);
-    })
-
-    .onScrollIndex((_first: number, last: number) => {
-      if (last >= this.threadsOf(channel).length + 1 - PREFETCH_ITEMS) {
+    .parallelGesture(PinchGesture({ fingers: 2 })
+      .onActionEnd((event: GestureEvent): void => {
+        if (this.effectiveContainerWidth() < 600) { return; }
+        if (event.scale < 0.85 && !this.compactDensity) {
+          this.compactDensity = true;
+        } else if (event.scale > 1.15 && this.compactDensity) {
+          this.compactDensity = false;
+        }
+      }))
+    .onScrollIndex((first: number, last: number) => {
+      this.anchorOf(channel).onScrollIndex(first);
+      const cols: number = this.feedGridMetrics().columns;
+      const prefetch: number = Math.max(12, cols * 6);
+      if (last + prefetch >= this.threadsOf(channel).length + 1) {
         this.loadMoreFor(channel);
       }
     })
@@ -1305,8 +1441,12 @@ export struct ForumListView {
   ThreadCard(item: ThreadBrief) {
     ThreadPreviewCard({
       tid: item.tid,
-      useImageLayoutPreference: true,
-      contentWidthHint: this.feedContentWidth(),
+      cardMode: this.feedGridMetrics().cardMode,
+      multiColumn: this.feedGridMetrics().columns > 1,
+      maxMediaHeightVp: this.feedMaxMediaHeightVp(),
+      contentWidthHint: this.feedGridMetrics().columns > 1
+        ? Math.max(160, this.feedGridMetrics().cardWidthVp - ThreadCardLayout.SIDE_PADDING * 2)
+        : this.feedContentWidth(),
       authorName: item.authorName, authorAvatar: item.authorAvatar,
       forumName: this.forumOf(item), forumAvatar: this.cardForumAvatar(item, this.avatarEpoch),
       forumAvatarRevision: this.cardForumAvatarRevision(item, this.avatarEpoch),
@@ -1334,7 +1474,7 @@ export struct ForumListView {
             if (reason.length > 0) { this.getUIContext().getPromptAction().showToast({ message: reason }); }
           });
       },
-      menu: buildThreadCardMenu(this.getUIContext(), item), imageScroller: this.imageScroller(item.tid),
+      menu: buildThreadCardMenu(this.getUIContext(), item),
       canOpenAuthor: item.authorId > 0 || item.authorAvatar.length > 0,
       canOpenForum: this.forumOf(item).length > 0,
       onOpenAuthor: (): void => {

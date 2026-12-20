@@ -715,42 +715,6 @@ export function groupContentBlocks(pieces: ContentPiece[]): ContentBlock[] {
 export const FALLBACK_IMAGE_ASPECT: number = 1.5;
 
 /**
- * 图集整体高度所用宽高比的上下限。
- *
- * 不夹紧会走极端：一组全是竖长截图会把图集撑到屏高的
- * 一大半，一组全是横图又只剩一条缝。夹紧后图集高度落在「宽的 0.625~1.5 倍」之间。
- */
-export const GALLERY_ASPECT_MIN: number = 0.66;
-export const GALLERY_ASPECT_MAX: number = 1.6;
-
-/** 单张图的宽高比（宽/高）；服务端没给宽高时返回 0 表示未知 */
-export function imageAspectRatio(img: ContentImage): number {
-  if (img.width > 0 && img.height > 0) {
-    return img.width / img.height;
-  }
-  return 0;
-}
-
-export function galleryAspectRatio(images: ContentImage[]): number {
-  if (images.length === 0) {
-    return FALLBACK_IMAGE_ASPECT;
-  }
-  let sum: number = 0;
-  for (let i = 0; i < images.length; i++) {
-    const ratio: number = imageAspectRatio(images[i]);
-    sum += ratio > 0 ? ratio : FALLBACK_IMAGE_ASPECT;
-  }
-  const avg: number = sum / images.length;
-  if (avg < GALLERY_ASPECT_MIN) {
-    return GALLERY_ASPECT_MIN;
-  }
-  if (avg > GALLERY_ASPECT_MAX) {
-    return GALLERY_ASPECT_MAX;
-  }
-  return avg;
-}
-
-/**
  * 收集一组正文片段中可用于全屏预览的图片地址。
  *
  * 原图地址优先，服务端未提供原图时退回展示图；没有任何有效地址的图片片段会被跳过。
@@ -859,6 +823,8 @@ export function parseReplyTarget(pieces: ContentPiece[]): ReplyTargetParse {
   /** IP 归属地，可能为空 */
   ipLocation: string = '';
   isBawu: boolean = false;
+  /** 当前吧内的吧务角色协议标识（如 `manager`、`assist`），缺失为空串 */
+  bawuType: string = '';
   bawuTitle: string = '';
 
   /** 从服务端用户对象构造。两种来源（user_list 元素 / 楼中楼 author）字段同名 */
@@ -879,6 +845,7 @@ export function parseReplyTarget(pieces: ContentPiece[]): ReplyTargetParse {
     u.growthLevel = userLevel(raw.user_growth?.level_id, -1);
     u.ipLocation = toStr(raw.ip_address);
     u.isBawu = toFlag(raw.is_bawu);
+    u.bawuType = toStr(raw.bawu_type);
     const grade = raw.bazhu_grade;
     u.bawuTitle = grade === undefined ? '' : toStr(grade.desc);
     return u;
@@ -906,6 +873,7 @@ export function mergeAuthorFallback(primary: UserBrief, fallback: UserBrief | un
   out.growthLevel = primary.growthLevel >= 0 ? primary.growthLevel : fallback.growthLevel;
   out.ipLocation = primary.ipLocation.length > 0 ? primary.ipLocation : fallback.ipLocation;
   out.isBawu = primary.isBawu || fallback.isBawu;
+  out.bawuType = primary.bawuType.length > 0 ? primary.bawuType : fallback.bawuType;
   out.bawuTitle = primary.bawuTitle.length > 0 ? primary.bawuTitle : fallback.bawuTitle;
   return out;
 }

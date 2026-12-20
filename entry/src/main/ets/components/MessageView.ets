@@ -462,7 +462,7 @@ export struct MessageView {
     Row({ space: 8 }) {
       Text(group.pinned ? '取消置顶' : '置顶')
         .fontSize(13)
-        .fontColor(Color.White)
+        .fontColor(AppTheme.ON_ACCENT)
         .backgroundColor(AppTheme.ACCENT)
         .borderRadius(12)
         .width(92)

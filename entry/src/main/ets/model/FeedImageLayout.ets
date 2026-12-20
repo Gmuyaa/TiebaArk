@@ -7,8 +7,10 @@ import { ReadingDecodeSize, readingDecodeSize } from './PostImageLayout';
 /** 单个信息流缩略图的目标解码上限，不代表整个页面的实际内存上限。 */
 export const FEED_IMAGE_DECODE_PIXELS: number = 2 * 1024 * 1024;
 export const FEED_IMAGE_DECODE_EDGE: number = 8192;
-/** 单张长图卡片顶部裁切框的宽高比（3:5 竖长预览窗）。 */
-export const FEED_SINGLE_LONG_RATIO: number = 0.6;
+/** 信息流单图竖图宽高比下限（3:4 竖图上限）。 */
+export const FEED_SINGLE_LONG_RATIO: number = 3 / 4;
+/** 信息流单图横图宽高比上限（16:9 横图上限）。 */
+export const FEED_SINGLE_WIDE_RATIO: number = 16 / 9;
 
 /** 新版信息流最多展示前三张；这里仅产出预览下标，原图序列仍由页面持有。 */
 export function modernFeedPreviewIndices(total: number): number[] {
@@ -82,14 +84,10 @@ export function modernFeedImageBoxForColumns(info: FeedImageInfo, contentWidth: 
   box.known = true;
   box.long = info.long || ratio < PREVIEW_LONG_RATIO;
   if (columnCount < 2) {
+    const clampedRatio: number = Math.min(FEED_SINGLE_WIDE_RATIO, Math.max(FEED_SINGLE_LONG_RATIO, ratio));
     const nativeWidth: number = info.width * nativeScale(density);
-    if (box.long && ratio < FEED_SINGLE_LONG_RATIO && nativeWidth / ratio > PREVIEW_SINGLE_MAX_H) {
-      box.width = Math.min(width, PREVIEW_SINGLE_MAX_H * FEED_SINGLE_LONG_RATIO);
-      box.height = Math.min(PREVIEW_SINGLE_MAX_H, box.width / FEED_SINGLE_LONG_RATIO);
-    } else {
-      box.width = Math.min(width, nativeWidth, PREVIEW_SINGLE_MAX_H * ratio);
-      box.height = box.width / ratio;
-    }
+    box.width = Math.min(width, nativeWidth, PREVIEW_SINGLE_MAX_H * clampedRatio);
+    box.height = box.width / clampedRatio;
   }
   return box;
 }

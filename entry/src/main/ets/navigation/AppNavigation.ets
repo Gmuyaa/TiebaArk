@@ -329,4 +329,13 @@ export class NavigationService {
     const search: boolean = current === AppRoute.SEARCH_PAGE || current === AppRoute.SEARCH_RESULT_PAGE;
     stack.pop(!search);
   }
+
+  /** 清空内容导航栈直接回到首页（平板/折叠屏下从贴子页直接返回四列首页）。 */
+  static clearToHome(): void {
+    const stack: NavPathStack | null = NavigationService.stack;
+    if (stack === null || stack.size() === 0) {
+      return;
+    }
+    stack.clear();
+  }
 }

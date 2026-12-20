@@ -19,7 +19,7 @@ export function normalizeFeedCardStyle(raw: number): FeedCardStyle {
 export function feedCardStyleLabel(style: FeedCardStyle): string {
   switch (style) {
     case FeedCardStyle.FULL_BLEED_LIST:
-      return '通栏';
+      return '平铺';
     case FeedCardStyle.GROUPED_CARD:
     default:
       return '卡片';

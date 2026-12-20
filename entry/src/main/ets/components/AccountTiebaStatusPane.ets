@@ -82,7 +82,7 @@ export struct AccountTiebaStatusPane {
   @Builder
   private WatermarkRows() {
     SettingsInfoRow({
-      label: '账号图片水印',
+      label: '当前水印',
       value: this.watermarkVm.loading && !this.watermarkVm.loaded
         ? '正在读取…' : imageWatermarkLabel(this.watermarkVm.type),
       showDivider: false
@@ -109,11 +109,11 @@ export struct AccountTiebaStatusPane {
     if (this.tailsVm.loading && this.tailsVm.data.items.length === 0) {
       SettingsInfoRow({ label: '正在读取…', showDivider: false })
     } else if (this.tailsVm.loaded && this.tailsVm.data.items.length === 0) {
-      SettingsInfoRow({ label: '账号暂无普通小尾巴', value: '未设置', showDivider: false })
+      SettingsInfoRow({ label: '暂无小尾巴', value: '未设置', showDivider: false })
     } else {
       ForEach(this.tailsVm.data.items, (item: TailItem, index: number) => {
         SettingsInfoRow({
-          label: item.content.length > 0 ? item.content : '内容未返回',
+          label: item.content.length > 0 ? item.content : '内容为空',
           sub: tailSelectionLabel(item.selected),
           labelColor: tailColor(item.fontColor),
           showDivider: index < this.tailsVm.data.items.length - 1

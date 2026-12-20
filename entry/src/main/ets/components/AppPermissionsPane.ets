@@ -60,11 +60,11 @@ export struct AppPermissionsPane {
       case 'ohos.permission.INTERNET':
         return '用于连接贴吧服务，加载帖子图文、音视频内容及同步登录状态。';
       case 'ohos.permission.GET_NETWORK_INFO':
-        return '用于识别当前 Wi-Fi 或移动数据环境，按你的设置切换图片画质与动图自动播放。';
+        return '用于识别当前 Wi-Fi 或移动网络环境，按你的设置切换图片画质与动图自动播放。';
       case 'ohos.permission.VIBRATE':
-        return '用于点赞、收藏、下拉刷新过线、悬浮按钮贴边与字号默认刻度时的轻量线性马达微震反馈。';
+        return '用于点赞、收藏、下拉刷新及滑块调节时的轻震反馈。';
       case 'ohos.permission.DETECT_GESTURE':
-        return '用于感知单手握持方向，自动将悬浮刷新按钮、吧页悬浮分区与看图悬浮工具栏调整至顺手一侧。';
+        return '用于感知单手握持方向，自动将首页发帖按钮、吧页排序按钮与看图工具栏调整至顺手一侧。';
       case 'ohos.permission.READ_IMAGEVIDEO':
         return '更换头像、发帖选图与保存图片均通过系统安全选择器按需完成，无需授予全盘相册读写权限。';
       case 'ohos.permission.CAMERA':
@@ -102,7 +102,7 @@ export struct AppPermissionsPane {
 
   private statusText(item: AppPermission): string {
     if (!item.declared) {
-      return item.name === 'ohos.permission.READ_IMAGEVIDEO' ? '按需系统选择' : '未申请';
+      return item.name === 'ohos.permission.READ_IMAGEVIDEO' ? '系统按需授权' : '未申请';
     }
     if (item.state === 0) { return '已开启'; }
     if (item.state === -1) { return '去开启'; }

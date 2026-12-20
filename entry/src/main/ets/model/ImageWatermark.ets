@@ -17,5 +17,5 @@ export function parseImageWatermark(text: string): ImageWatermark {
 export function imageWatermarkLabel(type: number): string {
   if (type === 1) { return '用户名水印'; }
   if (type === 2) { return '吧名水印'; }
-  return '未识别的水印类型';
+  return '暂未识别';
 }

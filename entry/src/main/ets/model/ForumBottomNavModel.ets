@@ -4,9 +4,9 @@
  * 规则：
  * 1. 绝不修改源数组 `allPartitions`，仅计算视图渲染槽位。
  * 2. 小吧自适应（`allPartitions.length <= 3`）：按原序平铺渲染，不启用动态槽，自动隐藏展开按钮 `⌃`。
- * 3. 大吧方案 B（`allPartitions.length > 3`）：固定 3 槽 + 右侧展开按钮 `⌃`：
- *    - 槽位 1（锁死）：优先「最新」（`tab.isLatest` 或名称含「最新」），兜底首项。
- *    - 槽位 2（锁死）：优先「热门」（名称含「热门」且非槽位 1），兜底剩余首项。
+ * 3. 大吧方案 B（`allPartitions.length > 3`）：固定 3 槽 + 顶部上滑展开：
+ *    - 槽位 1（锁死）：优先「热门」（名称含「热门」），兜底首项。
+ *    - 槽位 2（锁死）：优先「最新」（`tab.isLatest` 或名称含「最新」且非槽位 1），兜底剩余首项。
  *    - 槽位 3（动态槽）：优先 `dynamicSlotId`；若未指定或不在剩余项中，优先「精华」（名称含「精华」），再兜底剩余首项。
  *    - 定点替换：用户在弹层选中非槽位 1/2 的分区时，调用方将 `dynamicSlotId` 设为该分区 id。
  *    - 切回不复位：用户点回槽位 1/2 时，保留 `dynamicSlotId` 不变。
@@ -76,11 +76,11 @@ export function computeVisibleTabs(
     };
   }
 
-  // 槽位 1（锁死）：优先「最新」，兜底第 0 项。
-  const slot1: ForumTab = allPartitions.find((tab: ForumTab): boolean => isLatestTab(tab)) ?? allPartitions[0];
+  // 槽位 1（锁死）：优先「热门」，兜底第 0 项。
+  const slot1: ForumTab = allPartitions.find((tab: ForumTab): boolean => isHotTab(tab)) ?? allPartitions[0];
 
-  // 槽位 2（锁死）：优先「热门」（排除槽位 1），兜底剩余首项。
-  const slot2: ForumTab = allPartitions.find((tab: ForumTab): boolean => tab.id !== slot1.id && isHotTab(tab))
+  // 槽位 2（锁死）：优先「最新」（排除槽位 1），兜底剩余首项。
+  const slot2: ForumTab = allPartitions.find((tab: ForumTab): boolean => tab.id !== slot1.id && isLatestTab(tab))
     ?? allPartitions.find((tab: ForumTab): boolean => tab.id !== slot1.id)
     ?? allPartitions[1];
 
@@ -90,7 +90,7 @@ export function computeVisibleTabs(
 
   // 槽位 3（动态槽）：
   // 1) 若当前选中项本身就在剩余项中，优先确保可见（覆盖外部首次进入直接定位到某子分区的场景）。
-  // 2) 否则优先沿用 dynamicSlotId（切回最新/热门时不复位）。
+  // 2) 否则优先沿用 dynamicSlotId（切回热门/最新时不复位）。
   // 3) 初始默认优先「精华」，再兜底剩余首项。
   let slot3: ForumTab | undefined = undefined;
   if (activeId > 0 && activeId !== slot1.id && activeId !== slot2.id) {

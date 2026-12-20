@@ -267,13 +267,13 @@ export struct VoicePlayer {
   PlayActionButton(size: number, iconSize: number) {
     Stack({ alignContent: Alignment.Center }) {
       if (this.isLoading()) {
-        LoadingProgress().width(iconSize + 2).height(iconSize + 2).color(Color.White)
+        LoadingProgress().width(iconSize + 2).height(iconSize + 2).color(this.isError() ? Color.White : AppTheme.ON_ACCENT)
       } else if (this.isPlaying()) {
-        SymbolGlyph($r('sys.symbol.pause')).fontSize(iconSize).fontColor([Color.White])
+        SymbolGlyph($r('sys.symbol.pause')).fontSize(iconSize).fontColor([this.isError() ? Color.White : AppTheme.ON_ACCENT])
       } else if (this.isError()) {
         SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(iconSize).fontColor([Color.White])
       } else {
-        SymbolGlyph($r('sys.symbol.play_fill')).fontSize(iconSize).fontColor([Color.White]).translate({ x: 1 })
+        SymbolGlyph($r('sys.symbol.play_fill')).fontSize(iconSize).fontColor([AppTheme.ON_ACCENT]).translate({ x: 1 })
       }
     }
     .width(size)

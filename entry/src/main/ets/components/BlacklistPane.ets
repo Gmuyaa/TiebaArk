@@ -3,6 +3,7 @@
  * 以及与「屏蔽吧」一致的多选批量解除。
  */
 import { common } from '@kit.AbilityKit';
+import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import { authSession } from '../auth/AuthSession';
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
 import { AuthorBlockScope, ImBlacklistUser } from '../model/AuthorBlock';
@@ -180,7 +181,8 @@ export struct BlacklistPane {
     .scrollBar(BarState.Off)
     .onDidScroll(() => { this.onScrolled(); })
     .bindSheet($$this.sheetOpen, this.ScopeSheet(), {
-      height: SheetSize.FIT_CONTENT,
+      preferType: windowBreakpoint.sheetType(),
+      height: windowBreakpoint.sheetHeight(SheetSize.FIT_CONTENT),
       dragBar: false,
       showClose: false,
       backgroundColor: AppTheme.BG,

@@ -1,18 +1,23 @@
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
-import { ForumLinearBlurParams, resolveForumLinearBlur } from '../common/appearance/TopBarBlurStyleBuilder';
+import {
+  ForumLinearBlurParams,
+  resolveForumLinearBlur,
+  resolveForumStatusBarLinearBlur
+} from '../common/appearance/TopBarBlurStyleBuilder';
 import { motionConfig, motionDuration, motionSwiperCurve } from '../common/appearance/MotionPolicy';
 import { haptics } from '../common/appearance/Haptics';
 import { materialAdapter } from '../common/material/MaterialAdapter';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { FeedCardStyleStore, feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
+import { SmWideColumnsStore, smWideColumnsStore } from '../common/appearance/SmWideColumnsStore';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { PageState, ListFooter } from '../components/PageState';
 import { RefreshSpinner, FORUM_REFRESH_OFFSET } from '../components/RefreshSpinner';
 import { ForumIdentity, FORUM_AVATAR_FRAME_SIZE, FORUM_IDENTITY_INTRO_GAP, FORUM_IDENTITY_INTRO_HEIGHT, FORUM_IDENTITY_TITLE_TOP } from '../components/ForumIdentity';
 import { ForumRefreshButton } from '../components/ForumRefreshButton';
-import { FloatingForumTabs } from '../components/FloatingForumTabs';
 import { ForumBottomGlassNav } from '../components/ForumBottomGlassNav';
 import { BottomFadeScrim, BottomScrimSurface } from '../components/BottomFadeScrim';
+import { TopBarBlurScrim } from '../components/TopBarBlurScrim';
 import { ForumAvatarImage, forumAvatarRadius } from '../components/ForumAvatarImage';
 import { ForumTitlePill } from '../components/ForumTitlePill';
 import { formatForumCount } from '../model/UserProfile';
@@ -39,14 +44,12 @@ import { AppTheme } from '../theme/Theme';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import { UiLayout } from '../common/appearance/UiLayout';
 import {
-  containerEffectiveListWidthVp, containerFeedContentWidthVp, containerVideoColumns,
-  containerWideMaxCapVp, containerWideMaxWidth, resolveContainerWidthVp
+  FEED_CONTAINER_BREAKPOINTS, FeedGridMetrics, containerEffectiveListWidthVp, containerFeedContentWidthVp,
+  containerVideoColumns, containerWideMaxCapVp, containerWideMaxWidth, maxFeedMediaHeightVp,
+  resolveContainerWidthVp, resolveFeedGridMetrics
 } from '../common/appearance/ContainerLayout';
+import { threadReuseId } from '../model/FeedHeightEstimator';
 import { ImageViewer } from '../components/ImageViewer';
-import { GlassPillButton } from '../components/GlassPillButton';
-import { MaterialTabs } from '../components/MaterialTabs';
-import { MaterialSlot } from '../common/material/MaterialConfig';
-import { materialManager } from '../common/material/MaterialManager';
 import { closeImageTransition, imageLayerRetentionTransition } from '../components/ImageTransition';
 import { ThreadPreviewCard } from '../components/ThreadPreviewCard';
 import { TaggedThreadText } from '../components/TaggedThreadText';
@@ -67,7 +70,7 @@ import { SearchField } from '../components/SearchField';
 import { cachedStatusBarVp, readStatusBarVp } from '../utils/SafeArea';
 import { ForumPageParams, NavigationService, SearchResultParams } from '../navigation/AppNavigation';
 import { forumDefaultTabStore } from '../common/appearance/ForumDefaultTabStore';
-import { smartReachStore, SmartReachStore, ForumTabsStyle } from '../common/appearance/SmartReachStore';
+import { smartReachStore, SmartReachStore } from '../common/appearance/SmartReachStore';
 import { homeNavigationHideStore, HomeNavigationHideStore } from '../common/appearance/HomeNavigationHideStore';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 
@@ -92,35 +95,6 @@ const FORUM_IDENTITY_PANEL_RADIUS: number = 16;
 const FORUM_TOOLBAR_HEIGHT: number = 56;
 const FORUM_PANEL_RADIUS: number = 16;
 const FORUM_POST_ORDER_HEIGHT: number = 28;
-/** 顶部模式分类胶囊：胶囊高 / 左右内边距 / 相邻间距 / 行首尾内缩（vp）。 */
-const FORUM_TAB_PILL_HEIGHT: number = 36;
-const FORUM_TAB_PILL_PADDING: number = 16;
-const FORUM_TAB_PILL_GAP: number = 8;
-const FORUM_TAB_PILL_INSET: number = 16;
-// 胶囊到面板顶边的距离 = 3/4 个圆角半径（面板顶角 20vp）；底部留白 5vp，整行高 = 36 + 15 + 5。
-const FORUM_TAB_PILL_TOP_GAP: number = 15;
-const FORUM_TAB_PILL_BOTTOM_GAP: number = 5;
-const FORUM_TAB_ROW_HEIGHT: number = FORUM_TAB_PILL_HEIGHT + FORUM_TAB_PILL_TOP_GAP + FORUM_TAB_PILL_BOTTOM_GAP;
-/** 经典分类栏：文字 + 选中下划线。 */
-const FORUM_TAB_CLASSIC_ROW_HEIGHT: number = 41;
-const FORUM_TAB_CLASSIC_GAP: number = 24;
-const FORUM_TAB_CLASSIC_INDICATOR_WIDTH: number = 18;
-/** 长胶囊分类栏：外胶囊 40 / 选中胶囊 32 / 15fp，最多 6 项左右对齐、超出横滑。 */
-const FORUM_TAB_STICKY_BAR_HEIGHT: number = 40;
-const FORUM_TAB_STICKY_PILL_HEIGHT: number = 32;
-const FORUM_TAB_STICKY_MARGIN: number = 12;
-/** 与卡片 LIST_GAP(12) 及左右外缩(12) 四边等距；底部留 0 让首张卡片自带的 12vp 顶距成为对称下间距。 */
-const FORUM_TAB_STICKY_TOP_GAP: number = 12;
-const FORUM_TAB_STICKY_BOTTOM_GAP: number = 0;
-/** 吸顶时略微上提 10vp，使胶囊顶边与顶栏 40vp 胶囊底边保持 10vp 紧凑间距。 */
-const FORUM_TAB_STICKY_DOCK_LIFT: number = 10;
-const FORUM_TAB_STICKY_INNER_PADDING: number = 4;
-const FORUM_TAB_STICKY_ITEM_PADDING: number = 10;
-const FORUM_TAB_STICKY_GAP: number = 2;
-const FORUM_TAB_STICKY_FONT_SIZE: number = 15;
-const FORUM_TAB_STICKY_MAX_VISIBLE: number = 6;
-const FORUM_TAB_STICKY_ROW_HEIGHT: number =
-  FORUM_TAB_STICKY_BAR_HEIGHT + FORUM_TAB_STICKY_TOP_GAP + FORUM_TAB_STICKY_BOTTOM_GAP;
 
 @ComponentV2
 export struct ForumPage {
@@ -157,20 +131,14 @@ export struct ForumPage {
    * （既重叠又点不到，状态栏会吃掉那片触摸）。封面仍从 y=0 铺起，工具栏内容整体下移。
    */
   @Local statusBarH: number = cachedStatusBarVp();
-  /** 吧信息滚出视口的进度 0~1，驱动顶部分类提示条和圆角收拢。 */
+  /** 吧信息滚出视口的进度 0~1，驱动顶栏吧名胶囊与模糊转场。 */
   @Local tabsNavProgress: number = 0;
-  @Local categoryScrollRevision: number = 0;
-  @Local categoriesAtTop: boolean = true;
-  /**
-   * 分类行是否已贴到工具栏下沿（吸顶生效）。参考「我的华为」社区页：胶囊随内容上滑、贴住工具栏那一刻
-   * 瞬间换成官方沉浸材质底带，此前保持透明。
-   */
-  @Local tabsDocked: boolean = false;
   /** 顶栏背板完全盖住吧头像后为 true：英雄区头像退出、顶栏头像进场（共享元素转场）。 */
   @Local identityCovered: boolean = false;
   @Local categoryPrefs: SmartReachStore = smartReachStore;
   @Local navHidePrefs: HomeNavigationHideStore = homeNavigationHideStore;
   @Local feedCardPrefs: FeedCardStyleStore = feedCardStyleStore;
+  @Local smWidePrefs: SmWideColumnsStore = smWideColumnsStore;
   @Local private containerSize: Size = { width: 0, height: 0 };
   @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
 
@@ -187,17 +155,6 @@ export struct ForumPage {
     const w: number = this.effectiveContainerWidth();
     return containerFeedContentWidthVp(w, containerWideMaxCapVp(w), this.fullBleedFeed(), visualThemeStore.isPaper);
   }
-  private topTabsScroller: Scroller = new Scroller();
-  private topTabWidths: Map<number, number> = new Map<number, number>();
-  @Local topTabWidthRevision: number = 0;
-  @Local refreshOwnsCollision: boolean = false;
-  @Local refreshButtonX: number = -1;
-  @Local refreshButtonY: number = -1;
-  @Local categoryX: number = 0;
-  @Local categoryY: number = 0;
-  @Local categoryWidth: number = 0;
-  @Local categoryHeight: number = 0;
-  private categoryScrollNotified: boolean = false;
   @Local contentScrollOffset: number = 0;
   @Local contentHeight: number = 500;
   @Local pageVisible: boolean = true;
@@ -292,11 +249,6 @@ export struct ForumPage {
     }
     return source;
   }
-  /**
-   * 每条帖子一个横向图片列表控制器（与首页 ForumListView 同一模式）：
-   * 各帖各自维护图集滚动位置，互不串位。
-   */
-  private imageScrollers: Map<number, ListScroller> = new Map<number, ListScroller>();
   /** 全屏看图（与本页帖子导航分离，点图片只开查看器、不进帖） */
   @Local viewerUrls: string[] = [];
   @Local viewerItems: ViewerImage[] = [];
@@ -555,15 +507,11 @@ export struct ForumPage {
     }
     const distance: number = this.heroHeight() - FORUM_TOOLBAR_HEIGHT;
     const clampedOffset: number = Math.max(0, offset);
-    if (this.categoryPrefs.forumTabsBottomGlass && (clampedOffset <= 12 || this.bottomPartitionPanelOpen || this.forumSearchExpanded)) {
+    if (clampedOffset < 50 || this.bottomPartitionPanelOpen || this.forumSearchExpanded) {
       if (this.bottomGlassBarHidden) { this.bottomGlassBarHidden = false; }
       this.navScrollDistance = 0;
     }
     this.contentScrollOffset = clampedOffset;
-    this.categoriesAtTop = offset <= 2;
-    // 贴住工具栏下沿即切换材质底带；长胶囊模式包含上提段，避免未到位提前切材质。
-    const dockOffset: number = this.contentTopOffset() + (this.barCapsuleTabs() ? FORUM_TAB_STICKY_DOCK_LIFT : 0);
-    const docked: boolean = offset >= dockOffset - 0.5;
     // 顶栏完全盖住吧头像这一刻：头像+吧名用共享元素转场进顶栏。
     const covered: boolean = offset >= this.avatarCoverOffset();
     if (covered !== this.identityCovered) {
@@ -571,7 +519,6 @@ export struct ForumPage {
         this.identityCovered = covered;
       });
     }
-    if (docked !== this.tabsDocked) { this.tabsDocked = docked; }
     const progress: number = Math.max(0, Math.min(1, offset / distance));
     if (Math.abs(progress - this.tabsNavProgress) > 0.001) { this.tabsNavProgress = progress; }
     const headerOffset: number = Math.min(this.contentScrollOffset, this.coverSpacerHeight());
@@ -603,12 +550,6 @@ export struct ForumPage {
     NavigationService.openThreadDetail({
       tid: item.tid, replyCount: item.replyCount, forumName: this.forumName
     });
-  }
-
-  private imageScroller(tid: number): ListScroller {
-    let scroller: ListScroller | undefined = this.imageScrollers.get(tid);
-    if (!scroller) { scroller = new ListScroller(); this.imageScrollers.set(tid, scroller); }
-    return scroller;
   }
 
   /**
@@ -732,75 +673,53 @@ export struct ForumPage {
           }
           .width('100%')
           .height(LayoutPolicy.matchParent)
-          .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.BOTTOM])
+          .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
           .clip(false)
           .backgroundColor(AppTheme.BG)
           .renderGroup(this.pageTransitioning)
 
           // Viewer 覆盖已有控件，避免关图重建材质与重播刷新按钮入场动画。
           if (this.forumName.length > 0 && this.vm.loadedOnce) {
-            if (this.categoryPrefs.forumTabsBottomGlass) {
-              BottomFadeScrim({
-                scrimHeight: 104,
-                scrimOpacity: !(this.forumSearchExpanded || this.pageTransitioning) && !this.bottomBarScrollHidden() ? 1 : 0,
-                surfaceMode: BottomScrimSurface.PAGE
-              })
-                .animation(motionConfig.standardParam())
-                .zIndex(18)
-              ForumBottomGlassNav({
-                tabs: this.vm.tabs,
-                selectedId: this.displaySelectedTabId(),
-                currentSort: this.vm.currentSort(),
-                sortEnabled: !this.vm.loading && !this.vm.switchingTab && !this.vm.isLoadingMore && this.vm.hasPostOrder(),
-                selectionEnabled: !this.vm.loading || this.vm.switchingTab,
-                viewportWidth: this.viewportWidth,
-                barHidden: this.bottomBarScrollHidden(),
-                active: this.pageVisible && this.viewerUrls.length === 0 && !this.forumSearchExpanded,
-                visible: !(this.forumSearchExpanded || this.pageTransitioning),
-                panelOpen: this.bottomPartitionPanelOpen,
-                onPanelOpenChange: (open: boolean): void => {
-                  this.bottomPartitionPanelOpen = open;
-                  if (open) { this.bottomGlassBarHidden = false; }
-                },
-                onSelectTab: (tab: ForumTab, index: number): void => {
-                  void this.selectForumTab(tab, index);
-                },
-                onToggleSort: (): void => {
-                  void this.toggleBottomPostOrder();
-                }
-              })
-            }
-            if (this.categoryPrefs.forumTabsFloating) {
-            FloatingForumTabs({ tabs: this.vm.tabs, selectedId: this.displaySelectedTabId(),
-              viewportWidth: this.viewportWidth, viewportHeight: this.viewportHeight,
-              sideInset: visualThemeStore.isPaper ? 0 : 8,
-              topInset: this.statusBarH + FORUM_TOOLBAR_HEIGHT,
-              initialY: this.viewportHeight - AppTheme.BAR_TOTAL_H,
-              scrollRevision: this.categoryScrollRevision, atTop: this.categoriesAtTop,
-              busy: this.vm.loading || this.vm.switchingTab || this.vm.isLoadingMore,
+            BottomFadeScrim({
+              scrimHeight: 108,
+              scrimOpacity: !(this.forumSearchExpanded || this.pageTransitioning) && !this.bottomBarScrollHidden() ? 1 : 0,
+              surfaceMode: BottomScrimSurface.PAGE
+            })
+              .animation(motionConfig.standardParam())
+              .zIndex(18)
+            ForumBottomGlassNav({
+              tabs: this.vm.tabs,
+              selectedId: this.displaySelectedTabId(),
+              currentSort: this.vm.currentSort(),
+              sortEnabled: !this.vm.loading && !this.vm.switchingTab && !this.vm.isLoadingMore && this.vm.hasPostOrder(),
               selectionEnabled: !this.vm.loading || this.vm.switchingTab,
+              viewportWidth: this.viewportWidth,
+              viewportHeight: this.viewportHeight,
+              barHidden: this.bottomBarScrollHidden(),
               active: this.pageVisible && this.viewerUrls.length === 0 && !this.forumSearchExpanded,
               visible: !(this.forumSearchExpanded || this.pageTransitioning),
-              refreshOwnsCollision: this.refreshOwnsCollision,
-              refreshX: this.categoryPrefs.forumRefreshVisible ? this.refreshButtonX : -1,
-              refreshY: this.categoryPrefs.forumRefreshVisible ? this.refreshButtonY : -1,
-              onMoveStart: (): void => { this.refreshOwnsCollision = false; },
-              onBoundsChanged: (x: number, y: number, width: number, height: number): void => {
-                this.categoryX = x; this.categoryY = y; this.categoryWidth = width; this.categoryHeight = height;
+              panelOpen: this.bottomPartitionPanelOpen,
+              onPanelOpenChange: (open: boolean): void => {
+                this.bottomPartitionPanelOpen = open;
+                if (open) { this.bottomGlassBarHidden = false; }
               },
-              onSelect: (tab: ForumTab, index: number): void => { void this.selectForumTab(tab, index); } })
-            }
+              onSelectTab: (tab: ForumTab, index: number): void => {
+                void this.selectForumTab(tab, index);
+              },
+              onToggleSort: (): void => {
+                void this.toggleBottomPostOrder();
+              },
+              onSelectSort: (sort: number): void => {
+                void this.setBottomPostOrder(sort);
+              }
+            })
             if (this.categoryPrefs.forumRefreshVisible) {
               ForumRefreshButton({ viewportWidth: this.viewportWidth, viewportHeight: this.viewportHeight,
                 topInset: this.statusBarH + FORUM_TOOLBAR_HEIGHT,
                 active: this.pageVisible && this.viewerUrls.length === 0 && !this.forumSearchExpanded,
                 visible: !(this.forumSearchExpanded || this.pageTransitioning),
                 busy: this.refreshing || this.vm.loading || this.vm.isLoadingMore || this.vm.switchingTab,
-                obstacleX: this.categoryX, obstacleY: this.categoryY,
-                obstacleWidth: this.categoryPrefs.forumTabsFloating ? this.categoryWidth : 0,
-                obstacleHeight: this.categoryPrefs.forumTabsFloating ? this.categoryHeight : 0,
-                onMoveStart: (): void => { this.refreshOwnsCollision = true; },
-                onPositionChanged: (x: number, y: number): void => { this.refreshButtonX = x; this.refreshButtonY = y; },
+                obstacleX: 0, obstacleY: 0, obstacleWidth: 0, obstacleHeight: 0,
                 onRefresh: (): void => {
                   if (!this.refreshing && !this.vm.loading && !this.vm.isLoadingMore && !this.vm.switchingTab) {
                     void this.handleRefresh(true);
@@ -970,6 +889,17 @@ export struct ForumPage {
   }
 
   private toolbarBlur(): ForumLinearBlurParams {
+    const viewportH: number = Math.max(400, this.viewportHeight);
+    if (this.topBarScrollHidden()) {
+      return resolveForumStatusBarLinearBlur(
+        topBarBlurStore.snapshot(),
+        true,
+        this.contentScrollOffset,
+        this.coverSpacerHeight(),
+        this.statusBarH,
+        viewportH
+      );
+    }
     return resolveForumLinearBlur(
       topBarBlurStore.snapshot(),
       true,
@@ -977,7 +907,7 @@ export struct ForumPage {
       this.coverSpacerHeight(),
       this.statusBarH,
       FORUM_TOOLBAR_HEIGHT,
-      Math.max(400, this.viewportHeight)
+      viewportH
     );
   }
 
@@ -990,49 +920,27 @@ export struct ForumPage {
     return this.toolbarBlur().stops;
   }
 
-  private panelBackdropY(): number {
-    const base: number = this.statusBarH + FORUM_TOOLBAR_HEIGHT;
-    return Math.max(0, base + this.coverSpacerHeight() - this.contentScrollOffset);
-  }
-
-  private showClassicToolbarBg(): boolean {
-    return !this.categoryPrefs.forumTitlePillEnabled
-      && this.classicStickyTabs()
-      && !this.categoryPrefs.forumTabsDetached
-      && this.tabsDocked;
-  }
-
-  private topScrimRgb(): string {
-    const isDark: boolean = themeModeStore.isDark;
-    if (visualThemeStore.isPaper) {
-      return isDark ? '202522' : 'F3EEE4';
-    }
-    return isDark ? '000000' : 'F2F2F7';
-  }
-
   private topBarScrollHidden(): boolean {
-    return this.categoryPrefs.forumTabsBottomGlass
-      && this.bottomGlassBarHidden
+    return this.bottomGlassBarHidden
       && this.navHidePrefs.hideTopNavigation
       && !this.forumSearchExpanded
       && !this.bottomPartitionPanelOpen;
   }
 
   private bottomBarScrollHidden(): boolean {
-    return this.categoryPrefs.forumTabsBottomGlass
-      && this.bottomGlassBarHidden
+    return this.bottomGlassBarHidden
       && this.navHidePrefs.hideBottomNavigation
       && !this.bottomPartitionPanelOpen;
   }
 
-  /** 与首页 `ForumListView.trackStatusBarScroll` 保持一致的滚动隐藏力度（下滑 24vp 隐藏、上滑 16vp 恢复、240ms 防抖）。 */
+  /** 遵循「隐藏钝一点、呼出敏一点」：向下滚超 55vp 隐藏、回拉超 16vp 呼出、顶部 50vp 安全区与展开态锁定显示。 */
   private trackForumNavScroll(tabId: number, scrollOffset: number, scrollState: ScrollState): void {
-    if (!this.categoryPrefs.forumTabsBottomGlass || tabId !== this.activeTabId() ||
+    if (tabId !== this.activeTabId() ||
       scrollState === ScrollState.Idle || Date.now() < this.navSuppressScrollUntil ||
       !Number.isFinite(scrollOffset) || scrollOffset === 0) {
       return;
     }
-    if (this.bottomPartitionPanelOpen || this.forumSearchExpanded || this.contentScrollOffset <= 12) {
+    if (this.bottomPartitionPanelOpen || this.forumSearchExpanded || this.contentScrollOffset < 50) {
       this.navScrollDistance = 0;
       if (this.bottomGlassBarHidden) { this.bottomGlassBarHidden = false; }
       return;
@@ -1043,7 +951,7 @@ export struct ForumPage {
       this.navScrollDistance = 0;
     }
     this.navScrollDistance += Math.abs(scrollOffset);
-    if (this.navScrollDistance < (direction > 0 ? 24 : 16)) {
+    if (this.navScrollDistance < (direction > 0 ? 55 : 16)) {
       return;
     }
     this.navScrollDistance = 0;
@@ -1052,26 +960,6 @@ export struct ForumPage {
       this.navSuppressScrollUntil = Date.now() + 240;
       this.bottomGlassBarHidden = nextHidden;
     }
-  }
-
-  @Builder
-  TopFadeScrim() {
-    Column()
-      .width('100%')
-      .height(this.statusBarH + FORUM_TOOLBAR_HEIGHT + 16)
-      .linearGradient({
-        direction: GradientDirection.Bottom,
-        colors: [
-          [`#FF${this.topScrimRgb()}`, 0.0],
-          [`#D9${this.topScrimRgb()}`, 0.42],
-          [`#66${this.topScrimRgb()}`, 0.76],
-          [`#00${this.topScrimRgb()}`, 1.0]
-        ]
-      })
-      .opacity(this.identityCovered && !this.topBarScrollHidden() ? 1 : 0)
-      .animation(motionConfig.fadeParam(200, 120))
-      .hitTestBehavior(HitTestMode.None)
-      .accessibilityLevel('no')
   }
 
   private scrollToTopSmooth(): void {
@@ -1104,11 +992,7 @@ export struct ForumPage {
                     showAvatar: this.identityCovered,
                     avatarTransitionId: 'forum-avatar',
                     onTap: (): void => {
-                      if (this.categoryPrefs.forumTabsBottomGlass) {
-                        this.scrollToTopSmooth();
-                      } else {
-                        this.openForumDirectory('forum');
-                      }
+                      this.scrollToTopSmooth();
                     }
                   })
                 }
@@ -1187,7 +1071,7 @@ export struct ForumPage {
       .width('100%').padding({ top: this.statusBarH }).clip(false)
     }
     .width('100%').height(this.statusBarH + FORUM_TOOLBAR_HEIGHT)
-    .backgroundColor(this.showClassicToolbarBg() ? AppTheme.FORUM_TAB_BG : Color.Transparent)
+    .backgroundColor(Color.Transparent)
     .clip(false)
     .id('forum-fixed-toolbar').zIndex(5)
   }
@@ -1274,426 +1158,13 @@ export struct ForumPage {
     return palette;
   }
 
-  /** 贴住工具栏后官方材质胶囊的宽度：沿用常规胶囊实测宽度，未测到前按字数估算。 */
-  private tabPillWidth(tab: ForumTab): number {
-    void this.topTabWidthRevision;
-    const measured: number | undefined = this.topTabWidths.get(tab.id);
-    return measured ?? (tab.name.length * 15 + FORUM_TAB_PILL_PADDING * 2);
-  }
-
-  private topTabGap(): number {
-    if (this.classicStickyTabs()) { return FORUM_TAB_CLASSIC_GAP; }
-    return this.barCapsuleTabs() ? FORUM_TAB_STICKY_GAP : FORUM_TAB_PILL_GAP;
-  }
-
-  private hasValidSelectedTopTab(): boolean {
-    const targetId: number = this.displaySelectedTabId();
-    return this.vm.tabs.some((tab: ForumTab): boolean => tab.id === targetId);
-  }
-
-  private stickyNaturalWidth(tab: ForumTab): number {
-    let textW: number = Math.ceil(tab.name.length * FORUM_TAB_STICKY_FONT_SIZE);
-    try {
-      const ui = this.getUIContext();
-      const px: number = ui.getMeasureUtils().measureText({
-        textContent: tab.name,
-        fontSize: FORUM_TAB_STICKY_FONT_SIZE,
-        fontWeight: FontWeight.Medium
-      });
-      if (px > 0) { textW = Math.ceil(ui.px2vp(px)); }
-    } catch (_err) {}
-    return textW + FORUM_TAB_STICKY_ITEM_PADDING * 2 + 2;
-  }
-
-  private stickyResolvedWidths(): number[] {
-    const tabs: ForumTab[] = this.vm.tabs;
-    const count: number = tabs.length;
-    if (count === 0) { return []; }
-    const natural: number[] = tabs.map((tab: ForumTab): number => this.stickyNaturalWidth(tab));
-    const innerWidth: number = Math.max(0, this.stickyBarWidth() - FORUM_TAB_STICKY_INNER_PADDING * 2);
-    if (innerWidth <= 0) { return natural; }
-    if (count <= FORUM_TAB_STICKY_MAX_VISIBLE) {
-      const totalGap: number = FORUM_TAB_STICKY_GAP * (count - 1);
-      let sumNatural: number = 0;
-      for (let i: number = 0; i < count; i++) { sumNatural += natural[i]; }
-      if (sumNatural + totalGap <= innerWidth) {
-        const extraEach: number = (innerWidth - totalGap - sumNatural) / count;
-        return natural.map((w: number): number => w + extraEach);
-      }
-      return natural;
-    }
-    // 超过 6 项时保证首屏最多完整容纳 6 项，第 7 项露出边缘提示可横向滑动。
-    const visibleGap: number = FORUM_TAB_STICKY_GAP * (FORUM_TAB_STICKY_MAX_VISIBLE - 1);
-    let sumSix: number = 0;
-    for (let i: number = 0; i < FORUM_TAB_STICKY_MAX_VISIBLE; i++) { sumSix += natural[i]; }
-    const targetSixWidth: number = innerWidth * 0.92;
-    if (sumSix + visibleGap < targetSixWidth) {
-      const extraEach: number = (targetSixWidth - visibleGap - sumSix) / FORUM_TAB_STICKY_MAX_VISIBLE;
-      return natural.map((w: number): number => w + extraEach);
-    }
-    return natural;
-  }
-
-  private stickyItemWidth(tab: ForumTab): number {
-    const idx: number = this.vm.tabs.findIndex((item: ForumTab): boolean => item.id === tab.id);
-    const widths: number[] = this.stickyResolvedWidths();
-    if (idx >= 0 && idx < widths.length) { return widths[idx]; }
-    return this.stickyNaturalWidth(tab);
-  }
-
-  private stickyIndicatorX(): number {
-    const targetId: number = this.displaySelectedTabId();
-    const widths: number[] = this.stickyResolvedWidths();
-    let start: number = FORUM_TAB_STICKY_INNER_PADDING;
-    for (let i: number = 0; i < this.vm.tabs.length; i++) {
-      const width: number = i < widths.length ? widths[i] : this.stickyNaturalWidth(this.vm.tabs[i]);
-      if (this.vm.tabs[i].id === targetId) {
-        return start;
-      }
-      start += width + FORUM_TAB_STICKY_GAP;
-    }
-    return FORUM_TAB_STICKY_INNER_PADDING;
-  }
-
-  private stickyIndicatorWidth(): number {
-    const targetId: number = this.displaySelectedTabId();
-    const idx: number = this.vm.tabs.findIndex((item: ForumTab): boolean => item.id === targetId);
-    const widths: number[] = this.stickyResolvedWidths();
-    return idx >= 0 && idx < widths.length ? widths[idx] : 0;
-  }
-
-  private stickyBarWidth(): number {
-    const containerW: number = this.effectiveContainerWidth();
-    const maxWidth: number | string = containerWideMaxWidth(containerW);
-    const baseW: number = this.viewportWidth > 0 ? this.viewportWidth : containerW;
-    const available: number = Math.max(0, baseW - FORUM_TAB_STICKY_MARGIN * 2);
-    return typeof maxWidth === 'number' && maxWidth > 0
-      ? Math.min(available, maxWidth - FORUM_TAB_STICKY_MARGIN * 2) : available;
-  }
-
-  private capsuleIndicatorX(): number {
-    void this.topTabWidthRevision;
-    const targetId: number = this.displaySelectedTabId();
-    let start: number = 0;
-    for (const tab of this.vm.tabs) {
-      const width: number = this.tabPillWidth(tab);
-      if (tab.id === targetId) {
-        return start;
-      }
-      start += width + FORUM_TAB_PILL_GAP;
-    }
-    return 0;
-  }
-
-  private capsuleIndicatorWidth(): number {
-    void this.topTabWidthRevision;
-    const targetId: number = this.displaySelectedTabId();
-    const tab: ForumTab | undefined = this.vm.tabs.find((item: ForumTab): boolean => item.id === targetId);
-    return tab !== undefined ? this.tabPillWidth(tab) : 0;
-  }
-
-  /**
-   * 分类行悬浮层的屏幕 y：在列表里自然位置 = 工具栏下沿 + 图下露出段 − 当前滚动量，
-   * 到达工具栏下沿后夹住不动（等价吸顶）。不依赖 List 的 sticky，因此没有那条固定接缝。
-   */
-  private classicIndicatorX(): number {
-    void this.topTabWidthRevision;
-    const targetId: number = this.displaySelectedTabId();
-    let start: number = FORUM_TAB_PILL_INSET;
-    for (const tab of this.vm.tabs) {
-      const width: number = this.topTabWidths.get(tab.id) ?? tab.name.length * 15;
-      if (tab.id === targetId) {
-        return start + (width - FORUM_TAB_CLASSIC_INDICATOR_WIDTH) / 2;
-      }
-      start += width + FORUM_TAB_CLASSIC_GAP;
-    }
-    return FORUM_TAB_PILL_INSET;
-  }
-
-  private tabsOverlayY(): number {
-    const base: number = this.statusBarH + FORUM_TOOLBAR_HEIGHT;
-    const minY: number = this.barCapsuleTabs() ? base - FORUM_TAB_STICKY_DOCK_LIFT : base;
-    return Math.max(minY, base + this.coverSpacerHeight() - this.contentScrollOffset);
-  }
-
-  private classicStickyTabs(): boolean {
-    return this.categoryPrefs.forumTabsStyle === ForumTabsStyle.STICKY;
-  }
-
-  private barCapsuleTabs(): boolean {
-    return this.categoryPrefs.forumTabsStyle === ForumTabsStyle.BAR_CAPSULE;
-  }
-
-  @Builder
-  ClassicStickyTabsRow() {
-    Scroll(this.topTabsScroller) {
-      Stack({ alignContent: Alignment.BottomStart }) {
-        Row({ space: FORUM_TAB_CLASSIC_GAP }) {
-          ForEach(this.vm.tabs, (tab: ForumTab, index: number) => {
-            Column() {
-              Text(tab.name).fontSize(15).maxFontScale(1.25)
-                .fontWeight(tab.id === this.displaySelectedTabId() ? FontWeight.Bold : FontWeight.Normal)
-                .fontColor(tab.id === this.displaySelectedTabId() ? AppTheme.TEXT_MAIN : AppTheme.TEXT_SUB)
-                .maxLines(1)
-            }
-            .height(FORUM_TAB_CLASSIC_ROW_HEIGHT)
-            .justifyContent(FlexAlign.End)
-            .padding({ bottom: 11 })
-            .accessibilityText(`分类 ${tab.name}${tab.id === this.displaySelectedTabId() ? '，已选中' : ''}`)
-            .onClick((): void => { this.selectForumTab(tab, index); })
-            .onAreaChange((_old: Area, area: Area): void => {
-              const width: number = Number(area.width);
-              if (this.topTabWidths.get(tab.id) !== width) {
-                this.topTabWidths.set(tab.id, width);
-                this.topTabWidthRevision = (this.topTabWidthRevision || 0) + 1;
-                if (tab.id === this.vm.targetTabId()) { this.revealTopCategory(); }
-              }
-            })
-          }, (tab: ForumTab) => String(tab.id))
-        }
-        .height(FORUM_TAB_CLASSIC_ROW_HEIGHT)
-        .padding({ left: FORUM_TAB_PILL_INSET, right: FORUM_TAB_PILL_INSET })
-        .alignItems(VerticalAlign.Center)
-
-        if (this.hasValidSelectedTopTab()) {
-          Row()
-            .width(FORUM_TAB_CLASSIC_INDICATOR_WIDTH)
-            .height(3)
-            .borderRadius(1.5)
-            .backgroundColor(AppTheme.ACCENT)
-            .margin({ bottom: 6 })
-            .translate({ x: this.classicIndicatorX() })
-            .animation(motionConfig.responsiveParam())
-            .hitTestBehavior(HitTestMode.None)
-        }
-      }
-      .height(FORUM_TAB_CLASSIC_ROW_HEIGHT)
-    }
-    .width('100%').height(FORUM_TAB_CLASSIC_ROW_HEIGHT)
-    .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
-  }
-
-  /** 吸顶分类栏内部横向滚动区；吸顶态作为 MaterialTabs.barContent 渲染，享受官方材质前景对比度适配。 */
-  @Builder
-  StickyTabsContent() {
-    Scroll(this.topTabsScroller) {
-      Stack({ alignContent: Alignment.Start }) {
-        if (this.hasValidSelectedTopTab()) {
-          Row()
-            .width(this.stickyIndicatorWidth())
-            .height(FORUM_TAB_STICKY_PILL_HEIGHT)
-            .borderRadius(FORUM_TAB_STICKY_PILL_HEIGHT / 2)
-            .backgroundColor(AppTheme.ACCENT)
-            .opacity(this.tabsDocked ? 0.16 : 0.11)
-            .translate({ x: this.stickyIndicatorX() })
-            .animation(motionConfig.responsiveParam())
-            .hitTestBehavior(HitTestMode.None)
-        }
-
-        Row({ space: FORUM_TAB_STICKY_GAP }) {
-          ForEach(this.vm.tabs, (tab: ForumTab, index: number) => {
-            Row() {
-              Text(tab.name).fontSize(FORUM_TAB_STICKY_FONT_SIZE).maxFontScale(1.15)
-                .fontWeight(tab.id === this.displaySelectedTabId() ? FontWeight.Bold : FontWeight.Medium)
-                .fontColor(tab.id === this.displaySelectedTabId() ? AppTheme.ACCENT_DARK : AppTheme.TEXT_MAIN)
-                .opacity(tab.id === this.displaySelectedTabId() || this.tabsDocked ? 1 : 0.72)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-            .width(this.stickyItemWidth(tab))
-            .height(FORUM_TAB_STICKY_PILL_HEIGHT)
-            .borderRadius(FORUM_TAB_STICKY_PILL_HEIGHT / 2)
-            .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-            .accessibilityText(`分类 ${tab.name}${tab.id === this.displaySelectedTabId() ? '，已选中' : ''}`)
-            .onClick((): void => { this.selectForumTab(tab, index); })
-          }, (tab: ForumTab) => String(tab.id))
-        }
-        .height(FORUM_TAB_STICKY_BAR_HEIGHT)
-        .padding({ left: FORUM_TAB_STICKY_INNER_PADDING, right: FORUM_TAB_STICKY_INNER_PADDING })
-        .alignItems(VerticalAlign.Center)
-      }
-      .height(FORUM_TAB_STICKY_BAR_HEIGHT)
-    }
-    .width('100%').height(FORUM_TAB_STICKY_BAR_HEIGHT)
-    .borderRadius(FORUM_TAB_STICKY_BAR_HEIGHT / 2).clip(true)
-    .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
-  }
-
-  /** 吸顶态 ArkUI 组件级材质承载：避开 barFloatingStyle 内置偏移，确保切换吸顶时文字位置零跳变。 */
-  @Builder
-  StickyTabsMaterialBody() {
-    if (materialManager.useArkUI) {
-      Row() {
-        this.StickyTabsContent()
-      }
-      .width(this.stickyBarWidth())
-      .height(FORUM_TAB_STICKY_BAR_HEIGHT)
-      .borderRadius(FORUM_TAB_STICKY_BAR_HEIGHT / 2)
-      .backgroundColor(Color.Transparent)
-      .systemMaterial(materialManager.officialOf(MaterialSlot.BOTTOM_FLOATING_BAR, true, true))
-    } else {
-      this.StickyTabsContent()
-    }
-  }
-
-  /** 吸顶分类行：整条圆角大胶囊包裹全部标签，选中态为柔和半透明滑动小胶囊；贴顶后切为 REGULAR 厚度官方沉浸材质。 */
-  @Builder
-  StickyTabsRow() {
-    Row() {
-      if (this.tabsDocked && this.stickyBarWidth() > 0) {
-        MaterialTabs({
-          slot: MaterialSlot.BOTTOM_FLOATING_BAR,
-          barHeight: FORUM_TAB_STICKY_BAR_HEIGHT,
-          barWidth: this.stickyBarWidth(),
-          applyShadow: true,
-          componentMaterial: true,
-          barContent: (): void => { this.StickyTabsMaterialBody(); }
-        })
-          .width(this.stickyBarWidth())
-          .height(FORUM_TAB_STICKY_BAR_HEIGHT)
-          .borderRadius(FORUM_TAB_STICKY_BAR_HEIGHT / 2)
-          .clip(false)
-      } else {
-        Stack({ alignContent: Alignment.Center }) {
-          this.StickyTabsContent()
-        }
-        .width(this.stickyBarWidth() > 0 ? this.stickyBarWidth() : '100%')
-        .height(FORUM_TAB_STICKY_BAR_HEIGHT)
-        .borderRadius(FORUM_TAB_STICKY_BAR_HEIGHT / 2)
-        .backgroundColor(AppTheme.CARD)
-      }
-    }
-    .width('100%').height(FORUM_TAB_STICKY_ROW_HEIGHT)
-    .padding({
-      left: FORUM_TAB_STICKY_MARGIN,
-      right: FORUM_TAB_STICKY_MARGIN,
-      top: FORUM_TAB_STICKY_TOP_GAP,
-      bottom: FORUM_TAB_STICKY_BOTTOM_GAP
-    })
-    .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-    .clip(false)
-  }
-
-  private forumHeaderHeight(): number {
-    if (this.categoryPrefs.forumTabsDetached) { return 0; }
-    if (this.classicStickyTabs()) { return FORUM_TAB_CLASSIC_ROW_HEIGHT; }
-    return this.barCapsuleTabs() ? FORUM_TAB_STICKY_ROW_HEIGHT : FORUM_TAB_ROW_HEIGHT;
-  }
-  private revealTopCategory(): void {
-    if (this.categoryPrefs.forumTabsFloating) { return; }
-    this.getUIContext().postFrameCallback(new ForumTabFrameCallback((): void => {
-      if (!this.active || this.categoryPrefs.forumTabsFloating) { return; }
-      const gap: number = this.topTabGap();
-      let start: number = this.barCapsuleTabs() ? FORUM_TAB_STICKY_INNER_PADDING : FORUM_TAB_PILL_INSET;
-      const scrollViewport: number = this.barCapsuleTabs() && this.stickyBarWidth() > 0
-        ? this.stickyBarWidth() : this.viewportWidth;
-      for (const tab of this.vm.tabs) {
-        const width: number = this.barCapsuleTabs() ? this.stickyItemWidth(tab)
-          : (this.topTabWidths.get(tab.id) ?? (this.classicStickyTabs()
-            ? tab.name.length * 15 : tab.name.length * 15 + FORUM_TAB_PILL_PADDING * 2));
-        if (tab.id === this.displaySelectedTabId()) {
-          this.topTabsScroller.scrollTo({ xOffset: Math.max(0, start + width / 2 - scrollViewport / 2),
-            yOffset: 0, animation: { duration: motionDuration(260), curve: Curve.EaseOut } });
-          return;
-        }
-        start += width + gap;
-      }
-    }));
-  }
-
-  /** 顶部展示态共用分类数据与选择行为：经典底线 / 长胶囊 / 独立胶囊。 */
-  @Builder
-  ForumTabs() {
-    Column() {
-      if (!this.categoryPrefs.forumTabsFloating) {
-        if (this.classicStickyTabs()) {
-          this.ClassicStickyTabsRow()
-        } else if (this.barCapsuleTabs()) {
-          this.StickyTabsRow()
-        } else {
-          Scroll(this.topTabsScroller) {
-            if (this.tabsDocked && !this.categoryPrefs.forumTabsFloating) {
-              Row({ space: FORUM_TAB_PILL_GAP }) {
-                ForEach(this.vm.tabs, (tab: ForumTab, index: number) => {
-                  GlassPillButton({ label: tab.name,
-                    accessibilityLabel: `分类 ${tab.name}${tab.id === this.displaySelectedTabId() ? '，已选中' : ''}`,
-                    pillWidth: this.tabPillWidth(tab), pillHeight: FORUM_TAB_PILL_HEIGHT,
-                    slot: tab.id === this.displaySelectedTabId() ? MaterialSlot.FORUM_TAB_SELECTION : MaterialSlot.BACK_BUTTON,
-                    applyShadow: true, clipToPill: true, clipOutset: 0, staticMaterial: true,
-                    textColor: tab.id === this.displaySelectedTabId() ? AppTheme.ACCENT_DARK : AppTheme.TEXT_MAIN,
-                    textWeight: tab.id === this.displaySelectedTabId() ? FontWeight.Medium : FontWeight.Regular,
-                    onTap: (): void => { this.selectForumTab(tab, index); } })
-                }, (tab: ForumTab) => String(tab.id))
-              }.height(FORUM_TAB_ROW_HEIGHT).alignItems(VerticalAlign.Top)
-                .padding({ left: FORUM_TAB_PILL_INSET, right: FORUM_TAB_PILL_INSET, top: FORUM_TAB_PILL_TOP_GAP })
-            } else {
-              Stack({ alignContent: Alignment.TopStart }) {
-                Row({ space: FORUM_TAB_PILL_GAP }) {
-                  ForEach(this.vm.tabs, (tab: ForumTab) => {
-                    Row()
-                      .width(this.tabPillWidth(tab))
-                      .height(FORUM_TAB_PILL_HEIGHT)
-                      .borderRadius(FORUM_TAB_PILL_HEIGHT / 2)
-                      .backgroundColor(AppTheme.CARD)
-                  }, (tab: ForumTab) => String(tab.id))
-                }
-                .height(FORUM_TAB_PILL_HEIGHT)
-                .hitTestBehavior(HitTestMode.None)
-
-                if (this.hasValidSelectedTopTab()) {
-                  Row()
-                    .width(this.capsuleIndicatorWidth())
-                    .height(FORUM_TAB_PILL_HEIGHT)
-                    .borderRadius(FORUM_TAB_PILL_HEIGHT / 2)
-                    .backgroundColor(AppTheme.ACCENT)
-                    .translate({ x: this.capsuleIndicatorX() })
-                    .animation(motionConfig.responsiveParam())
-                    .hitTestBehavior(HitTestMode.None)
-                }
-
-                Row({ space: FORUM_TAB_PILL_GAP }) {
-                  ForEach(this.vm.tabs, (tab: ForumTab, index: number) => {
-                    Row() {
-                      Text(tab.name).fontSize(15).maxFontScale(1.25)
-                        .fontWeight(tab.id === this.displaySelectedTabId() ? FontWeight.Medium : FontWeight.Normal)
-                        .fontColor(tab.id === this.displaySelectedTabId() ? Color.White : AppTheme.TEXT_MAIN)
-                        .maxLines(1)
-                    }
-                    .height(FORUM_TAB_PILL_HEIGHT)
-                    .padding({ left: FORUM_TAB_PILL_PADDING, right: FORUM_TAB_PILL_PADDING })
-                    .borderRadius(FORUM_TAB_PILL_HEIGHT / 2)
-                    .backgroundColor(Color.Transparent)
-                    .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-                    .accessibilityText(`分类 ${tab.name}${tab.id === this.displaySelectedTabId() ? '，已选中' : ''}`)
-                    .onClick((): void => { this.selectForumTab(tab, index); })
-                    .onAreaChange((_old: Area, area: Area): void => {
-                      const width: number = Number(area.width);
-                      // 横向滚动也会改变标签位置；只在宽度变化时重新定位，避免拖动时被拉回选中项。
-                      if (this.topTabWidths.get(tab.id) !== width) {
-                        this.topTabWidths.set(tab.id, width);
-                        this.topTabWidthRevision = (this.topTabWidthRevision || 0) + 1;
-                        if (tab.id === this.vm.targetTabId()) { this.revealTopCategory(); }
-                      }
-                    })
-                  }, (tab: ForumTab) => String(tab.id))
-                }
-                .height(FORUM_TAB_PILL_HEIGHT)
-              }
-              .height(FORUM_TAB_ROW_HEIGHT)
-              .padding({ left: FORUM_TAB_PILL_INSET, right: FORUM_TAB_PILL_INSET, top: FORUM_TAB_PILL_TOP_GAP })
-            }
-          }.width('100%').height(FORUM_TAB_ROW_HEIGHT).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
-        }
-      }
-    // 经典吸顶贴顶后铺面板色 + 细分割线；胶囊与长胶囊保持透明并保留外部阴影。
-    }.width('100%')
-      .backgroundColor(this.classicStickyTabs() && this.tabsDocked ? AppTheme.FORUM_TAB_BG : Color.Transparent)
-      .border(this.classicStickyTabs() && this.tabsDocked ? { width: { bottom: 0.5 }, color: AppTheme.DIVIDER } : { width: 0 })
-      .height(this.forumHeaderHeight())
-      .clip(this.classicStickyTabs())
-  }
   private async toggleBottomPostOrder(): Promise<void> {
     const nextSort: number = this.vm.currentSort() === 1 ? 0 : 1;
+    await this.setBottomPostOrder(nextSort);
+  }
+
+  private async setBottomPostOrder(nextSort: number): Promise<void> {
+    if (this.vm.currentSort() === nextSort) { return; }
     const label: string = nextSort === 1 ? '按最新发布排序' : '按最新回复排序';
     const success: boolean = await this.vm.changeSort(this.hostContext(), nextSort);
     if (success) {
@@ -1744,8 +1215,8 @@ export struct ForumPage {
         }.borderRadius(12).backgroundColor(AppTheme.BG)
       }
     }.width('100%').height(FORUM_POST_ORDER_HEIGHT).padding({ left: 16, right: 16 })
-      .backgroundColor(this.categoryPrefs.forumTabsFloating ? AppTheme.CARD : AppTheme.FORUM_TAB_BG)
-      .borderRadius(this.categoryPrefs.forumTabsFloating && !this.fullBleedFeed() ? 12 : 0)
+      .backgroundColor(AppTheme.FORUM_TAB_BG)
+      .borderRadius(0)
       .enabled(!this.vm.loading && !this.vm.switchingTab && !this.vm.isLoadingMore)
   }
 
@@ -1769,7 +1240,6 @@ export struct ForumPage {
     }
     this.enableAdjacentTabs();
     this.previewTabId = tab.id;
-    this.revealTopCategory();
     this.syncInactiveTabHeaders(this.activeTabId(), Math.min(this.contentScrollOffset, this.coverSpacerHeight()));
     this.tabSwiper.changeIndex(index, !motionConfig.isOff);
   }
@@ -1779,7 +1249,6 @@ export struct ForumPage {
     const tab: ForumTab | undefined = this.vm.tabs[targetIndex];
     if (tab === undefined || tab.id === this.previewTabId) { return; }
     this.previewTabId = tab.id;
-    this.revealTopCategory();
   }
 
   private async commitForumTab(index: number): Promise<void> {
@@ -1796,7 +1265,6 @@ export struct ForumPage {
     this.previewTabId = 0;
     if (success) {
       this.syncTabsSticky(tab.id);
-      this.revealTopCategory();
     } else {
       if (this.vm.errorText.length > 0) {
         try { this.getUIContext().getPromptAction().showToast({ message: this.vm.errorText, duration: 1800 }); } catch (_) {}
@@ -1834,20 +1302,10 @@ export struct ForumPage {
        * 面板顶上移后会露出页面底色，贴顶停住时就是一条浅灰带。
        */
       ListItemGroup() {
-        // 分类行留白：透明，吃的是面板底色；面板顶因此仍落在「封面底 −20vp」压图的位置。
-        ListItem() {
-          Row().width('100%').height(this.forumHeaderHeight())
-        }
-        .id(tab.id === this.activeTabId() ? 'forum-tabs-slot' : `forum-tabs-slot-${tab.id}`)
-        if ((tab.supportsPostOrder && !this.categoryPrefs.forumTabsBottomGlass) || tab.isHelp) {
+        if (tab.isHelp) {
           ListItem() {
             this.PostOrderBar()
           }
-          .padding({
-            left: this.categoryPrefs.forumTabsFloating && !this.fullBleedFeed() ? ThreadCardLayout.CARD_OUTER_MARGIN : 0,
-            right: this.categoryPrefs.forumTabsFloating && !this.fullBleedFeed() ? ThreadCardLayout.CARD_OUTER_MARGIN : 0,
-            top: this.barCapsuleTabs() && !visualThemeStore.isPaper ? ThreadCardLayout.LIST_GAP : 0
-          })
         }
         // 保留零高度刷新项，收起时高度可连续回弹，不因移除组件而瞬间跳回。
         ListItem() {
@@ -1861,7 +1319,7 @@ export struct ForumPage {
         if (tab.id === this.activeTabId() && this.vm.errorText.length > 0 && this.vm.threadsForTab(tab.id).length === 0) {
           ListItem() {
             Column() { this.ErrorView() }
-              .width('100%').height(Math.max(240, this.contentHeight - this.forumHeaderHeight()))
+              .width('100%').height(Math.max(240, this.contentHeight))
           }
         } else if (tab.id === this.activeTabId() && !this.refreshing && !this.vm.switchingTab && tab.supportsPostOrder && this.vm.loading) {
           ListItem() {
@@ -1869,7 +1327,7 @@ export struct ForumPage {
               RefreshSpinner()
               Text('正在加载分类…').fontSize(14).fontColor(AppTheme.TEXT_SUB)
             }
-            .width('100%').height(Math.max(240, this.contentHeight - this.forumHeaderHeight()))
+            .width('100%').height(Math.max(240, this.contentHeight))
             .justifyContent(FlexAlign.Center)
             .id('forum-content-loading')
           }
@@ -1879,7 +1337,7 @@ export struct ForumPage {
               RefreshSpinner()
               Text('正在加载分类…').fontSize(14).fontColor(AppTheme.TEXT_SUB)
             }
-            .width('100%').height(Math.max(240, this.contentHeight - this.forumHeaderHeight()))
+            .width('100%').height(Math.max(240, this.contentHeight))
             .justifyContent(FlexAlign.Center)
           }
         } else if (tab.isVideo) {
@@ -1902,7 +1360,7 @@ export struct ForumPage {
           ListItem() {
             Column() { this.StatusView(tab.isHelp ?
               (this.vm.helpPartition === 1 ? '暂时没有未回答的求助' : '这个分类还没有求助帖') : '这个吧还没有帖子') }
-              .width('100%').height(Math.max(240, this.contentHeight - this.forumHeaderHeight()))
+              .width('100%').height(Math.max(240, this.contentHeight))
           }
         } else {
           if (this.pinnedThreadsForTab(tab.id).length > 0) {
@@ -1914,31 +1372,63 @@ export struct ForumPage {
               top: this.fullBleedFeed() ? 0 : ThreadCardLayout.LIST_GAP })
           }
 
-          /*
-           * 普通帖走 `LazyForEach` + `ThreadBriefDataSource`（虚拟化保留：按可视区 +
-           * 预加载区创建、滑出回收）。**不能换回 `Repeat`**：2026-11-13 真机实测，
-           * `Repeat`（含去掉 `virtualScroll` 的写法）在整批替换数据后不会重建已实例化的
-           * `ListItem` —— 刷新回源成功、批次指纹变了，屏上卡片却不动（首页同一病）。
-           */
-          LazyForEach(this.sourceForTab(tab.id), (item: ThreadBrief) => {
+          if (!tab.isHelp && this.forumGridMetrics().columns > 1) {
             ListItem() {
-              if (tab.isHelp) {
-                HelpThreadCard({ item: item,
-                  onOpenThread: (): void => { this.openThread(item); },
-                  onOpenAnswer: (): void => {
-                    this.saveScrollPosition();
-                    NavigationService.openThreadDetail({ tid: item.tid, forumName: this.forumName,
-                      replyCount: item.replyCount, targetPid: item.answerPid, openComments: item.answerPid <= 0 });
-                  },
-                  onOpenImage: (): void => { this.openImages(item.images, 0); } })
-              } else {
-                this.ThreadCard(item)
+              Row({ space: this.forumGridMetrics().columnGap }) {
+                ForEach(this.forumColumnIndices(), (col: number) => {
+                  Column({ space: this.forumGridMetrics().rowGap }) {
+                    ForEach(this.forumColumnThreads(tab.id, col), (item: ThreadBrief) => {
+                      this.ThreadCard(item)
+                    }, (item: ThreadBrief): string => this.cardKey(item))
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                }, (col: number) => `${this.forumGridMetrics().columns}-${col}`)
               }
+              .width('100%')
+              .alignItems(VerticalAlign.Top)
             }
-            .padding({ left: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
-              right: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
-              top: this.fullBleedFeed() ? 0 : ThreadCardLayout.LIST_GAP })
-          }, (item: ThreadBrief): string => this.cardKey(item))
+            .padding({
+              left: this.forumGridMetrics().horizontalMargin,
+              right: this.forumGridMetrics().horizontalMargin,
+              top: this.forumGridMetrics().rowGap
+            })
+          } else {
+            /*
+             * 普通帖走 `LazyForEach` + `ThreadBriefDataSource`（虚拟化保留：按可视区 +
+             * 预加载区创建、滑出回收）。**不能换回 `Repeat`**：2026-11-13 真机实测，
+             * `Repeat`（含去掉 `virtualScroll` 的写法）在整批替换数据后不会重建已实例化的
+             * `ListItem` —— 刷新回源成功、批次指纹变了，屏上卡片却不动（首页同一病）。
+             */
+            LazyForEach(this.sourceForTab(tab.id), (item: ThreadBrief) => {
+              ListItem() {
+                if (tab.isHelp) {
+                  HelpThreadCard({ item: item,
+                    onOpenThread: (): void => { this.openThread(item); },
+                    onOpenAnswer: (): void => {
+                      this.saveScrollPosition();
+                      NavigationService.openThreadDetail({ tid: item.tid, forumName: this.forumName,
+                        replyCount: item.replyCount, targetPid: item.answerPid, openComments: item.answerPid <= 0 });
+                    },
+                    onOpenImage: (): void => { this.openImages(item.images, 0); } })
+                } else {
+                  this.ThreadCard(item)
+                }
+              }
+              .padding({ left: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+                right: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+                top: this.fullBleedFeed() ? 0 : ThreadCardLayout.LIST_GAP })
+              .reuse({
+                reuseId: (): string => tab.isHelp
+                  ? 'forum_help'
+                  : threadReuseId(
+                    this.forumGridMetrics().cardMode,
+                    item.images.length > 0 ? item.images.length : (item.coverImage.length > 0 ? 1 : 0),
+                    item.video !== undefined
+                  )
+              })
+            }, (item: ThreadBrief): string => this.cardKey(item))
+          }
 
           ListItem() {
             this.PageFooter(tab.id)
@@ -1948,7 +1438,8 @@ export struct ForumPage {
       }
       // 面板底色与 20vp 顶部圆角已抽到 Swiper 外的静止底板层，避免横滑切页时分类栏背后的圆角底板跟着分裂移动。
       .backgroundColor(Color.Transparent)
-      .constraintSize({ maxWidth: containerWideMaxWidth(this.effectiveContainerWidth()) })
+      .constraintSize(!tab.isHelp && !tab.isVideo && this.forumGridMetrics().columns > 1
+        ? {} : { maxWidth: containerWideMaxWidth(this.effectiveContainerWidth()) })
       .alignSelf(ItemAlign.Center)
     }
     .width('100%')
@@ -1959,15 +1450,11 @@ export struct ForumPage {
     .parallelGesture(PanGesture({ direction: PanDirection.Vertical, distance: 8 })
       .onActionStart((event: GestureEvent) => {
         if (tab.id !== this.activeTabId()) { return; }
-        this.categoryScrollNotified = false;
         this.pullThresholdHapticFired = false;
         const offset: number = this.scrollerForTab(tab.id).currentOffset().yOffset;
-        const postOrderH: number = (tab.supportsPostOrder || tab.isHelp)
-          ? FORUM_POST_ORDER_HEIGHT + (this.barCapsuleTabs() && !visualThemeStore.isPaper ? ThreadCardLayout.LIST_GAP : 0)
-          : 0;
+        const postOrderH: number = tab.isHelp ? FORUM_POST_ORDER_HEIGHT : 0;
         const contentTop: number = this.statusBarH + FORUM_TOOLBAR_HEIGHT
           + Math.max(0, this.heroHeight() - FORUM_TOOLBAR_HEIGHT - offset)
-          + this.forumHeaderHeight()
           + postOrderH;
         this.pullEligible = !this.refreshing && !this.vm.loading && !this.vm.switchingTab
           && !this.vm.isLoadingMore && offset <= this.heroHeight() - FORUM_TOOLBAR_HEIGHT + 1
@@ -1975,9 +1462,6 @@ export struct ForumPage {
       })
       .onActionUpdate((event: GestureEvent) => {
         if (tab.id !== this.activeTabId()) { return; }
-        if (!this.categoryScrollNotified && Math.abs(event.offsetY) > 12 && this.scrollerForTab(tab.id).currentOffset().yOffset > 8) {
-          this.categoryScrollNotified = true; ++this.categoryScrollRevision;
-        }
         if (this.pullEligible) {
           const prevDistance: number = this.pullDistance;
           const nextDistance: number = this.dampedPullDistance(event.offsetY);
@@ -2028,21 +1512,11 @@ export struct ForumPage {
     Stack({ alignContent: Alignment.TopStart }) {
       Stack({ alignContent: Alignment.TopStart }) {
         this.ForumHeroBackdrop()
-        if (!this.categoryPrefs.forumTabsDetached) {
-          Column()
-            .width('100%')
-            .height(LayoutPolicy.matchParent)
-            .backgroundColor(AppTheme.FORUM_TAB_BG)
-            .borderRadius({ topLeft: 20, topRight: 20 })
-            .position({ x: 0, y: this.panelBackdropY() })
-            .hitTestBehavior(HitTestMode.None)
-        }
         Column() {
           if (!this.vm.loadedOnce) {
             Column() {
               Row().width('100%').height(this.statusBarH + FORUM_TOOLBAR_HEIGHT + this.coverSpacerHeight())
                 .hitTestBehavior(HitTestMode.None)
-              Row().width('100%').height(this.forumHeaderHeight()).hitTestBehavior(HitTestMode.None)
               if (this.vm.errorText.length > 0 && !this.vm.loading) {
                 Column() { this.ErrorView() }
                   .width('100%').layoutWeight(1)
@@ -2103,25 +1577,12 @@ export struct ForumPage {
         fractionStops: this.toolbarBlurStops(),
         direction: GradientDirection.Bottom
       })
-      // 分类行悬浮层：跟着内容上滑，到工具栏下沿停住（等价原来的吸顶，但底色/接缝完全可控）。
-      if (!this.categoryPrefs.forumTabsDetached) {
-        Column() {
-          this.ForumTabs()
-        }
-        .width('100%')
-        .position({ x: 0, y: this.tabsOverlayY() })
-        /*
-         * 触摸处理：原来是 `HitTestMode.Transparent`（空白处放行纵向手势），
-         * 但 Transparent 的语义是"自身不拦截、允许下层节点一起响应"——于是拖分类胶囊时列表也收到同一串事件，
-         * 页面跟着滚。这里改回默认的 `Default`（自身与子节点响应、阻断下层兄弟）：在分类行上起手的拖拽
-         * 只归这一行（横滑滚分类），不再带页面。代价：从这 56vp 带内起手不能纵向滚列表 / 触发下拉刷新。
-         */
-        .hitTestBehavior(HitTestMode.Default)
-        .accessibilityGroup(true)
-        .accessibilityText('吧分类栏')
-      }
-      if (this.categoryPrefs.forumTabsBottomGlass && !this.forumSearchExpanded) {
-        this.TopFadeScrim()
+      if (!this.forumSearchExpanded) {
+        TopBarBlurScrim({
+          blurParams: this.toolbarBlur(),
+          surfaceMode: BottomScrimSurface.PAGE,
+          alphaScale: this.pageTransitioning ? 0 : 1
+        })
       }
       if (this.forumSearchExpanded || this.forumSearchProgress > 0.01) {
         Column()
@@ -2253,12 +1714,43 @@ export struct ForumPage {
       .onClick(() => { this.saveScrollPosition(); NavigationService.openThreadDetail({ tid: item.tid, forumName: this.forumName,
         replyCount: item.replyCount, videoMode: true }); })
   }
+  private forumGridMetrics(): FeedGridMetrics {
+    return resolveFeedGridMetrics(this.effectiveContainerWidth(), windowBreakpoint.heightBreakpoint,
+      false, this.smWidePrefs.columns);
+  }
+
+  private forumColumnIndices(): number[] {
+    const cols: number = Math.max(1, this.forumGridMetrics().columns);
+    const result: number[] = [];
+    for (let i: number = 0; i < cols; i++) {
+      result.push(i);
+    }
+    return result;
+  }
+
+  private forumColumnThreads(tabId: number, col: number): ThreadBrief[] {
+    const cols: number = Math.max(1, this.forumGridMetrics().columns);
+    const items: ThreadBrief[] = this.regularThreadsForTab(tabId);
+    const result: ThreadBrief[] = [];
+    for (let i: number = col; i < items.length; i += cols) {
+      result.push(items[i]);
+    }
+    return result;
+  }
+
+  private forumMaxMediaHeightVp(): number {
+    return maxFeedMediaHeightVp(this.containerSize.height > 0 ? this.containerSize.height : windowBreakpoint.heightVp);
+  }
+
   @Builder
   ThreadCard(item: ThreadBrief) {
     ThreadPreviewCard({
       tid: item.tid,
-      useImageLayoutPreference: true,
-      contentWidthHint: this.feedContentWidth(),
+      cardMode: this.forumGridMetrics().cardMode,
+      multiColumn: this.forumGridMetrics().columns > 1,
+      maxMediaHeightVp: this.forumMaxMediaHeightVp(),
+      contentWidthHint: this.forumGridMetrics().columns > 1
+        ? this.forumGridMetrics().cardWidthVp : this.feedContentWidth(),
       // 与首页帖子卡片同口径受光：用 BORDER（细边）而非羽化，羽化近光侧会过曝外溢。
       // 光源仍是各页面的发帖按钮；本页判断发光由按钮自己按可见性决定。
       litType: materialAdapter.ambientLightEnabled()
@@ -2285,7 +1777,6 @@ export struct ForumPage {
           });
       },
       menu: buildThreadCardMenu(this.getUIContext(), item),
-      imageScroller: this.imageScroller(item.tid),
       canOpenAuthor: item.authorId > 0 || item.authorAvatar.length > 0,
       onOpenAuthor: (): void => {
         openUserByIdentity(item.authorId, item.authorAvatar, item.authorName, this.getUIContext());

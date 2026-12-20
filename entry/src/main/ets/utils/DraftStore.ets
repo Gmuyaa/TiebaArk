@@ -99,15 +99,45 @@ export function replyDraftKey(tid: number, pid: number, spid: number = 0): strin
   return `${safeTid}:${safePid}:${safeSpid}`;
 }
 
+export function hasSavedTabContent(tab: SavedComposeTab | undefined): boolean {
+  if (tab === undefined) { return false; }
+  return tab.title.trim().length > 0 || tab.body.trim().length > 0 || tab.media.length > 0;
+}
+
 export function hasSavedComposeContent(snapshot: SavedComposeSnapshot | undefined): boolean {
   if (snapshot === undefined) { return false; }
   for (const tab of snapshot.tabs) {
-    if (tab.title.trim().length > 0 || tab.body.trim().length > 0 ||
-      tab.media.length > 0 || tab.video.length > 0) {
+    if (hasSavedTabContent(tab)) {
       return true;
     }
   }
   return false;
+}
+
+/**
+ * 兼容旧版 4 页签快照：优先提取上次活跃页签的内容，若该槽位为空则回退首个有内容的页签。
+ */
+export function pickPrimaryComposeTab(snapshot: SavedComposeSnapshot | undefined): SavedComposeTab | undefined {
+  if (snapshot === undefined || snapshot.tabs.length === 0) { return undefined; }
+  const preferred: SavedComposeTab | undefined = snapshot.tabs[snapshot.type];
+  if (hasSavedTabContent(preferred)) { return preferred; }
+  for (const tab of snapshot.tabs) {
+    if (hasSavedTabContent(tab)) { return tab; }
+  }
+  return undefined;
+}
+
+/** 将单一发帖流草稿封装进兼容现有 `snapshot_v1` 结构的快照。 */
+export function buildSingleComposeSnapshot(tab: SavedComposeTab): SavedComposeSnapshot {
+  const snap: SavedComposeSnapshot = new SavedComposeSnapshot();
+  snap.type = 1;
+  snap.tabs = [
+    new SavedComposeTab(),
+    tab,
+    new SavedComposeTab(),
+    new SavedComposeTab()
+  ];
+  return snap;
 }
 
 function normalizeAccount(account: string): string {

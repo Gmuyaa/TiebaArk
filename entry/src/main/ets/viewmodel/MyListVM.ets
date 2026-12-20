@@ -13,7 +13,12 @@ import { DeviceIdentity } from '../utils/DeviceIdentity';
 import {
   addBrowseHistory, BrowseItem, clearBrowseHistory, loadBrowseHistory, markBrowseDeleted
 } from '../utils/BrowseHistory';
-import { forgetCachedForumAvatar, getForumAvatarId, putForumAvatar } from '../model/ForumAvatarStore';
+import {
+  forgetCachedForumAvatar, getForumAvatarId, isForumAvatarUrlExpired, putForumAvatar
+} from '../model/ForumAvatarStore';
+import {
+  evictLocalForumAvatar, lookupLocalForumAvatar, warmLocalForumAvatar, warmLocalForumAvatarIndex
+} from '../utils/ForumAvatarDiskCache';
 import { backfillForumAvatars, ForumAvatarBackfillPlan, ForumAvatarNeed } from '../utils/ForumAvatarBackfill';
 import { formatFeedTime } from '../model/TimeFormatter';
 import { noteContentDeleted } from './ContentDeletionRevision';
@@ -495,14 +500,25 @@ export class MyListVM {
   private async loadHistory(context: common.UIAbilityContext): Promise<void> {
     this.loading = true;
     try {
+      warmLocalForumAvatarIndex(context);
       const history: BrowseItem[] = await loadBrowseHistory(context);
+      const nowMs: number = Date.now();
       const out: MyListItem[] = [];
       for (const item of history) {
         const row: MyListItem = new MyListItem();
         row.tid = item.tid;
         row.title = item.title.length > 0 ? item.title : `帖子 ${item.tid}`;
         row.forumName = item.forumName;
-        row.forumAvatar = item.forumAvatar;
+        const localAvatar: string = lookupLocalForumAvatar(context, item.forumName);
+        if (localAvatar.length > 0) {
+          row.forumAvatar = localAvatar;
+        } else {
+          const histAvatar: string = (item.forumAvatar ?? '').trim();
+          row.forumAvatar = histAvatar.length > 0 && !isForumAvatarUrlExpired(histAvatar, nowMs) ? histAvatar : '';
+          if (row.forumAvatar.startsWith('http')) {
+            warmLocalForumAvatar(context, item.forumName, row.forumAvatar);
+          }
+        }
         row.coverUrl = item.coverUrl;
         row.coverIsGif = item.coverIsGif;
         row.meta = formatFeedTime(item.timeMs, Date.now());
@@ -647,7 +663,10 @@ export class MyListVM {
       // getforumdetail 优先、frs/page 回退，收敛在接口层（耗时由那里打点）。
       plan.fetch = async (name: string, forumId: number): Promise<string> =>
         this.api.fetchForumAvatar(device, session, name, forumId, 'mylist');
-      plan.apply = (name: string, forumId: number, url: string): void => { this.applyAvatar(name, url); };
+      plan.apply = (name: string, _forumId: number, url: string): void => {
+        warmLocalForumAvatar(context, name, url);
+        this.applyAvatar(name, url);
+      };
       await backfillForumAvatars(needs, plan);
       this.refreshItems();
     } catch (err) {
@@ -667,6 +686,7 @@ export class MyListVM {
     }
     this.retrying.add(name);
     try {
+      evictLocalForumAvatar(context, name);
       forgetCachedForumAvatar(name);
       let touched: boolean = false;
       for (const item of this.items) {
@@ -683,6 +703,7 @@ export class MyListVM {
         return;
       }
       putForumAvatar(name, avatar, known);
+      warmLocalForumAvatar(context, name, avatar);
       this.applyAvatar(name, avatar);
     } catch (err) {
       hilog.info(0x0000, 'MyListVM', 'avatar retry %{public}s threw %{public}s', name, (err as Error).message);

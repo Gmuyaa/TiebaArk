@@ -31,11 +31,19 @@ export struct BottomFadeScrim {
 
   private gradientColors(): Array<[ResourceColor, number]> {
     const rgb: string = this.surfaceRgb();
+    if (themeModeStore.isDark && !visualThemeStore.isPaper && this.surfaceMode !== BottomScrimSurface.SHEET) {
+      // 暗黑 OLED 轻柔渐隐：底部 #73000000 (45%) -> 中段 #40000000 (25%) -> 顶部透明
+      return [
+        ['#00000000', 0.0],
+        ['#40000000', 0.56],
+        ['#73000000', 1.0]
+      ];
+    }
     return [
       [`#00${rgb}`, 0.0],
-      [`#66${rgb}`, 0.38],
-      [`#D9${rgb}`, 0.76],
-      [`#FF${rgb}`, 1.0]
+      [`#1F${rgb}`, 0.45],
+      [`#4D${rgb}`, 0.80],
+      [`#73${rgb}`, 1.0]
     ];
   }
 
@@ -48,7 +56,7 @@ export struct BottomFadeScrim {
         colors: this.gradientColors()
       })
       .opacity(this.scrimOpacity)
-      .hitTestBehavior(HitTestMode.None)
+      .hitTestBehavior(HitTestMode.Transparent)
       .accessibilityLevel('no')
   }
 }

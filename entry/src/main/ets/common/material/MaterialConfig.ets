@@ -97,15 +97,15 @@ export function modeLabel(mode: MaterialMode): string {
     case MaterialMode.SYSTEM:
       return '自动';
     case MaterialMode.ULTRA_THIN:
-      return '超薄';
+      return '轻薄';
     case MaterialMode.THIN:
-      return '超薄';
+      return '轻薄';
     case MaterialMode.REGULAR:
-      return '常规';
+      return '适中';
     case MaterialMode.THICK:
-      return '厚';
+      return '厚重';
     case MaterialMode.ULTRA_THICK:
-      return '厚';
+      return '厚重';
     default:
       return '自动';
   }

@@ -15,7 +15,7 @@ import { UserGrowthBadge } from '../components/UserGrowthBadge';
 import { FollowChanges, followChanges } from '../viewmodel/FollowActionVM';
 /** 官方公开个人主页：资料、社交列表、帖子/回复/关注的吧，沿用鸿蒙共享导航。 */
 import { common } from '@kit.AbilityKit';
-import { ContainerReader, Size } from '@kit.ArkUI';
+import { ContainerReader, Size, UIUtils } from '@kit.ArkUI';
 import { authSession } from '../auth/AuthSession';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AvatarComponent } from '../components/AvatarComponent';
@@ -43,6 +43,11 @@ import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
+import {
+  FEED_CONTAINER_BREAKPOINTS, FeedGridMetrics, maxFeedMediaHeightVp, resolveFeedGridMetrics
+} from '../common/appearance/ContainerLayout';
+import { FeedAnchorGuard, threadReuseId } from '../model/FeedHeightEstimator';
+import { syncFeedWaterFlowSections } from '../components/FeedWaterFlowHelper';
 import {
   containerFeedContentWidthVp, containerReadingMaxCapVp, containerReadingMaxWidth, resolveContainerWidthVp
 } from '../common/appearance/ContainerLayout';
@@ -153,21 +158,11 @@ export struct UserPage {
       (forum: ProfileForum): string => forum.name);
   }
   private cardActions: ThreadCardActionsVM = new ThreadCardActionsVM();
-  private cardImageScrollers: Map<number, ListScroller> = new Map<number, ListScroller>();
   @Local viewerImages: string[] = [];
   @Local viewerItems: ViewerImage[] = [];
   @Local viewerIndex: number = 0;
   @Local imageLoad: ImageLoadStore = imageLoadStore;
   private avatarTransition: ImageTransitionSource = new ImageTransitionSource();
-
-  private imageScroller(tid: number): ListScroller {
-    let scroller: ListScroller | undefined = this.cardImageScrollers.get(tid);
-    if (scroller === undefined) {
-      scroller = new ListScroller();
-      this.cardImageScrollers.set(tid, scroller);
-    }
-    return scroller;
-  }
 
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -229,6 +224,16 @@ export struct UserPage {
     this.tabSwipeProgress = this.initialSwiperIndex;
     this.vm.initialize(this.context(), this.routeParams?.uid ?? 0,
       profilePortrait(this.routeParams?.portrait ?? ''), initialTab);
+    if (this.isSelf() && !authSession.snapshot.socialLoaded) {
+      void authSession.refreshProfile(this.context(), false);
+    }
+  }
+
+  @Monitor('vm.profileLoaded')
+  onProfileLoaded(): void {
+    if (this.vm.profileLoaded && this.isSelf() && !authSession.snapshot.socialLoaded) {
+      void authSession.refreshProfile(this.context(), false);
+    }
   }
   private name(): string { return displayName(this.vm.profile, this.routeParams?.name || '贴吧用户'); }
 
@@ -260,6 +265,72 @@ export struct UserPage {
   private isSelf(): boolean {
     const uid: number = this.vm.profile.uid || this.routeParams?.uid || 0;
     return authSession.isLoggedIn() && uid === authSession.snapshot.uid;
+  }
+
+  private expLoaded(): boolean {
+    return authSession.snapshot.socialLoaded || this.vm.profile.levelTargetScore > 0 || this.vm.profile.levelScore > 0;
+  }
+
+  private expLevelId(): number {
+    if (authSession.snapshot.socialLoaded && authSession.snapshot.levelId >= 0) {
+      return authSession.snapshot.levelId;
+    }
+    if (this.vm.profileLoaded && this.vm.profile.levelId > 0) {
+      return this.vm.profile.levelId;
+    }
+    return -1;
+  }
+
+  private displayLevelId(): number {
+    if (this.isSelf()) {
+      return this.expLevelId();
+    }
+    return this.showLevel() ? this.vm.profile.levelId : -1;
+  }
+
+  private expScore(): number {
+    if (this.vm.profile.levelTargetScore > 0 || this.vm.profile.levelScore > 0) {
+      return this.vm.profile.levelScore;
+    }
+    return authSession.snapshot.levelScore;
+  }
+
+  private expTargetScore(): number {
+    if (this.vm.profile.levelTargetScore > 0) {
+      return this.vm.profile.levelTargetScore;
+    }
+    return authSession.snapshot.levelTargetScore;
+  }
+
+  private expValueText(): string {
+    if (!this.expLoaded()) { return '—'; }
+    const score: number = this.expScore();
+    const target: number = this.expTargetScore();
+    if (target > 0) {
+      return `${score}/${target}`;
+    }
+    if (score > 0) {
+      return `经验 ${score}`;
+    }
+    return '—';
+  }
+
+  private expProgressPercent(): number {
+    const target: number = this.expTargetScore();
+    if (!this.expLoaded() || target <= 0) { return 0; }
+    const ratio: number = Math.min(1, Math.max(0, this.expScore() / target));
+    return Math.round(ratio * 100);
+  }
+
+  /**
+   * 经验条底轨色：用**中性叠加色**，不用 `SURFACE_MUTED`。
+   *
+   * 这一格直接落在页面背景上（`AppTheme.BG`），而 `SURFACE_MUTED`（浅色 #F0F0F4、纸色 #EFEAE0）
+   * 与背景（#F2F2F7 / #F3EEE4）几乎是同一个灰，整条底轨看不出来、右端边界也糊。
+   * 0.09 黑 / 0.14 白在深浅两套背景下都能压出可见边界，且不随主题色偏移。
+   */
+  private expTrackColor(): ResourceColor {
+    return themeModeStore.isDark ? '#24FFFFFF' : '#17000000';
   }
 
   /**
@@ -355,7 +426,7 @@ export struct UserPage {
             .width(this.tabBarInnerWidth / 2)
             .height(32)
             .borderRadius(16)
-            .backgroundColor(themeModeStore.isDark ? '#2B3548' : AppTheme.ACCENT_LIGHT)
+            .backgroundColor(themeModeStore.isDark ? '#33FFFFFF' : '#14000000')
             .translate({ x: this.tabSwipeProgress * (this.tabBarInnerWidth / 2) })
             .animation(this.isSwipingTab ? { duration: 0 } : motionConfig.responsiveParam())
         }
@@ -458,7 +529,7 @@ export struct UserPage {
         .fontSize(15)
         .fontWeight(this.isTabLabelActive(targetTab) ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(this.isTabLabelActive(targetTab)
-          ? (themeModeStore.isDark ? '#60A5FA' : AppTheme.ACCENT_DARK)
+          ? AppTheme.ACCENT
           : AppTheme.TEXT_SUB)
         .maxLines(1)
     }
@@ -518,53 +589,61 @@ export struct UserPage {
                   .hitTestBehavior(HitTestMode.None)
 
                 Swiper(this.tabSwiperController) {
-                  List({ space: 0 }) {
+                  WaterFlow({
+                    scroller: this.userPostScroller,
+                    sections: this.userPostSections,
+                    layoutMode: WaterFlowLayoutMode.SLIDING_WINDOW
+                  }) {
                     if (!this.isForumTab() && this.vm.error.length > 0) {
-                      ListItem() {
+                      FlowItem() {
                         PageState({ compact: true, title: '读取失败', message: this.vm.error, actionLabel: '重试',
                           onAction: (): void => { void this.vm.load(this.context()); } })
                       }
+                      .width('100%')
                       .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN, bottom: 10 })
                     }
                     LazyForEach(this.itemSource, (item: UserPostItem) => {
-                      ListItem() {
+                      FlowItem() {
                         this.ThreadCard(item)
                       }
-                      .padding({
-                        left: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
-                        right: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
-                        bottom: this.isFullBleed() ? 0 : ThreadCardLayout.LIST_GAP
+                      .width('100%')
+                      .reuse({
+                        reuseId: (): string => threadReuseId(this.userGridMetrics().cardMode, item.images.length, false)
                       })
                     }, (item: UserPostItem) => this.userItemKey(item))
                     if (this.vm.items.length === 0) {
-                      ListItem() {
+                      FlowItem() {
                         if (this.isForumTab()) {
                           PageState({ loading: true, message: '正在加载…' })
                         } else if (this.vm.error.length === 0 && this.vm.profileError.length === 0) {
                           PageState({ loading: this.vm.loading,
                             message: this.vm.loading ? '正在加载…' : '暂无可见内容' })
                         }
-                      }
+                      }.width('100%')
                     }
-                    ListItem() {
+                    FlowItem() {
                       if (this.vm.items.length > 0) {
                         ListFooter({ loading: !this.isForumTab() && this.vm.loadingMore,
                           error: !this.isForumTab() ? this.vm.pagingError : '',
                           hasMore: !this.isForumTab() && this.vm.hasMore,
                           endText: '已经到底了~', onRetry: (): void => { void this.vm.load(this.context(), true); } })
                       }
-                    }
+                    }.width('100%')
                   }
                   .width('100%')
                   .height('100%')
-                  .cachedCount(3)
+                  .cachedCount(Math.max(3, this.userGridMetrics().columns * 3))
                   .edgeEffect(motionConfig.edgeEffect())
                   .nestedScroll({
                     scrollForward: NestedScrollMode.PARENT_FIRST,
                     scrollBackward: NestedScrollMode.SELF_FIRST
                   })
-                  .onReachEnd((): void => {
-                    if (!this.isForumTab() && this.vm.pagingError.length === 0) {
+                  .onAppear(() => { this.syncUserPostSections(); })
+                  .onScrollIndex((first: number, last: number): void => {
+                    this.userPostAnchor.onScrollIndex(first);
+                    const prefetch: number = Math.max(12, this.userGridMetrics().columns * 6);
+                    if (!this.isForumTab() && this.vm.pagingError.length === 0 &&
+                      last + prefetch >= this.vm.items.length) {
                       void this.vm.load(this.context(), true);
                     }
                   })
@@ -817,12 +896,16 @@ export struct UserPage {
         Row({ space: 6 }) {
           Text(this.name()).fontSize(23).fontWeight(FontWeight.Bold).fontColor(AppTheme.TEXT_MAIN)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
-          if (this.showLevel()) { UserGrowthBadge({ level: this.vm.profile.levelId }) }
+          if (this.displayLevelId() >= 0) { UserGrowthBadge({ level: this.displayLevelId(), regular: true }) }
         }.width('100%').alignItems(VerticalAlign.Center)
 
         if (this.metaText().length > 0) {
           Text(this.metaText()).fontSize(12).fontColor(AppTheme.TEXT_SUB).fontFeature('"tnum" 1')
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+
+        if (this.isSelf()) {
+          this.ProfileExperienceBar()
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
 
@@ -842,6 +925,52 @@ export struct UserPage {
     .backgroundColor(Color.Transparent)
   }
 
+  /**
+   * 个人成长等级与经验条**不接收参数**：@Builder 的按值参数在被替换的对象上不会触发内部刷新，
+   * 所以在本 Builder 体内直接读 @Trace 源（`authSession.snapshot` / `this.vm.profile`）。
+   */
+  @Builder
+  ProfileExperienceBar() {
+    Column({ space: 5 }) {
+      Row({ space: 6 }) {
+        Text('成长经验')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(AppTheme.TEXT_SUB)
+          .flexShrink(0)
+        Blank().layoutWeight(1)
+        Text(this.expValueText())
+          .fontSize(11)
+          .fontColor(AppTheme.TEXT_SUB)
+          .fontFeature('"tnum" 1')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Stack({ alignContent: Alignment.Start }) {
+        Row()
+          .width('100%')
+          .height(5)
+          .borderRadius(2.5)
+          .backgroundColor(this.expTrackColor())
+        if (this.expProgressPercent() > 0) {
+          Row()
+            .width(`${this.expProgressPercent()}%`)
+            .height(5)
+            .borderRadius(2.5)
+            .backgroundColor(AppTheme.ACCENT)
+        }
+      }
+      .width('100%')
+      .height(5)
+    }
+    .width('100%')
+    .margin({ top: 4 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
   @Builder
   Stat(label: string, index: number, onTap: () => void) {
     Column({ space: 6 }) {
@@ -851,12 +980,65 @@ export struct UserPage {
     }.layoutWeight(1).padding({ top: 6, bottom: 6 }).onClick(onTap)
   }
 
+  private userPostScroller: Scroller = new Scroller();
+  private userPostSections: WaterFlowSections = UIUtils.makeObserved(new WaterFlowSections());
+  private userPostAnchor: FeedAnchorGuard = new FeedAnchorGuard();
+  private lastUserColumns: number = 1;
+
+  private userGridMetrics(): FeedGridMetrics {
+    return resolveFeedGridMetrics(this.effectiveContainerWidth(), windowBreakpoint.heightBreakpoint, false);
+  }
+
+  private userMaxMediaHeightVp(): number {
+    return maxFeedMediaHeightVp(this.containerSize.height > 0 ? this.containerSize.height : windowBreakpoint.heightVp);
+  }
+
+  private syncUserPostSections(): void {
+    const headerCount: number = !this.isForumTab() && this.vm.error.length > 0 ? 1 : 0;
+    const footerCount: number = (this.vm.items.length === 0 ? 1 : 0) + 1;
+    syncFeedWaterFlowSections(this.userPostSections, {
+      headerCount: headerCount,
+      feedCount: this.vm.items.length,
+      footerCount: footerCount,
+      metrics: this.userGridMetrics(),
+      fullBleedSingleColumn: this.isFullBleed()
+    });
+  }
+
+  @Monitor('containerSize', 'vm.items', 'vm.error', 'vm.tab')
+  onUserPostLayoutChanged(): void {
+    const nextCols: number = this.userGridMetrics().columns;
+    const colsChanged: boolean = nextCols !== this.lastUserColumns;
+    this.lastUserColumns = nextCols;
+    if (colsChanged) {
+      const anchor: number = this.userPostAnchor.beginTransition();
+      this.syncUserPostSections();
+      setTimeout(() => {
+        try {
+          if (anchor > 0) {
+            this.userPostScroller.scrollToIndex(anchor, false, ScrollAlign.START);
+          }
+        } catch {
+          // 静默忽略
+        } finally {
+          this.userPostAnchor.endTransition();
+        }
+      }, 16);
+    } else {
+      this.syncUserPostSections();
+    }
+  }
+
   @Builder
   ThreadCard(item: UserPostItem) {
     ThreadPreviewCard({
       tid: item.tid,
-      useImageLayoutPreference: true,
-      contentWidthHint: this.feedContentWidth(),
+      cardMode: this.userGridMetrics().cardMode,
+      multiColumn: this.userGridMetrics().columns > 1,
+      maxMediaHeightVp: this.userMaxMediaHeightVp(),
+      contentWidthHint: this.userGridMetrics().columns > 1
+        ? Math.max(160, this.userGridMetrics().cardWidthVp - ThreadCardLayout.SIDE_PADDING * 2)
+        : this.feedContentWidth(),
       authorName: item.authorName || this.name(),
       authorAvatar: item.authorPortrait.length > 0 ? portraitUrl(item.authorPortrait) : this.avatarUrl(),
       forumName: item.forumName, forumAvatar: this.vm.postForumAvatars.get(item.forumId) || '',
@@ -864,7 +1046,7 @@ export struct UserPage {
       title: item.title, summary: item.content, contentPieces: item.pieces,
       onActivateContent: (piece: ContentPiece): void => { openContentPiece(piece, this.getUIContext()); },
       agreeCount: item.agreeNum, replyCount: item.replyNum, shareCount: item.shareNum,
-      images: item.images, originImages: item.originImages, imageScroller: this.imageScroller(item.tid),
+      images: item.images, originImages: item.originImages,
       onOpenImage: (index: number): void => {
         this.viewerIndex = Math.max(0, Math.min(index, item.originImages.length - 1));
         this.viewerImages = item.originImages;

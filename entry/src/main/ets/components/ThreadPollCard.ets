@@ -106,7 +106,7 @@ export struct ThreadPollCard {
           Text(this.pending ? '提交中...' : (this.loggedIn ? '投票' : '登录后投票'))
             .fontSize(13)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.selectedIds.length > 0 && !this.pending ? Color.White : AppTheme.TEXT_MUTED)
+            .fontColor(this.selectedIds.length > 0 && !this.pending ? AppTheme.ON_ACCENT : AppTheme.TEXT_MUTED)
             .padding({ left: 14, right: 14, top: 6, bottom: 6 })
             .backgroundColor(this.selectedIds.length > 0 && !this.pending ? AppTheme.ACCENT : AppTheme.DIVIDER)
             .borderRadius(999)
@@ -189,7 +189,7 @@ export struct ThreadPollCard {
               .width(8)
               .height(8)
               .borderRadius(this.poll.isMulti ? 2 : 4)
-              .backgroundColor(Color.White)
+              .backgroundColor(AppTheme.ON_ACCENT)
           }
         }
         .width(18)

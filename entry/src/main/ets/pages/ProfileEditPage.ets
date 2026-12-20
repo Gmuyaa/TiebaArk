@@ -204,7 +204,7 @@ export struct ProfileEditPage {
         Row() {
           SymbolGlyph($r('sys.symbol.camera'))
             .fontSize(14).maxFontScale(1)
-            .fontColor([Color.White])
+            .fontColor([AppTheme.ON_ACCENT])
         }
         .width(26)
         .height(26)

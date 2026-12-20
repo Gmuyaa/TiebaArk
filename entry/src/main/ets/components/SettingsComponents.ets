@@ -558,6 +558,7 @@ export struct SettingsSwitchRow {
     Toggle({ type: ToggleType.Switch, isOn: this.checked })
       .enabled(this.interactionEnabled)
       .selectedColor(AppTheme.ACCENT)
+      .switchPointColor(AppTheme.ON_ACCENT)
       .hitTestBehavior(HitTestMode.None)
   }
 }

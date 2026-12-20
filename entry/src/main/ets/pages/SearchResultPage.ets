@@ -13,7 +13,7 @@ import { MaterialMotionLayer } from '../components/MaterialMotionLayer';
 import { MaterialTabs } from '../components/MaterialTabs';
 import { PageState, ListFooter } from '../components/PageState';
 import { common } from '@kit.AbilityKit';
-import { ContainerReader, curves, Size } from '@kit.ArkUI';
+import { ContainerReader, curves, Size, UIUtils } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import {
   SearchPostItem, searchEmptyHint, searchNoResultText, searchPlaceholder, searchScopeForum
@@ -30,8 +30,11 @@ import { formatFeedTime } from '../model/TimeFormatter';
 import { AppTheme } from '../theme/Theme';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import {
-  containerFeedContentWidthVp, containerReadingMaxCapVp, containerReadingMaxWidth, resolveContainerWidthVp
+  FEED_CONTAINER_BREAKPOINTS, FeedGridMetrics, containerFeedContentWidthVp, containerReadingMaxCapVp,
+  containerReadingMaxWidth, maxFeedMediaHeightVp, resolveContainerWidthVp, resolveFeedGridMetrics
 } from '../common/appearance/ContainerLayout';
+import { FeedAnchorGuard, threadReuseId } from '../model/FeedHeightEstimator';
+import { syncFeedWaterFlowSections } from '../components/FeedWaterFlowHelper';
 import { SearchPageHeader } from '../components/SearchPageHeader';
 import { ForumAvatarImage, forumAvatarRadius } from '../components/ForumAvatarImage';
 import { ThreadPreviewCard } from '../components/ThreadPreviewCard';
@@ -69,6 +72,7 @@ export struct SearchResultPage {
       ? this.vm.items.filter((item: SearchPostItem): boolean => this.isReplyPost(item))
       : this.vm.items;
     this.postSource.sync(list, (item: SearchPostItem): string => `${item.tid}-${item.pid}`);
+    this.syncPostSections();
   }
 
   /** 状态栏高度（vp），见 SafeArea.ets */
@@ -136,7 +140,6 @@ export struct SearchResultPage {
     }
   }
 
-  private cardScroller: ListScroller = new ListScroller();
   private forumScroller: ListScroller = new ListScroller();
   private postScroller: ListScroller = new ListScroller();
   private userScroller: ListScroller = new ListScroller();
@@ -1028,21 +1031,77 @@ export struct SearchResultPage {
     .id('search-post-filter-bar')
   }
 
+  private postSections: WaterFlowSections = UIUtils.makeObserved(new WaterFlowSections());
+  private postAnchor: FeedAnchorGuard = new FeedAnchorGuard();
+  private lastPostColumns: number = 1;
+
+  private postGridMetrics(): FeedGridMetrics {
+    return resolveFeedGridMetrics(this.effectiveContainerWidth(), windowBreakpoint.heightBreakpoint, false);
+  }
+
+  private postMaxMediaHeightVp(): number {
+    return maxFeedMediaHeightVp(this.containerSize.height > 0 ? this.containerSize.height : windowBreakpoint.heightVp);
+  }
+
+  private syncPostSections(): void {
+    syncFeedWaterFlowSections(this.postSections, {
+      headerCount: 2,
+      feedCount: this.postSource.totalCount(),
+      footerCount: 1,
+      metrics: this.postGridMetrics(),
+      fullBleedSingleColumn: this.fullBleedFeed()
+    });
+  }
+
+  @Monitor('containerSize')
+  onSearchPostLayoutChanged(): void {
+    const nextCols: number = this.postGridMetrics().columns;
+    const colsChanged: boolean = nextCols !== this.lastPostColumns;
+    this.lastPostColumns = nextCols;
+    if (colsChanged) {
+      const anchor: number = this.postAnchor.beginTransition();
+      this.syncPostSections();
+      setTimeout(() => {
+        try {
+          if (anchor > 0) {
+            this.postScroller.scrollToIndex(anchor, false, ScrollAlign.START);
+          }
+        } catch {
+          // 静默忽略
+        } finally {
+          this.postAnchor.endTransition();
+        }
+      }, 16);
+    } else {
+      this.syncPostSections();
+    }
+  }
+
   @Builder
   ResultList() {
-    List({ space: this.fullBleedFeed() ? 0 : ThreadCardLayout.LIST_GAP, scroller: this.postScroller }) {
-      ListItem() {
+    WaterFlow({
+      scroller: this.postScroller,
+      sections: this.postSections,
+      layoutMode: WaterFlowLayoutMode.SLIDING_WINDOW
+    }) {
+      FlowItem() {
         Row().width('100%').height(this.listTopSpacerHeight(this.fullBleedFeed() ? 0 : ThreadCardLayout.LIST_GAP))
-      }
-      ListItem() {
+      }.width('100%')
+      FlowItem() {
         this.PostFilterBar()
       }
+      .width('100%')
       .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER, bottom: this.fullBleedFeed() ? 4 : 0 })
       LazyForEach(this.postSource, (item: SearchPostItem) => {
-        ListItem() {
+        FlowItem() {
           ThreadPreviewCard({
             tid: item.tid,
-            contentWidthHint: this.feedContentWidth(),
+            cardMode: this.postGridMetrics().cardMode,
+            multiColumn: this.postGridMetrics().columns > 1,
+            maxMediaHeightVp: this.postMaxMediaHeightVp(),
+            contentWidthHint: this.postGridMetrics().columns > 1
+              ? Math.max(160, this.postGridMetrics().cardWidthVp - ThreadCardLayout.SIDE_PADDING * 2)
+              : this.feedContentWidth(),
             authorName: item.authorName,
             authorAvatar: this.vm.postAvatars.urls.get(`author:${item.tid}:${item.pid}`) ?? '',
             forumName: this.scoped() ? '' : item.forumName,
@@ -1059,7 +1118,6 @@ export struct SearchResultPage {
             menu: [],
             canOpenForum: !this.scoped() && item.forumName.length > 0,
             onOpenForum: (): void => { this.openForumPage(item.forumName); },
-            imageScroller: this.cardScroller,
             onToggleLike: (): void => {
               void this.cardActions.toggleLike(this.getUIContext().getHostContext() as common.UIAbilityContext,
                 item.tid, this.postMetric(item, 0)).then((reason: string): void => {
@@ -1082,16 +1140,19 @@ export struct SearchResultPage {
             onOpenThread: (): void => { this.openThread(item); }
           })
         }
-        .padding({ left: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
-          right: this.fullBleedFeed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN })
+        .width('100%')
+        .reuse({
+          reuseId: (): string => threadReuseId(this.postGridMetrics().cardMode, 0, false)
+        })
         .onAppear(() => {
           this.vm.requestAvatar(item);
         })
       }, (item: SearchPostItem) => `${item.tid}-${item.pid}`)
 
-      ListItem() {
+      FlowItem() {
         this.PageFooter()
       }
+      .width('100%')
       .padding({
         left: UiLayout.PAGE_GUTTER,
         right: UiLayout.PAGE_GUTTER,
@@ -1099,17 +1160,20 @@ export struct SearchResultPage {
       })
     }
     .width('100%')
-    .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
-    .alignSelf(ItemAlign.Center)
     .layoutWeight(1)
-    .cachedCount(3)
+    .cachedCount(Math.max(3, this.postGridMetrics().columns * 3))
     .scrollBar(BarState.Off)
+    .onAppear(() => { this.syncPostSections(); })
     .onDidScroll((): void => {
       this.syncScrollOffset(this.postScroller);
     })
     .onReachStart((): void => { this.scrollOffsetY = 0; })
-    .onReachEnd(() => {
-      void this.vm.loadMore(this.hostContext());
+    .onScrollIndex((first: number, last: number) => {
+      this.postAnchor.onScrollIndex(first);
+      const prefetch: number = Math.max(12, this.postGridMetrics().columns * 6);
+      if (last + prefetch >= this.postSource.totalCount() + 2) {
+        void this.vm.loadMore(this.hostContext());
+      }
     })
   }
 

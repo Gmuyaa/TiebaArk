@@ -11,6 +11,7 @@ import { COMMENT_NICKNAME_SIZE } from '../common/appearance/PostTypography';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { AvatarComponent } from './AvatarComponent';
 import { ThreadAuthorBadge } from './ThreadAuthorBadge';
+import { UserBawuBadge } from './RoleBadge';
 import { ForumLevelBadge } from './ForumLevelBadge';
 import { CommentActionHost } from './CommentActionHost';
 import { CommentMetadata } from './CommentMetadata';
@@ -28,8 +29,6 @@ export struct SubReplyDetailItem {
   @Event onOpenAuthor: () => void = (): void => {};
   @Require @Param sub: SubPostItem;
   @Require @Param agreeState: AgreeState;
-  /** 本条作者是否是当前父评论作者 */
-  @Param isFloorAuthor: boolean = false;
   /** 卡片化模式：与一级评论卡片样式一致（无左缩进、左下角回复、右下角点赞）。 */
   @Param cardStyle: boolean = false;
   /** 正文（富文本），由页面提供，保证与主列表同一套渲染 */
@@ -42,19 +41,6 @@ export struct SubReplyDetailItem {
 
   @Builder
   emptyBody() {
-  }
-
-  @Builder
-  RoleBadge(label: string) {
-    Text(label)
-      .fontSize(10.5)
-      .fontWeight(FontWeight.Medium)
-      .constraintSize({ minHeight: 16 })
-      .flexShrink(0)
-      .fontColor(DetailTheme.ACCENT_DARK)
-      .backgroundColor(DetailTheme.ACCENT_LIGHT)
-      .borderRadius(4)
-      .padding({ left: 5, right: 5, top: 2, bottom: 2 })
   }
 
   build() {
@@ -87,15 +73,15 @@ export struct SubReplyDetailItem {
                   .flexShrink(0).accessibilityText(`吧内等级 ${this.sub.author.level} ${this.sub.author.levelName}`)
               }
 
-              if (this.isFloorAuthor) {
-                this.RoleBadge('层主');
-              }
-
               if (this.sub.isThreadAuthor) {
                 ThreadAuthorBadge();
               }
               if (this.sub.author.isBawu) {
-                this.RoleBadge('吧务');
+                UserBawuBadge({
+                  isBawu: this.sub.author.isBawu,
+                  bawuType: this.sub.author.bawuType,
+                  bawuTitle: this.sub.author.bawuTitle
+                });
               }
             }
             .width('100%')
@@ -156,15 +142,15 @@ export struct SubReplyDetailItem {
                 .flexShrink(0).accessibilityText(`吧内等级 ${this.sub.author.level} ${this.sub.author.levelName}`)
             }
 
-            if (this.isFloorAuthor) {
-              this.RoleBadge('层主');
-            }
-
             if (this.sub.isThreadAuthor) {
               ThreadAuthorBadge();
             }
             if (this.sub.author.isBawu) {
-              this.RoleBadge('吧务');
+              UserBawuBadge({
+                isBawu: this.sub.author.isBawu,
+                bawuType: this.sub.author.bawuType,
+                bawuTitle: this.sub.author.bawuTitle
+              });
             }
 
           }

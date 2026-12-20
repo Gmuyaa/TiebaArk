@@ -9,7 +9,7 @@ import { HomeNavigationPart, homeNavigationHideStore } from '../common/appearanc
 import { DEFAULT_HOME_TOP_NAV_STYLE, HomeTopNavStyle } from '../common/appearance/HomeTopNavStyle';
 import { homeTopNavStore } from '../common/appearance/HomeTopNavStore';
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
-import { ForumTabsStyle, smartReachStore } from '../common/appearance/SmartReachStore';
+import { smartReachStore } from '../common/appearance/SmartReachStore';
 import { DEFAULT_ACTION_BAR_STYLE, ThreadActionBarStyle } from '../common/appearance/ThreadActionBarStyle';
 import { threadActionBarStore } from '../common/appearance/ThreadActionBarStore';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
@@ -23,36 +23,32 @@ export interface LayoutPresetSpec {
   feedCard: FeedCardStyle;
   topNav: HomeTopNavStyle;
   actionBar: ThreadActionBarStyle;
-  forumTabs: ForumTabsStyle;
 }
 
 export const LAYOUT_PRESETS: LayoutPresetSpec[] = [
   {
     key: 'classic_harmony',
     title: '默认均衡',
-    subtitle: '分组 · 杂志大字号',
+    subtitle: '分组 · 大字标题',
     feedCard: FeedCardStyle.GROUPED_CARD,
     topNav: HomeTopNavStyle.EDITORIAL,
-    actionBar: ThreadActionBarStyle.SPLIT_IMMERSIVE,
-    forumTabs: ForumTabsStyle.FLOATING
+    actionBar: ThreadActionBarStyle.SPLIT_IMMERSIVE
   },
   {
     key: 'apple_minimal',
     title: '极简舒展',
-    subtitle: '居中微岛 · 长胶囊',
+    subtitle: '居中胶囊 · 舒展卡片',
     feedCard: FeedCardStyle.GROUPED_CARD,
     topNav: HomeTopNavStyle.BALANCED_ISLAND,
-    actionBar: ThreadActionBarStyle.SPLIT_IMMERSIVE,
-    forumTabs: ForumTabsStyle.BAR_CAPSULE
+    actionBar: ThreadActionBarStyle.SPLIT_IMMERSIVE
   },
   {
     key: 'dense_compact',
     title: '高密紧凑',
-    subtitle: '通栏 · 大标题下拉',
+    subtitle: '平铺 · 下拉切换',
     feedCard: FeedCardStyle.FULL_BLEED_LIST,
     topNav: HomeTopNavStyle.HERO_DROPDOWN,
-    actionBar: ThreadActionBarStyle.POPUP,
-    forumTabs: ForumTabsStyle.STICKY
+    actionBar: ThreadActionBarStyle.POPUP
   }
 ];
 
@@ -64,7 +60,6 @@ export async function resetNavigationLayoutDefaults(context: common.UIAbilityCon
     threadDetailStyleStore.setStyle(DEFAULT_THREAD_DETAIL_STYLE, context),
     threadActionBarStore.setStyle(DEFAULT_ACTION_BAR_STYLE, context),
     smartReachStore.setForumTitlePillEnabled(true, context),
-    smartReachStore.setForumTabsStyle(ForumTabsStyle.FLOATING, context),
     smartReachStore.setHomeComposeVisible(true, context),
     smartReachStore.setForumRefreshVisible(true, context),
     followLayoutStore.setShowRecentForums(true, context),
@@ -84,8 +79,7 @@ export struct SettingsLayoutPresetCard {
     }
     return feedCardStyleStore.style === preset.feedCard
       && homeTopNavStore.style === preset.topNav
-      && threadActionBarStore.style === preset.actionBar
-      && smartReachStore.forumTabsStyle === preset.forumTabs;
+      && threadActionBarStore.style === preset.actionBar;
   }
 
   private applyPreset(preset: LayoutPresetSpec): void {
@@ -101,11 +95,6 @@ export struct SettingsLayoutPresetCard {
       await feedCardStyleStore.setStyle(preset.feedCard, context);
       await homeTopNavStore.setStyle(preset.topNav, context);
       await threadActionBarStore.setStyle(preset.actionBar, context);
-      // 经典贴顶分类栏在顶栏吧名胶囊开启时受互斥约束，套用「高密紧凑」需先自动关闭顶栏吧名胶囊。
-      if (preset.forumTabs === ForumTabsStyle.STICKY && smartReachStore.forumTitlePillEnabled) {
-        await smartReachStore.setForumTitlePillEnabled(false, context);
-      }
-      await smartReachStore.setForumTabsStyle(preset.forumTabs, context);
       this.onApplied(preset.key);
       try {
         this.getUIContext().getPromptAction().showToast({ message: `已切换至「${preset.title}」预设`, duration: 1500 });

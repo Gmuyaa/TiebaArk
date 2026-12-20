@@ -449,7 +449,6 @@ export struct SubReplyDetailSheet {
                   deletePending: this.deletePending,
                   onDelete: (): void => { this.onDeleteSub(sub); },
                   agreeState: this.subAgreeState(sub),
-                  isFloorAuthor: this.anchor.author.id > 0 && sub.author.id === this.anchor.author.id,
                   cardStyle: true,
                   bodyBuilder: (): void => {
                     this.subBody(sub);
@@ -564,7 +563,6 @@ export struct SubReplyDetailSheet {
                       deletePending: this.deletePending,
                       onDelete: (): void => { this.onDeleteSub(sub); },
                       agreeState: this.subAgreeState(sub),
-                      isFloorAuthor: this.anchor.author.id > 0 && sub.author.id === this.anchor.author.id,
                       bodyBuilder: (): void => {
                         this.subBody(sub);
                       },

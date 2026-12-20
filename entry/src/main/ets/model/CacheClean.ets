@@ -25,7 +25,7 @@ export const CACHE_ITEM_SPECS: CacheItemSpec[] = [
   {
     kind: CacheKind.APPLICATION,
     key: CACHE_ACTION_APPLICATION,
-    title: '可清理的应用缓存',
+    title: '可清理缓存',
     subtitle: '图片、导出临时文件及其他应用文件缓存，不影响已保存的图片',
     userData: false,
     order: 0
@@ -157,9 +157,9 @@ export function cacheResultLines(phase: CachePhase, cleared: number, failed: num
   freedBytes: number): string[] {
   const lines: string[] = [];
   if (phase === CachePhase.PARTIAL_DONE) {
-    lines.push(`已删除 ${cleared} 个文件，${failed} 个未能删除。`);
+    lines.push(`已清理 ${cleared} 个文件，${failed} 个未能清理。`);
     if (Number.isFinite(freedBytes) && freedBytes > 0) {
-      lines.push(`已删除文件大小 ${formatSystemCacheBytes(freedBytes)}。`);
+      lines.push(`已释放 ${formatSystemCacheBytes(freedBytes)} 空间。`);
     }
     lines.push('剩余占用暂未确认，请刷新重试。');
     return lines;
@@ -168,9 +168,9 @@ export function cacheResultLines(phase: CachePhase, cleared: number, failed: num
     return lines;
   }
   if (cleared <= 0) {
-    lines.push(`清理失败：${failed} 个文件未能删除。`);
+    lines.push(`清理失败：${failed} 个文件未能清理。`);
     return lines;
   }
-  lines.push(`已删除 ${cleared} 个文件，文件大小 ${formatSystemCacheBytes(freedBytes)}。`);
+  lines.push(`已清理 ${formatSystemCacheBytes(freedBytes)}（共 ${cleared} 个文件）。`);
   return lines;
 }

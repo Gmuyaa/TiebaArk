@@ -11,6 +11,7 @@ import { COMMENT_NICKNAME_SIZE } from '../common/appearance/PostTypography';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { AvatarComponent } from './AvatarComponent';
 import { ThreadAuthorBadge } from './ThreadAuthorBadge';
+import { UserBawuBadge } from './RoleBadge';
 import { ForumLevelBadge } from './ForumLevelBadge';
 import { UserGrowthBadge } from './UserGrowthBadge';
 import { ReplyMetaBar } from './ReplyMetaBar';
@@ -37,19 +38,6 @@ export struct AnchorReplyCard {
 
   @Builder
   emptyBody() {
-  }
-
-  @Builder
-  Badge(text: string, filled: boolean) {
-    Text(text)
-      .fontSize(10.5)
-      .fontWeight(FontWeight.Medium)
-      .constraintSize({ minHeight: 16 })
-      .flexShrink(0)
-      .fontColor(filled ? AppTheme.ON_ACCENT : DetailTheme.ACCENT_DARK)
-      .backgroundColor(filled ? DetailTheme.ACCENT : DetailTheme.ACCENT_LIGHT)
-      .borderRadius(4)
-      .padding({ left: 5, right: 5, top: 2, bottom: 2 })
   }
 
   build() {
@@ -85,7 +73,11 @@ export struct AnchorReplyCard {
                 ThreadAuthorBadge();
               }
               if (this.item.author.isBawu) {
-                this.Badge('吧务', false);
+                UserBawuBadge({
+                  isBawu: this.item.author.isBawu,
+                  bawuType: this.item.author.bawuType,
+                  bawuTitle: this.item.author.bawuTitle
+                });
               }
             }
             .width('100%')
@@ -162,10 +154,15 @@ export struct AnchorReplyCard {
                 ThreadAuthorBadge();
               }
               if (this.item.author.isBawu) {
-                this.Badge('吧务', false);
+                UserBawuBadge({
+                  isBawu: this.item.author.isBawu,
+                  bawuType: this.item.author.bawuType,
+                  bawuTitle: this.item.author.bawuTitle
+                });
               }
             }
             .layoutWeight(1)
+            .alignItems(VerticalAlign.Center)
 
             if (this.item.floor > 0) {
               Text(`${this.item.floor}楼`)

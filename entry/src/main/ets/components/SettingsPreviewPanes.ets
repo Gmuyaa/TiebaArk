@@ -1,4 +1,4 @@
-/** 设置页统一实时预览舞台与可视化控件：外观舞台、三场景布局舞台、真实色卡、字号滑块与真实语音条预览。 */
+/** 设置页统一实时预览舞台与可视化控件：外观舞台、三场景布局舞台、字号滑块与真实语音条预览。 */
 import { common } from '@kit.AbilityKit';
 import {
   FONT_SIZE_BASE, FONT_SIZE_MAX, FONT_SIZE_MIN, FontSizePref, fontSizeScaleOf
@@ -6,23 +6,23 @@ import {
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
 import { HomeTopNavStyle, OFFICIAL_DUAL_ROW_HEIGHT, homeDualRowHeight } from '../common/appearance/HomeTopNavStyle';
 import { homeTopNavStore } from '../common/appearance/HomeTopNavStore';
-import { imageLayoutStore } from '../common/appearance/ImageLayoutStore';
 import { motionConfig, sliderMaterial } from '../common/appearance/MotionPolicy';
 import { haptics } from '../common/appearance/Haptics';
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
-import { ForumTabsStyle, smartReachStore } from '../common/appearance/SmartReachStore';
+import { smartReachStore } from '../common/appearance/SmartReachStore';
 import { ThreadActionBarStyle } from '../common/appearance/ThreadActionBarStyle';
 import { threadActionBarStore } from '../common/appearance/ThreadActionBarStore';
-import {
-  ALL_VISUAL_THEMES, PaperLayout, VisualTheme, visualThemeLabel
-} from '../common/appearance/VisualTheme';
+import { PaperLayout } from '../common/appearance/VisualTheme';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
-import { ImageLayoutMode, imageLayoutLabel } from '../model/ImageLayout';
 import { VoiceClip } from '../model/VoiceClip';
-import { AppTheme } from '../theme/Theme';
+import { AppTheme, DetailTheme } from '../theme/Theme';
 import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
 import { threadDetailStyleStore } from '../common/appearance/ThreadDetailStyleStore';
 import { ForumLevelBadge } from './ForumLevelBadge';
+import { RoleBadge } from './RoleBadge';
+import { ThreadAuthorBadge } from './ThreadAuthorBadge';
+import { RoleBadgeKind } from '../common/appearance/RoleBadgeDesign';
+import { UserGrowthBadge } from './UserGrowthBadge';
 import { HomeDualRowTopBar } from './HomeDualRowTopBar';
 import { HomeTopNav } from './HomeTopNav';
 import { SettingsCard } from './SettingsComponents';
@@ -40,45 +40,6 @@ function makePreviewVoiceClip(): VoiceClip {
 }
 
 const PREVIEW_VOICE_CLIP: VoiceClip = makePreviewVoiceClip();
-
-function themeSwatchAccent(theme: VisualTheme): Resource {
-  switch (theme) {
-    case VisualTheme.PAPER: return $r('app.color.paper_app_accent');
-    case VisualTheme.PINE: return $r('app.color.theme_pine_accent');
-    case VisualTheme.LILAC: return $r('app.color.theme_lilac_accent');
-    case VisualTheme.CLAY: return $r('app.color.theme_clay_accent');
-    case VisualTheme.SKY: return $r('app.color.theme_sky_accent');
-    case VisualTheme.BERRY: return $r('app.color.theme_berry_accent');
-    case VisualTheme.ORANGE: return $r('app.color.theme_orange_accent');
-    default: return $r('app.color.app_accent');
-  }
-}
-
-function themeSwatchAccentLight(theme: VisualTheme): Resource {
-  switch (theme) {
-    case VisualTheme.PAPER: return $r('app.color.paper_app_accent_light');
-    case VisualTheme.PINE: return $r('app.color.theme_pine_accent_light');
-    case VisualTheme.LILAC: return $r('app.color.theme_lilac_accent_light');
-    case VisualTheme.CLAY: return $r('app.color.theme_clay_accent_light');
-    case VisualTheme.SKY: return $r('app.color.theme_sky_accent_light');
-    case VisualTheme.BERRY: return $r('app.color.theme_berry_accent_light');
-    case VisualTheme.ORANGE: return $r('app.color.theme_orange_accent_light');
-    default: return $r('app.color.app_accent_light');
-  }
-}
-
-/** 仅敦煌纸境改变页面底色，其余 7 套均沿用经典中性底色 + 独立强调色。 */
-function themeSwatchCanvas(theme: VisualTheme): Resource {
-  return theme === VisualTheme.PAPER ? $r('app.color.paper_app_bg') : $r('app.color.app_bg');
-}
-
-function themeSwatchCard(theme: VisualTheme): Resource {
-  return theme === VisualTheme.PAPER ? $r('app.color.paper_app_card') : $r('app.color.app_card');
-}
-
-function themeSwatchSecondary(theme: VisualTheme): Resource {
-  return theme === VisualTheme.PAPER ? $r('app.color.paper_emphasis') : themeSwatchAccent(theme);
-}
 
 /** 外观顶部统一舞台：一处模拟真实帖子卡片，联动呈现主题、深浅色、文字大小与等级标签。 */
 @ComponentV2
@@ -109,7 +70,9 @@ export struct SettingsAppearanceStage {
                 .fontColor(AppTheme.TEXT_MAIN)
                 .maxLines(1)
                 .animation(motionConfig.standardParam(120))
+              UserGrowthBadge({ level: 12 })
               ForumLevelBadge({ level: 8, levelName: '核心会员' })
+              ThreadAuthorBadge()
             }
             .alignItems(VerticalAlign.Center)
 
@@ -132,7 +95,7 @@ export struct SettingsAppearanceStage {
           .width('100%')
           .animation(motionConfig.standardParam(120))
 
-        Text('调整下方主题配色、深浅模式、文字大小或等级标签样式时，此处会同步还原真实帖子观感。')
+        Text('切换主题风格、深浅模式、文字大小或等级图标样式时，此处会同步还原真实帖子观感。')
           .fontSize(14 * this.fontScale())
           .fontColor(AppTheme.TEXT_SUB)
           .lineHeight(20 * this.fontScale())
@@ -141,14 +104,29 @@ export struct SettingsAppearanceStage {
           .width('100%')
           .animation(motionConfig.standardParam(120))
 
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          Row() { UserGrowthBadge({ level: 0 }) }.margin({ right: 5, bottom: 4 })
+          Row() { UserGrowthBadge({ level: 3 }) }.margin({ right: 5, bottom: 4 })
+          Row() { UserGrowthBadge({ level: 8 }) }.margin({ right: 5, bottom: 4 })
+          Row() { UserGrowthBadge({ level: 16 }) }.margin({ right: 8, bottom: 4 })
+          Row() { ForumLevelBadge({ level: 2 }) }.margin({ right: 5, bottom: 4 })
+          Row() { ForumLevelBadge({ level: 13 }) }.margin({ right: 5, bottom: 4 })
+          Row() { ForumLevelBadge({ level: 17 }) }.margin({ right: 8, bottom: 4 })
+          Row() { RoleBadge({ kind: RoleBadgeKind.THREAD_AUTHOR }) }.margin({ right: 5, bottom: 4 })
+          Row() { RoleBadge({ kind: RoleBadgeKind.FORUM_OWNER }) }.margin({ right: 5, bottom: 4 })
+          Row() { RoleBadge({ kind: RoleBadgeKind.FORUM_ADMIN }) }.margin({ right: 5, bottom: 4 })
+          Row() { RoleBadge({ kind: RoleBadgeKind.FORUM_STAFF }) }.margin({ bottom: 4 })
+        }
+        .width('100%')
+
         Row() {
           Text('# 贴吧Ark')
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
-            .fontColor(AppTheme.ACCENT_DARK)
+            .fontColor(DetailTheme.ACCENT_DARK)
             .padding({ left: 8, right: 8, top: 3, bottom: 3 })
             .borderRadius(8)
-            .backgroundColor(AppTheme.ACCENT_LIGHT)
+            .backgroundColor(DetailTheme.ACCENT_LIGHT)
 
           Blank()
 
@@ -166,11 +144,11 @@ export struct SettingsAppearanceStage {
             Row({ space: 4 }) {
               SymbolGlyph($r('sys.symbol.hand_thumbsup_fill'))
                 .fontSize(14).maxFontScale(1)
-                .fontColor([AppTheme.ACCENT])
+                .fontColor([AppTheme.EMPHASIS])
               Text('128')
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(AppTheme.ACCENT)
+                .fontColor(AppTheme.EMPHASIS)
             }
             .alignItems(VerticalAlign.Center)
           }
@@ -189,133 +167,6 @@ export struct SettingsAppearanceStage {
     .borderRadius(SettingsLayout.CARD_RADIUS)
     .backgroundColor(AppTheme.SURFACE_MUTED)
     .animation(motionConfig.fadeParam(200, 100))
-  }
-}
-
-/** 主题风格与主题色分界卡：明确区分接管纸感与版式的「风格主题」与纯配色方案「主题色」。 */
-@ComponentV2
-export struct SettingsThemeSwatchCard {
-  private readonly styleThemes: VisualTheme[] = [VisualTheme.PAPER];
-  private readonly colorThemes: VisualTheme[] = ALL_VISUAL_THEMES.filter(
-    (theme: VisualTheme): boolean => theme !== VisualTheme.PAPER
-  );
-
-  private selectTheme(theme: VisualTheme): void {
-    const context: common.UIAbilityContext =
-      this.getUIContext().getHostContext() as common.UIAbilityContext;
-    let saved: boolean = true;
-    motionConfig.animate(this.getUIContext(), motionConfig.fadeParam(200, 100), (): void => {
-      saved = visualThemeStore.setTheme(theme, context);
-    });
-    if (!saved) {
-      try {
-        this.getUIContext().getPromptAction().showToast({ message: '主题未能保存，请重试' });
-      } catch (_) {}
-    }
-  }
-
-  build() {
-    Column({ space: 12 }) {
-      Row() {
-        Text('主题色')
-          .fontSize(SettingsLayout.LABEL_SIZE)
-          .fontColor(AppTheme.TEXT_MAIN)
-          .layoutWeight(1)
-        Text(visualThemeStore.isPaper ? `风格 · ${visualThemeLabel(visualThemeStore.theme)}` : visualThemeLabel(visualThemeStore.theme))
-          .fontSize(SettingsLayout.VALUE_SIZE)
-          .fontColor(AppTheme.ACCENT)
-          .fontWeight(FontWeight.Medium)
-      }
-      .width('100%')
-      .padding({ left: SettingsLayout.ROW_PAD_L, right: SettingsLayout.ROW_PAD_R })
-
-      Scroll() {
-        Row({ space: 10 }) {
-          ForEach(this.colorThemes, (theme: VisualTheme) => {
-            this.SwatchTile(theme, false);
-          }, (theme: VisualTheme) => `theme_swatch_${theme}_${visualThemeStore.theme === theme ? 1 : 0}`)
-
-          Column()
-            .width(1)
-            .height(52)
-            .backgroundColor(AppTheme.DIVIDER)
-            .margin({ left: 2, right: 2, top: 6 })
-
-          ForEach(this.styleThemes, (theme: VisualTheme) => {
-            this.SwatchTile(theme, true);
-          }, (theme: VisualTheme) => `style_swatch_${theme}_${visualThemeStore.theme === theme ? 1 : 0}`)
-        }
-        .padding({ left: SettingsLayout.ROW_PAD_L, right: SettingsLayout.ROW_PAD_R })
-      }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
-      .width('100%')
-    }
-    .width('100%')
-    .padding({ top: 14, bottom: 12 })
-  }
-
-  @Builder
-  private SwatchTile(theme: VisualTheme, isStyleTheme: boolean) {
-    Column({ space: 6 }) {
-      Stack({ alignContent: Alignment.TopEnd }) {
-        Column({ space: 5 }) {
-          Row() {
-            Row().width(16).height(16).borderRadius(8).backgroundColor(themeSwatchAccent(theme))
-            Blank()
-            Row().width(18).height(7).borderRadius(3.5).backgroundColor(themeSwatchAccentLight(theme))
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          Column({ space: 4 }) {
-            Row().width('88%').height(4).borderRadius(2).backgroundColor(themeSwatchSecondary(theme)).opacity(0.65)
-            Row().width('60%').height(4).borderRadius(2).backgroundColor(themeSwatchAccent(theme)).opacity(0.28)
-          }
-          .width('100%')
-          .padding({ left: 6, right: 6, top: 6, bottom: 6 })
-          .borderRadius(7)
-          .backgroundColor(themeSwatchCard(theme))
-          .alignItems(HorizontalAlign.Start)
-        }
-        .width(70)
-        .height(56)
-        .padding(6)
-        .borderRadius(13)
-        .backgroundColor(themeSwatchCanvas(theme))
-        .border({
-          width: visualThemeStore.theme === theme ? 2 : 0,
-          color: visualThemeStore.theme === theme ? AppTheme.ACCENT : Color.Transparent
-        })
-
-        if (visualThemeStore.theme === theme) {
-          Row() {
-            SymbolGlyph($r('sys.symbol.checkmark'))
-              .fontSize(10).maxFontScale(1)
-              .fontColor([AppTheme.ON_ACCENT])
-          }
-          .width(18)
-          .height(18)
-          .borderRadius(9)
-          .backgroundColor(AppTheme.ACCENT)
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .margin({ top: -4, right: -4 })
-        }
-      }
-      .padding({ top: 4, right: 4 })
-
-      Text(isStyleTheme ? `${visualThemeLabel(theme)} · 风格` : visualThemeLabel(theme))
-        .fontSize(12)
-        .fontWeight(visualThemeStore.theme === theme ? FontWeight.Medium : FontWeight.Regular)
-        .fontColor(visualThemeStore.theme === theme ? AppTheme.ACCENT : AppTheme.TEXT_MAIN)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-    }
-    .width(isStyleTheme ? 86 : 76)
-    .alignItems(HorizontalAlign.Center)
-    .onClick((): void => { this.selectTheme(theme); })
-    .id(`settings-theme-${theme}`)
   }
 }
 
@@ -384,7 +235,7 @@ export struct SettingsInlineFontSizeCard {
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .accessibilityGroup(true)
-        .accessibilityText('减小字体')
+        .accessibilityText('减小文字')
         .id('settings-font-decrease')
         .onClick((): void => {
           const context: common.UIAbilityContext =
@@ -423,7 +274,7 @@ export struct SettingsInlineFontSizeCard {
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .accessibilityGroup(true)
-        .accessibilityText('增大字体')
+        .accessibilityText('增大文字')
         .id('settings-font-increase')
         .onClick((): void => {
           const context: common.UIAbilityContext =
@@ -592,7 +443,7 @@ export struct SettingsLayoutStage {
         Row() {
           SymbolGlyph($r('sys.symbol.pencil_line'))
             .fontSize(15).maxFontScale(1)
-            .fontColor([Color.White])
+            .fontColor([AppTheme.ON_ACCENT])
         }
         .width(34)
         .height(34)
@@ -634,59 +485,6 @@ export struct SettingsLayoutStage {
         .width('100%')
         .padding({ left: 12, right: 12, top: 10, bottom: 8 })
 
-        // 四种吧页分类栏形态：经典 / 胶囊 / 长胶囊 / 悬浮
-        if (smartReachStore.forumTabsStyle === ForumTabsStyle.STICKY) {
-          Row({ space: 18 }) {
-            Column({ space: 3 }) {
-              Text('热门').fontSize(13).fontWeight(FontWeight.Bold).fontColor(AppTheme.TEXT_MAIN)
-              Row().width(16).height(2.5).borderRadius(1.5).backgroundColor(AppTheme.ACCENT)
-            }
-            Text('最新').fontSize(13).fontColor(AppTheme.TEXT_SUB)
-            Text('精华').fontSize(13).fontColor(AppTheme.TEXT_SUB)
-            Text('语音').fontSize(13).fontColor(AppTheme.TEXT_SUB)
-          }
-          .width('100%')
-          .padding({ left: 14, right: 14, top: 4, bottom: 6 })
-          .backgroundColor(AppTheme.CARD)
-          .border({ width: { bottom: 0.5 }, color: AppTheme.DIVIDER })
-        } else if (smartReachStore.forumTabsStyle === ForumTabsStyle.CAPSULE) {
-          Row({ space: 6 }) {
-            Text('热门').fontSize(12).fontWeight(FontWeight.Medium).fontColor(Color.White)
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .borderRadius(13).backgroundColor(AppTheme.ACCENT)
-            Text('最新').fontSize(12).fontColor(AppTheme.TEXT_MAIN)
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .borderRadius(13).backgroundColor(AppTheme.CARD)
-            Text('精华').fontSize(12).fontColor(AppTheme.TEXT_MAIN)
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .borderRadius(13).backgroundColor(AppTheme.CARD)
-            Text('语音').fontSize(12).fontColor(AppTheme.TEXT_MAIN)
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .borderRadius(13).backgroundColor(AppTheme.CARD)
-          }
-          .width('100%')
-          .padding({ left: 10, right: 10, top: 2, bottom: 6 })
-        } else if (smartReachStore.forumTabsStyle === ForumTabsStyle.BAR_CAPSULE) {
-          Row({ space: 4 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              Row()
-                .width('100%').height(26).borderRadius(13)
-                .backgroundColor(AppTheme.ACCENT).opacity(0.14)
-              Text('热门').fontSize(12).fontWeight(FontWeight.Bold).fontColor(AppTheme.ACCENT_DARK)
-            }
-            .layoutWeight(1).height(26)
-            Text('最新').fontSize(12).fontColor(AppTheme.TEXT_SUB).layoutWeight(1).textAlign(TextAlign.Center)
-            Text('精华').fontSize(12).fontColor(AppTheme.TEXT_SUB).layoutWeight(1).textAlign(TextAlign.Center)
-            Text('语音').fontSize(12).fontColor(AppTheme.TEXT_SUB).layoutWeight(1).textAlign(TextAlign.Center)
-          }
-          .width('100%')
-          .padding(3)
-          .margin({ left: 10, right: 10, top: 2, bottom: 6 })
-          .borderRadius(16)
-          .backgroundColor(AppTheme.CARD)
-          .border({ width: 0.5, color: AppTheme.DIVIDER })
-        }
-
         Column({ space: 6 }) {
           Row().width('78%').height(9).borderRadius(4.5).backgroundColor(AppTheme.TEXT_MAIN).opacity(0.22)
           Row().width('56%').height(7).borderRadius(3.5).backgroundColor(AppTheme.TEXT_SUB).opacity(0.16)
@@ -700,48 +498,42 @@ export struct SettingsLayoutStage {
       }
       .width('100%')
 
-      if (smartReachStore.forumTabsStyle === ForumTabsStyle.FLOATING) {
-        Row({ space: 5 }) {
-          SymbolGlyph($r('sys.symbol.list_bullet')).fontSize(13).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
-          Text('热门').fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
+      // 吧页统一采用居中液态玻璃底栏（顶部上滑小白条）+ 边缘排序胶囊
+      Stack({ alignContent: Alignment.Bottom }) {
+        Column({ space: 3 }) {
+          Row().width(18).height(2).borderRadius(1).backgroundColor(AppTheme.TEXT_MUTED).opacity(0.45)
+          Row({ space: 4 }) {
+            Text('热门').fontSize(11).fontWeight(FontWeight.Bold).fontColor(AppTheme.ACCENT)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 }).borderRadius(12).backgroundColor('#14000000')
+            Text('最新').fontSize(11).fontColor(AppTheme.TEXT_MAIN).padding({ left: 4, right: 4 })
+            Text('精华').fontSize(11).fontColor(AppTheme.TEXT_MAIN).padding({ left: 4, right: 4 })
+          }
+          .height(30)
+          .padding({ left: 4, right: 6 })
+          .borderRadius(15)
+          .backgroundColor(AppTheme.CARD)
+          .border({ width: 0.5, color: AppTheme.DIVIDER })
+          .shadow({ radius: 8, color: '#22000000', offsetX: 0, offsetY: 2 })
         }
-        .height(32)
-        .padding({ left: 12, right: 12 })
-        .borderRadius(16)
+        .alignItems(HorizontalAlign.Center)
+
+        Row({ space: 2 }) {
+          Text('回复').fontSize(10).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
+          Text('⇅').fontSize(9).fontColor(AppTheme.TEXT_SUB)
+        }
+        .height(30)
+        .padding({ left: 8, right: 8 })
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(15)
         .backgroundColor(AppTheme.CARD)
         .border({ width: 0.5, color: AppTheme.DIVIDER })
-        .shadow({ radius: 10, color: '#22000000', offsetX: 0, offsetY: 2 })
-        .position({ right: 12, bottom: 12 })
-      } else if (smartReachStore.forumTabsStyle === ForumTabsStyle.BOTTOM_GLASS) {
-        Row({ space: 6 }) {
-          Row() {
-            Text('回复').fontSize(10).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
-          }
-          .width(30)
-          .height(30)
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .borderRadius(15)
-          .backgroundColor(AppTheme.CARD)
-          .border({ width: 0.5, color: AppTheme.DIVIDER })
-          .shadow({ radius: 8, color: '#22000000', offsetX: 0, offsetY: 2 })
-
-          Row({ space: 4 }) {
-            Text('最新').fontSize(11).fontWeight(FontWeight.Bold).fontColor(AppTheme.ACCENT_DARK)
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 }).borderRadius(12).backgroundColor(AppTheme.ACCENT_LIGHT)
-            Text('热门').fontSize(11).fontColor(AppTheme.TEXT_MAIN).padding({ left: 4, right: 4 })
-            Text('精华').fontSize(11).fontColor(AppTheme.TEXT_MAIN).padding({ left: 4, right: 4 })
-            SymbolGlyph($r('sys.symbol.chevron_up')).fontSize(11).maxFontScale(1).fontColor([AppTheme.TEXT_SUB])
-          }
-          .height(30)
-          .padding({ left: 4, right: 8 })
-          .borderRadius(15)
-          .backgroundColor(AppTheme.CARD)
-          .border({ width: 0.5, color: AppTheme.DIVIDER })
-          .shadow({ radius: 8, color: '#22000000', offsetX: 0, offsetY: 2 })
-        }
-        .position({ right: 10, bottom: 10 })
+        .shadow({ radius: 8, color: '#22000000', offsetX: 0, offsetY: 2 })
+        .position({ right: 10, bottom: 0 })
       }
+      .width('100%')
+      .height(38)
+      .position({ left: 0, bottom: 10 })
     }
     .width('100%')
     .height(142)
@@ -809,24 +601,43 @@ export struct SettingsLayoutStage {
       }
 
       if (visualThemeStore.isPaper) {
-        Row({ space: 8 }) {
-          Row({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.pencil_line')).fontSize(15).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
-            Text('写评论').fontSize(13).fontColor(AppTheme.TEXT_SUB)
-          }
-          .layoutWeight(1).height(36).padding({ left: 12, right: 12 })
-          .borderRadius(18).backgroundColor(AppTheme.CARD)
-          .border({ width: 0.5, color: AppTheme.DIVIDER })
-          .alignItems(VerticalAlign.Center)
+        Row() {
+          Row({ space: 8 }) {
+            Row() {
+              Column({ space: 3 }) {
+                Text('发帖千百度 文明第一步')
+                  .fontSize(12)
+                  .fontColor(AppTheme.TEXT_MAIN)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Row()
+                  .width(120)
+                  .height(2)
+                  .borderRadius(1)
+                  .linearGradient({
+                    direction: GradientDirection.Right,
+                    colors: [['#000000', 0.0], ['#FFFFFF', 1.0]]
+                  })
+              }
+              .alignItems(HorizontalAlign.Start)
+            }
+            .layoutWeight(1)
+            .padding({ left: 14 })
+            .alignItems(VerticalAlign.Center)
 
-          Row({ space: 12 }) {
-            SymbolGlyph($r('sys.symbol.message')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
-            SymbolGlyph($r('sys.symbol.hand_thumbsup')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
-            SymbolGlyph($r('sys.symbol.star')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
-            SymbolGlyph($r('sys.symbol.share')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
+            Row({ space: 12 }) {
+              SymbolGlyph($r('sys.symbol.message')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
+              SymbolGlyph($r('sys.symbol.hand_thumbsup')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
+              SymbolGlyph($r('sys.symbol.star')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
+            }
+            .flexShrink(0)
+            .alignItems(VerticalAlign.Center)
           }
-          .height(36).padding({ left: 12, right: 12 })
-          .borderRadius(18).backgroundColor(AppTheme.CARD)
+          .width('100%')
+          .height(42)
+          .padding({ left: 14, right: 12 })
+          .borderRadius(21)
+          .backgroundColor(AppTheme.CARD)
           .border({ width: 0.5, color: AppTheme.DIVIDER })
           .alignItems(VerticalAlign.Center)
         }
@@ -875,35 +686,46 @@ export struct SettingsLayoutStage {
         .width('100%')
         .height(100)
       } else {
-        // 1:1 还原 ThreadDetail.SplitImmersiveActionBar：左「写评论」胶囊 + 右四操作胶囊。
-        Row({ space: 8 }) {
-          Row({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.pencil_line')).fontSize(15).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
-            Text('写评论').fontSize(13).fontColor(AppTheme.TEXT_MAIN)
-          }
-          .layoutWeight(42)
-          .height(38)
-          .padding({ left: 12, right: 10 })
-          .borderRadius(19)
-          .backgroundColor(AppTheme.CARD)
-          .border({ width: 0.5, color: AppTheme.DIVIDER })
-          .shadow({ radius: 10, color: '#1E000000', offsetX: 0, offsetY: 2 })
-          .alignItems(VerticalAlign.Center)
+        // 1:1 还原 ThreadDetail.SplitImmersiveActionBar：一体化单胶囊底栏（左侧评论引导 + 右侧三操作）。
+        Row() {
+          Row({ space: 8 }) {
+            Row() {
+              Column({ space: 3 }) {
+                Text('发帖千百度 文明第一步')
+                  .fontSize(12)
+                  .fontColor(AppTheme.TEXT_MAIN)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Row()
+                  .width(120)
+                  .height(2)
+                  .borderRadius(1)
+                  .linearGradient({
+                    direction: GradientDirection.Right,
+                    colors: [['#000000', 0.0], ['#FFFFFF', 1.0]]
+                  })
+              }
+              .alignItems(HorizontalAlign.Start)
+            }
+            .layoutWeight(1)
+            .padding({ left: 14 })
+            .alignItems(VerticalAlign.Center)
 
-          Row() {
-            SymbolGlyph($r('sys.symbol.message')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
-            SymbolGlyph($r('sys.symbol.hand_thumbsup')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
-            SymbolGlyph($r('sys.symbol.star')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
-            SymbolGlyph($r('sys.symbol.share')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
+            Row({ space: 12 }) {
+              SymbolGlyph($r('sys.symbol.message')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
+              SymbolGlyph($r('sys.symbol.hand_thumbsup')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
+              SymbolGlyph($r('sys.symbol.star')).fontSize(16).maxFontScale(1).fontColor([AppTheme.TEXT_MAIN])
+            }
+            .flexShrink(0)
+            .alignItems(VerticalAlign.Center)
           }
-          .layoutWeight(58)
-          .height(38)
-          .padding({ left: 12, right: 12 })
-          .borderRadius(19)
+          .width('100%')
+          .height(42)
+          .padding({ left: 14, right: 12 })
+          .borderRadius(21)
           .backgroundColor(AppTheme.CARD)
           .border({ width: 0.5, color: AppTheme.DIVIDER })
           .shadow({ radius: 10, color: '#1E000000', offsetX: 0, offsetY: 2 })
-          .justifyContent(FlexAlign.SpaceAround)
           .alignItems(VerticalAlign.Center)
         }
         .width('100%')
@@ -939,7 +761,7 @@ export struct SettingsFontSizeSheet {
   build() {
     Column() {
       Row() {
-        Text('字体大小')
+        Text('文字大小')
           .fontSize(18)
           .fontColor(AppTheme.TEXT_MAIN)
           .layoutWeight(1)
@@ -1009,124 +831,5 @@ export struct SettingsStickyStageHost {
     }
     .width('100%')
     .backgroundColor(AppTheme.BG)
-  }
-}
-
-/** 浏览与阅读实时预览舞台：同步展示图片排布形态与当前吧内等级徽章样式。 */
-@ComponentV2
-export struct SettingsBrowsingStage {
-  build() {
-    Column() {
-      Column({ space: 8 }) {
-        Row({ space: 6 }) {
-          Text('贴吧用户')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(AppTheme.TEXT_MAIN)
-            .maxLines(1)
-          ForumLevelBadge({ level: 12, levelName: '知名人士' })
-          Blank()
-          Text(imageLayoutLabel(imageLayoutStore.mode))
-            .fontSize(11)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(AppTheme.ACCENT_DARK)
-            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-            .borderRadius(7)
-            .backgroundColor(AppTheme.ACCENT_LIGHT)
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-
-        if (imageLayoutStore.mode === ImageLayoutMode.CLASSIC) {
-          Row({ space: 6 }) {
-            Stack({ alignContent: Alignment.BottomEnd }) {
-              Row() {
-                SymbolGlyph($r('sys.symbol.picture'))
-                  .fontSize(18).maxFontScale(1)
-                  .fontColor([AppTheme.ACCENT])
-              }
-              .width('100%')
-              .height('100%')
-              .justifyContent(FlexAlign.Center)
-              .alignItems(VerticalAlign.Center)
-
-              Text('1/3')
-                .fontSize(9.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Color.White)
-                .fontFeature('"tnum" 1')
-                .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                .borderRadius(6)
-                .backgroundColor('#73000000')
-                .margin({ right: 6, bottom: 5 })
-            }
-            .layoutWeight(7)
-            .height(50)
-            .borderRadius(10)
-            .backgroundColor(AppTheme.ACCENT_LIGHT)
-
-            Row() {
-              SymbolGlyph($r('sys.symbol.picture'))
-                .fontSize(16).maxFontScale(1)
-                .fontColor([AppTheme.TEXT_MUTED])
-            }
-            .layoutWeight(3)
-            .height(50)
-            .borderRadius(10)
-            .backgroundColor(AppTheme.SURFACE_MUTED)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-          }
-          .width('100%')
-        } else {
-          Row({ space: 6 }) {
-            Row() {
-              SymbolGlyph($r('sys.symbol.picture'))
-                .fontSize(16).maxFontScale(1)
-                .fontColor([AppTheme.ACCENT])
-            }
-            .layoutWeight(1)
-            .height(50)
-            .borderRadius(9)
-            .backgroundColor(AppTheme.ACCENT_LIGHT)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-
-            Row() {
-              SymbolGlyph($r('sys.symbol.picture'))
-                .fontSize(16).maxFontScale(1)
-                .fontColor([AppTheme.TEXT_SUB])
-            }
-            .layoutWeight(1)
-            .height(50)
-            .borderRadius(9)
-            .backgroundColor(AppTheme.SURFACE_MUTED)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-
-            Row() {
-              SymbolGlyph($r('sys.symbol.picture'))
-                .fontSize(16).maxFontScale(1)
-                .fontColor([AppTheme.TEXT_MUTED])
-            }
-            .layoutWeight(1)
-            .height(50)
-            .borderRadius(9)
-            .backgroundColor(AppTheme.SURFACE_MUTED)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-          }
-          .width('100%')
-        }
-      }
-      .width('100%')
-      .padding(12)
-      .borderRadius(14)
-      .backgroundColor(AppTheme.CARD)
-    }
-    .width('100%')
-    .padding(10)
-    .borderRadius(SettingsLayout.CARD_RADIUS)
-    .backgroundColor(AppTheme.SURFACE_MUTED)
   }
 }

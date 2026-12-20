@@ -142,13 +142,13 @@ export function topBarBlurStyleLabel(style: TopBarBlurStyle): string {
     case TopBarBlurStyle.UNIFORM: return '均匀模糊';
     case TopBarBlurStyle.OFF: return '关闭';
     case TopBarBlurStyle.IMMERSIVE_GRADIENT:
-    default: return '沉浸渐变';
+    default: return '通透渐变';
   }
 }
 
 export function topBarBlurTriggerLabel(trigger: TopBarBlurTrigger): string {
   return normalizeTopBarBlurTrigger(trigger as number) === TopBarBlurTrigger.ALWAYS
-    ? '始终常驻' : '滚动后渐显';
+    ? '始终模糊' : '滑动渐显';
 }
 
 export function topBarBlurSensitivityLabel(sensitivity: TopBarBlurSensitivity): string {
@@ -272,4 +272,34 @@ export function forumBlurStopsFor(
     return [[1, 0], [0.85, statusPos], [0.45, toolbarPos], [0, fadeEnd], [0, 1]];
   }
   return [[1, 0], [0.72, statusPos], [0.24, toolbarPos], [0, fadeEnd], [0, 1]];
+}
+
+/**
+ * 生成仅覆盖状态栏区域的 ArkUI linearGradientBlur 停点数组（顶栏隐藏、状态栏仍可见时使用）。
+ * 保证位置比例严格递增且落在 [0, 1] 内。
+ */
+export function statusBarBlurStopsFor(
+  style: TopBarBlurStyle,
+  fadeHeight: number,
+  statusBarH: number,
+  viewportH: number
+): [number, number][] {
+  const height: number = Math.max(120, viewportH);
+  const safeStatus: number = Math.max(8, statusBarH);
+  const statusPos: number = Math.min(0.5, Math.max(0.015, safeStatus / height));
+
+  if (style === TopBarBlurStyle.UNIFORM) {
+    const edgeEnd: number = Math.min(0.95, Math.max(statusPos + 0.005, (safeStatus + 2) / height));
+    return [[1, 0], [1, statusPos], [0, edgeEnd], [0, 1]];
+  }
+
+  const normalizedFade: number = normalizeTopBarBlurFadeHeight(fadeHeight);
+  const extraVp: number = Math.max(2, normalizedFade);
+  const fadeEnd: number = Math.min(0.92, Math.max(statusPos + 0.01, (safeStatus + extraVp) / height));
+  const midPos: number = Math.min(statusPos - 0.005, Math.max(0.005, statusPos * 0.55));
+
+  if (style === TopBarBlurStyle.GRADIENT) {
+    return [[1, 0], [0.95, midPos], [0.80, statusPos], [0, fadeEnd], [0, 1]];
+  }
+  return [[1, 0], [0.88, midPos], [0.62, statusPos], [0, fadeEnd], [0, 1]];
 }

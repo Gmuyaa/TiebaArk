@@ -5,7 +5,7 @@ import { AppTheme as BrandTheme, DetailTheme as AppTheme } from '../theme/Theme'
 import { AvatarComponent } from './AvatarComponent';
 import { FollowButton } from './FollowButton';
 import { ForumLevelBadge } from './ForumLevelBadge';
-import { ThreadBawuBadge } from './ThreadBawuBadge';
+import { UserBawuBadge } from './RoleBadge';
 import { UserGrowthBadge } from './UserGrowthBadge';
 
 @ComponentV2
@@ -69,11 +69,10 @@ export struct ThreadAuthorBar {
           }
           if (this.author.isBawu) {
             Row() {
-              ThreadBawuBadge({
-                text: this.author.bawuTitle.length > 0 ? this.author.bawuTitle : '吧务',
-                textColor: AppTheme.ACCENT_DARK,
-                backgroundColor: AppTheme.ACCENT_LIGHT,
-                borderColor: AppTheme.ACCENT
+              UserBawuBadge({
+                isBawu: this.author.isBawu,
+                bawuType: this.author.bawuType,
+                bawuTitle: this.author.bawuTitle
               })
             }
             .margin({ right: 6 })
@@ -121,7 +120,6 @@ export struct ThreadMoreMenu {
   @Event onToggleOnlyAuthor: () => void = (): void => {};
   @Event onJumpFloor: () => void = (): void => {};
   @Event onJumpTop: () => void = (): void => {};
-  @Event onShare: () => void = (): void => {};
   @Event onCommentPermission: () => void = (): void => {};
   @Event onDeleteThread: () => void = (): void => {};
 
@@ -150,14 +148,6 @@ export struct ThreadMoreMenu {
         .width('100%')
         .padding({ left: 14, right: 14, top: 12, bottom: 12 })
         .onClick((): void => { this.onJumpTop(); })
-
-      Text('分享')
-        .fontSize(14)
-        .textAlign(TextAlign.Center)
-        .fontColor(AppTheme.TEXT_MAIN)
-        .width('100%')
-        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-        .onClick((): void => { this.onShare(); })
 
       if (this.canManageReplyPermission) {
         Text('评论权限')

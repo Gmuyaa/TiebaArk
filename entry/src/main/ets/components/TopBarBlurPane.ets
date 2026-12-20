@@ -302,11 +302,11 @@ export struct TopBarBlurPane {
 
       Column({ space: 6 }) {
         Row() {
-          Text('渐隐过渡长度')
+          Text('渐隐范围')
             .fontSize(SettingsLayout.LABEL_SIZE)
             .fontColor(AppTheme.TEXT_MAIN)
             .layoutWeight(1)
-          Text(`${topBarBlurStore.fadeHeight} vp`)
+          Text(`${topBarBlurStore.fadeHeight}`)
             .fontSize(SettingsLayout.VALUE_SIZE)
             .fontColor(AppTheme.VALUE_TEXT)
         }.width('100%')

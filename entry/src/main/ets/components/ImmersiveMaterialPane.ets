@@ -1,5 +1,6 @@
 /** 设置 → 外观 → 沉浸材质（三级子页）：顶部实时材质预览、材质等级、材质厚度（按能力显隐）与顶栏模糊入口。 */
 import { common } from '@kit.AbilityKit';
+import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
 import {
@@ -94,7 +95,7 @@ export struct ImmersiveMaterialPane {
       })
 
       SettingsFooter({
-        text: '材质等级控制光感效果与渲染开销；材质厚度控制玻璃通透度与遮罩深浅。'
+        text: '材质等级平衡光感精细度与流畅度；材质厚度控制玻璃通透程度。'
       })
 
       SettingsCard({
@@ -123,7 +124,8 @@ export struct ImmersiveMaterialPane {
     }
     .width('100%')
     .bindSheet($$this.blurSheetOpen, this.TopBarBlurSheet(), {
-      height: SheetSize.LARGE,
+      preferType: windowBreakpoint.sheetType(),
+      height: windowBreakpoint.sheetHeight(SheetSize.LARGE),
       dragBar: true,
       showClose: true,
       backgroundColor: AppTheme.BG,

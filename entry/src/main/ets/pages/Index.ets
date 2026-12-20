@@ -29,6 +29,8 @@ import { VideoFeedPage } from './VideoFeedPage';
 import { ComposePage } from './ComposePage';
 import { HomeComposeButton } from '../components/HomeComposeButton';
 import { smartReachStore, SmartReachStore } from '../common/appearance/SmartReachStore';
+import { MotionHoldingSource } from '../common/appearance/MotionHoldingSource';
+import { HoldingSession, holdingSide } from '../model/SmartReach';
 import { WindowBreakpoint, windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import { MyListPage } from './MyListPage';
 import { MyLikedPage } from './MyLikedPage';
@@ -55,7 +57,8 @@ import { MaterialSlot } from '../common/material/MaterialConfig';
 import { ForumListView } from '../components/ForumListView';
 
 import { HomeTopNav } from '../components/HomeTopNav';
-import { HomeDualRowTopBar } from '../components/HomeDualRowTopBar';
+import { DUAL_BOX_INSET, HomeDualRowTopBar } from '../components/HomeDualRowTopBar';
+import { homeChannelHeight } from '../common/appearance/UiLayout';
 import { SplashAnimationStyle, splashAnimationStore } from '../common/appearance/SplashAnimationStore';
 import { homeTopNavStore, HomeTopNavStore } from '../common/appearance/HomeTopNavStore';
 import {
@@ -69,7 +72,7 @@ import { FollowView } from '../components/FollowView';
 import { MessageView } from '../components/MessageView';
 import { ProfileView } from '../components/ProfileView';
 import { AppTheme } from '../theme/Theme';
-import { bottomBarSideMarginVp } from '../common/appearance/BottomBarWidth';
+import { bottomBarSideMarginVp, bottomBarWidthVp } from '../common/appearance/BottomBarWidth';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { homeNavigationHideStore } from '../common/appearance/HomeNavigationHideStore';
 import { readStatusBarVp } from '../utils/SafeArea';
@@ -200,6 +203,43 @@ struct Index {
   /** HDS builder 的显式响应桥：同时覆盖冷启动异步读偏好与设置页即时切换。 */
   @Local topNavPreferences: HomeTopNavStore = homeTopNavStore;
   @Local smartReachPreferences: SmartReachStore = smartReachStore;
+  /** 平板/折叠屏下底栏智感握姿侧向：-1 靠左，0 居中，1 靠右。 */
+  @Local private bottomBarHandSide: number = 0;
+  private bottomBarHoldingSession: HoldingSession = new HoldingSession(
+    new MotionHoldingSource(),
+    (status: number): void => {
+      const side: number = holdingSide(status);
+      if (side !== 0) {
+        this.bottomBarHandSide = side;
+      }
+    }
+  );
+
+  private syncBottomBarSmartReach(): void {
+    if (windowBreakpoint.isWide && this.smartReachPreferences.enabled) {
+      try {
+        this.bottomBarHoldingSession.start();
+      } catch {
+        // 无握姿传感器的模拟器/设备静默忽略
+      }
+    } else {
+      try {
+        this.bottomBarHoldingSession.stop();
+      } catch {
+        // 静默忽略
+      }
+      this.bottomBarHandSide = 0;
+    }
+  }
+
+  private bottomBarTranslateX(): number {
+    if (!windowBreakpoint.isWide || !this.smartReachPreferences.enabled || this.bottomBarHandSide === 0) {
+      return 0;
+    }
+    const w: number = this.homeViewportWidth > 0 ? this.homeViewportWidth : windowBreakpoint.widthVp;
+    const maxShift: number = Math.max(0, bottomBarSideMarginVp(w) - 16);
+    return this.bottomBarHandSide * maxShift;
+  }
   @Local visualPreferences: VisualThemeStore = visualThemeStore;
   @Local homeTopNavRowH: number = 54;
   @Local homeTopNavStyle: HomeTopNavStyle = homeTopNavStore.style;
@@ -241,6 +281,8 @@ struct Index {
   private fallbackTabsController: HdsTabsController = new HdsTabsController();
 
   private appNavStack: NavPathStack = new NavPathStack();
+  /** 导航栈是否有详情页；平板仅在打开详情时进入 Split 双栏，纯逛首页时全宽展示多列瀑布流。 */
+  @Local private hasDetailPage: boolean = false;
   private homeRecommendScroller: ListScroller = new ListScroller();
   private homeFollowScroller: ListScroller = new ListScroller();
   private homeHotScroller: ListScroller = new ListScroller();
@@ -307,6 +349,23 @@ struct Index {
       }
     }
     NavigationService.setStack(this.appNavStack);
+    this.appNavStack.setInterception({
+      willShow: (): void => {
+        const next: boolean = this.appNavStack.size() > 0;
+        if (next !== this.hasDetailPage) {
+          this.getUIContext().animateTo(motionConfig.standardParam(), (): void => {
+            this.hasDetailPage = next;
+          });
+        }
+      },
+      didShow: (): void => {
+        const next: boolean = this.appNavStack.size() > 0;
+        if (next !== this.hasDetailPage) {
+          this.hasDetailPage = next;
+        }
+      }
+    });
+    this.syncBottomBarSmartReach();
     const context: common.UIAbilityContext =
       this.getUIContext().getHostContext() as common.UIAbilityContext;
     NavigationService.setForumPrefetcher(context, (ctx: common.UIAbilityContext, name: string): void => {
@@ -994,8 +1053,10 @@ struct Index {
     MaterialTabs({ controller: this.tabsController, fallbackController: this.fallbackTabsController,
       slot: MaterialSlot.BOTTOM_BAR,
       barHeight: AppTheme.BAR_CONTENT_H * this.bottomBarScaleFactor(),
-      barWidth: this.barSideMargin * 4 * this.bottomBarScaleFactor(),
-      barSideMargin: this.barSideMargin, barBottomMargin: this.bottomBarBottomMargin(),
+      barWidth: (this.homeViewportWidth > 0 ? bottomBarWidthVp(this.homeViewportWidth) : this.barSideMargin * 4) * this.bottomBarScaleFactor(),
+      barSideMargin: this.homeViewportWidth > 0 ? bottomBarSideMarginVp(this.homeViewportWidth) : this.barSideMargin,
+      barBottomMargin: this.bottomBarBottomMargin(),
+      barTranslateX: this.bottomBarTranslateX(),
       // ArkUI 承载分支的显隐完全交给 TabBar 的 translate/opacity，栏面常驻不重建：
       // 若在这里跟着 collapsed 把 barHeight 归零，translate 失去对象，展开还得重建浮面。
       barVisible: materialManager.useArkUI ? true : !this.bottomNavigationHidden(),
@@ -1075,19 +1136,30 @@ struct Index {
       { statusBarContentColor: this.viewerUrls.length > 0 || themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B' },
       { statusBarContentColor: this.viewerUrls.length > 0 || themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B' }
     )
-    .mode(windowBreakpoint.breakpoint === WindowBreakpoint.LG ? NavigationMode.Split : NavigationMode.Stack)
-    .navBarWidth('42%')
-    .navBarWidthRange({ minWidth: 340, maxWidth: 480 })
-    .minContentWidth(360)
+    .mode(windowBreakpoint.isWide && this.hasDetailPage ? NavigationMode.Split : NavigationMode.Stack)
+    .navBarWidth(windowBreakpoint.detailCommentsExpanded ? '30%' : '50%')
+    .navBarWidthRange(windowBreakpoint.detailCommentsExpanded
+      ? { minWidth: 300, maxWidth: 380 }
+      : { minWidth: 360, maxWidth: 740 })
+    .minContentWidth(windowBreakpoint.detailCommentsExpanded ? 480 : 360)
     .scale(this.splashOverlayActive && !this.splashRevealed ? { x: 0.96, y: 0.96 } : { x: 1, y: 1 })
     .opacity(this.splashOverlayActive && !this.splashRevealed ? 0.85 : 1)
 
       if (this.viewerUrls.length === 0) {
-        if (this.homeTopNavStyle === HomeTopNavStyle.OFFICIAL_DUAL_ROW) {
-          this.HomeDualRowOverlay()
-        } else {
-          this.HomeTitleBarContent()
+        Column() {
+          if (this.homeTopNavStyle === HomeTopNavStyle.OFFICIAL_DUAL_ROW) {
+            this.HomeDualRowOverlay()
+          } else {
+            this.HomeTitleBarContent()
+          }
         }
+        .width(windowBreakpoint.isWide && this.hasDetailPage && this.homeViewportWidth > 0
+          ? this.homeViewportWidth : '100%')
+        .height('100%')
+        .alignItems(HorizontalAlign.Start)
+        .hitTestBehavior(HitTestMode.Transparent)
+        .position({ x: 0, y: 0 })
+        .animation(motionConfig.standardParam())
       }
       if (this.splashOverlayActive) {
         Stack({ alignContent: Alignment.Center }) {
@@ -1162,6 +1234,10 @@ struct Index {
                 fontScaleStore.systemScale, fontScaleStore.customSize)) +
                 (visualThemeStore.isPaper ? PaperLayout.BRAND_HEIGHT : 0) : this.homeTopNavRowH,
             topNavigationHidden: this.topNavigationHidden(),
+            statusBarHidden: this.statusBarHidden(),
+            collapsedTopNavigationHeight: this.homeTopNavStyle === HomeTopNavStyle.OFFICIAL_DUAL_ROW
+              ? homeChannelHeight(fontSizeScaleOf(fontScaleStore.pref,
+                fontScaleStore.systemScale, fontScaleStore.customSize)) + DUAL_BOX_INSET * 2 : 0,
             scrollNavigationHidden: this.homeScrollHidden,
             onScrollNavigationHiddenChange: (hidden: boolean): void => {
               this.setHomeScrollHidden(hidden);
@@ -1402,7 +1478,7 @@ struct Index {
     }
     Text(label)
       .fontSize(10 * this.bottomBarScaleFactor())
-      .fontWeight(visualThemeStore.isPaper ? (index === this.currentIndex ? FontWeight.Bold : FontWeight.Medium) : FontWeight.Normal)
+      .fontWeight(index === this.currentIndex ? FontWeight.Bold : (visualThemeStore.isPaper ? FontWeight.Medium : FontWeight.Normal))
       .maxFontScale(1)
       .fontColor(this.slotColor(index))
   }

@@ -12,13 +12,12 @@ export enum SettingsPane {
   /** 关于 */
   ABOUT = 4,
   DARK_MODE = 5,
-  /** 吧页分区栏（经典 / 胶囊 / 长胶囊 / 悬浮） */
-  FORUM_TABS_STYLE = 6,
   ACCOUNT = 7,
   APPEARANCE = 8,
   BROWSING = 9,
   FONT_SIZE = 12,
   CACHE = 13,
+  /** 已退役入口：设置-通知已移除，仅保留消息-系统消息-通知设置。 */
   MESSAGE = 14,
   TAILS = 15,
   FORBIDDEN_FORUMS = 16,
@@ -48,6 +47,7 @@ export enum SettingsPane {
   NAVIGATION_LAYOUT = 38,
   /** 已退役中转分类。 */
   MATERIAL_EFFECTS = 39,
+  /** 已退役选项：旧版横滑图集已移除，统一采用新版图片容器。 */
   IMAGE_LAYOUT = 40,
   IMAGE_QUALITY_WIFI = 41,
   IMAGE_QUALITY_MOBILE = 42,
@@ -76,7 +76,11 @@ export enum SettingsPane {
   /** 通用页启动方式选项（直接进入 / 无缝衔接）。 */
   SPLASH_STYLE = 59,
   /** 隐私页私信权限选项。 */
-  PRIVACY_MESSAGE_WHO = 60
+  PRIVACY_MESSAGE_WHO = 60,
+  /** 阔直板信息流列数（双列 / 单列）。 */
+  SM_WIDE_COLUMNS = 61,
+  /** 外观二级子页：视觉主题选择（默认 / 敦煌纸境）。 */
+  VISUAL_THEME = 62
 }
 
 export enum SettingsEntryKind {
@@ -121,7 +125,6 @@ export interface SettingsState {
   fontLabel: string;
   appIconLabel?: string;
   forumDefaultTabLabel: string;
-  imageLayoutLabel?: string;
   signStrategyLabel?: string;
   splashStyleLabel?: string;
   hideStatusBar: boolean;
@@ -133,6 +136,7 @@ export interface SettingsState {
   voicePlayerStyleLabel?: string;
   superResolution: boolean;
   longImageMinimap?: boolean;
+  commentRiskWarning?: boolean;
   smartReach?: boolean;
   homeComposeSmartReach?: boolean;
   homeComposeVisible?: boolean;
@@ -141,12 +145,8 @@ export interface SettingsState {
   followRecentVisible?: boolean;
   imageMenuSmartReach?: boolean;
   imageMenuLongPress?: boolean;
-  forumTabsSmartReach?: boolean;
   forumSortSmartReach?: boolean;
-  forumTabsFloating?: boolean;
   forumTitlePillEnabled?: boolean;
-  forumTabsStyle?: number;
-  forumTabsStyleLabel?: string;
   motionEnabled?: boolean;
   motionSummaryLabel?: string;
   privacyMessageLabel?: string;
@@ -154,6 +154,8 @@ export interface SettingsState {
   privacyLikeLabel?: string;
   privacyReplyLabel?: string;
   feedCardStyleLabel?: string;
+  isSmWide?: boolean;
+  smWideColumnsLabel?: string;
   threadDetailStyleLabel?: string;
   cacheLabel: string;
 }
@@ -171,8 +173,8 @@ export interface SettingsSearchItem {
   targetPane: SettingsPane;
 }
 
-export const SETTINGS_APP_VERSION: string = '1.1.1';
-export const SETTINGS_VERSION_CODE: string = '2612002';
+export const SETTINGS_APP_VERSION: string = '1.2.0';
+export const SETTINGS_VERSION_CODE: string = '2612003';
 export const SETTINGS_TARGET_PLATFORM: string = 'HarmonyOS API 26';
 
 function paneEntry(key: string, label: string, value: string, pane: SettingsPane): SettingsEntry {
@@ -190,7 +192,7 @@ function switchEntry(key: string, label: string, checked: boolean, enabled: bool
   };
 }
 
-/** 设置首页：三卡十项，用卡片留白替代分组小标题，仅为核心状态项保留右侧摘要。 */
+/** 设置首页：三卡九项，用卡片留白替代分组小标题，仅为核心状态项保留右侧摘要。 */
 export function buildSettingsGroups(state: SettingsState): SettingsGroup[] {
   const appearanceValue: string = state.visualThemeLabel !== undefined && state.visualThemeLabel.trim().length > 0
     ? state.visualThemeLabel.trim()
@@ -210,7 +212,6 @@ export function buildSettingsGroups(state: SettingsState): SettingsGroup[] {
     {
       key: 'prefs_data', title: '', entries: [
         paneEntry('general', '通用', '', SettingsPane.GENERAL),
-        paneEntry('messages', '通知', '', SettingsPane.MESSAGE),
         paneEntry('permissions', '隐私', '', SettingsPane.PRIVACY_SETTINGS),
         paneEntry('cache_clean', '缓存', state.cacheLabel, SettingsPane.CACHE)
       ]
@@ -233,31 +234,35 @@ export function buildSettingsCategoryEntries(pane: SettingsPane, state: Settings
         ? state.immersiveMaterialLabel.trim()
         : `${state.materialLabel.trim()} · ${state.hdsMaterialLabel ?? '自动'}`;
       return [
+        paneEntry('visual_theme', '主题', state.visualThemeLabel ?? '默认', SettingsPane.VISUAL_THEME),
         paneEntry('app_icon', '应用图标', state.appIconLabel ?? '默认', SettingsPane.APP_ICON),
         paneEntry('immersive_material', '沉浸材质', materialSummary, SettingsPane.IMMERSIVE_MATERIAL)
       ];
     }
-    case SettingsPane.NAVIGATION_LAYOUT:
-      return [
+    case SettingsPane.NAVIGATION_LAYOUT: {
+      const entries: SettingsEntry[] = [
         paneEntry('home_top_nav_style', '首页顶栏', state.topNavLabel.trim(), SettingsPane.TOP_NAV),
         paneEntry('feed_card_style', '帖子列表', state.feedCardStyleLabel ?? '卡片', SettingsPane.FEED_CARD_STYLE),
-        paneEntry('thread_detail_style', '帖子页样式', state.threadDetailStyleLabel ?? '一楼一卡',
+        paneEntry('thread_detail_style', '帖子详情', state.threadDetailStyleLabel ?? '卡片',
           SettingsPane.THREAD_DETAIL_STYLE),
         paneEntry('action_bar_style', '帖子底栏', state.actionBarLabel.trim(), SettingsPane.ACTION_BAR),
-        paneEntry('forum_tabs_style', '吧页分区栏', state.forumTabsStyleLabel ?? '悬浮',
-          SettingsPane.FORUM_TABS_STYLE),
         switchEntry('hide_top_navigation', '顶栏', state.hideTopNavigation),
         switchEntry('hide_bottom_navigation', '底栏', state.hideBottomNavigation),
         switchEntry('hide_status_bar', '状态栏', state.hideStatusBar),
         switchEntry('forum_title_pill', '顶栏吧名胶囊', state.forumTitlePillEnabled ?? true),
         switchEntry('home_compose_visible', '首页发帖按钮', state.homeComposeVisible ?? true),
-        switchEntry('home_follow_tab_visible', '首页「关注」页签', state.homeFollowTabVisible ?? true),
+        switchEntry('home_follow_tab_visible', '首页关注频道', state.homeFollowTabVisible ?? true),
         switchEntry('forum_refresh_visible', '吧页刷新按钮', state.forumRefreshVisible ?? true),
-        switchEntry('follow_recent_visible', '我的足迹', state.followRecentVisible ?? true)
+        switchEntry('follow_recent_visible', '进吧页我的足迹', state.followRecentVisible ?? true)
       ];
+      if (state.isSmWide === true) {
+        entries.splice(2, 0,
+          paneEntry('sm_wide_columns', '帖子列数', state.smWideColumnsLabel ?? '双列', SettingsPane.SM_WIDE_COLUMNS));
+      }
+      return entries;
+    }
     case SettingsPane.BROWSING:
       return [
-        paneEntry('image_layout', '图片排布', state.imageLayoutLabel ?? '纵排', SettingsPane.IMAGE_LAYOUT),
         paneEntry('voice_player_style', '语音样式', state.voicePlayerStyleLabel ?? '进度条',
           SettingsPane.VOICE_PLAYER_STYLE),
         paneEntry('image_quality_wifi', 'Wi-Fi 画质', state.imageQualityWifiLabel ?? '原图',
@@ -265,25 +270,24 @@ export function buildSettingsCategoryEntries(pane: SettingsPane, state: Settings
         paneEntry('image_quality_mobile', '移动网络画质', state.imageQualityMobileLabel ?? '高清',
           SettingsPane.IMAGE_QUALITY_MOBILE),
         paneEntry('gif_autoplay', '动图自动播放', state.gifAutoPlayLabel ?? '仅 Wi-Fi', SettingsPane.GIF_AUTOPLAY),
-        paneEntry('image_menu', '操作菜单', state.imageMenuLongPress ? '长按呼出' : '常驻胶囊',
+        paneEntry('image_menu', '操作菜单', state.imageMenuLongPress ? '长按呼出' : '底部常驻',
           SettingsPane.IMAGE_MENU),
-        switchEntry('super_resolution', '超分按钮', state.superResolution),
-        switchEntry('long_image_minimap', '长图定位条', state.longImageMinimap ?? true)
+        switchEntry('super_resolution', '画质增强按钮', state.superResolution),
+        switchEntry('long_image_minimap', '长图导航条', state.longImageMinimap ?? true)
       ];
     case SettingsPane.GENERAL:
       return [
         switchEntry('smart_reach', '智感握姿', state.smartReach ?? true),
-        switchEntry('home_compose_smart_reach', '悬浮刷新按钮', state.homeComposeSmartReach ?? true,
-          state.smartReach ?? true),
-        switchEntry('forum_tabs_smart_reach', '吧页悬浮分区', state.forumTabsSmartReach ?? true,
+        switchEntry('home_compose_smart_reach', '首页发帖按钮', state.homeComposeSmartReach ?? true,
           state.smartReach ?? true),
         switchEntry('forum_sort_smart_reach', '吧页排序按钮', state.forumSortSmartReach ?? true,
           state.smartReach ?? true),
-        switchEntry('image_menu_smart_reach', '看图悬浮工具栏', state.imageMenuSmartReach ?? true,
+        switchEntry('image_menu_smart_reach', '看图工具栏', state.imageMenuSmartReach ?? true,
           state.smartReach ?? true),
         paneEntry('forum_default_tab', '进吧默认分区', state.forumDefaultTabLabel, SettingsPane.FORUM_DEFAULT_TAB),
         paneEntry('sign_settings', '签到方式', state.signStrategyLabel ?? '逐个签到', SettingsPane.SIGN_SETTINGS),
-        paneEntry('splash_style', '启动方式', state.splashStyleLabel ?? '无缝衔接', SettingsPane.SPLASH_STYLE),
+        paneEntry('splash_style', '启动方式', state.splashStyleLabel ?? '开屏过渡', SettingsPane.SPLASH_STYLE),
+        switchEntry('comment_risk_warning', '评论风险提示', state.commentRiskWarning ?? true),
         paneEntry('tieba_status', '贴吧发帖状态', '', SettingsPane.ACCOUNT_TIEBA_STATUS)
       ];
     case SettingsPane.PRIVACY_SETTINGS:
@@ -305,36 +309,35 @@ export function buildSettingsCategoryEntries(pane: SettingsPane, state: Settings
 /** 本机即时检索索引：每条均指向真实可达页面，支持中文名与口语同义词。 */
 const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
   { key: 'search_account', title: '账号与资料', section: '账号', keywords: '登录 退出 头像 昵称 切换 多账号 贴吧id uid', targetPane: SettingsPane.ACCOUNT },
-  { key: 'search_theme', title: '主题与色彩', section: '外观', keywords: '颜色 配色 皮肤 风格 鸿蒙蓝 敦煌纸境 雾松 烟紫 砂陶 晴空 莓果 橘光', targetPane: SettingsPane.APPEARANCE },
+  { key: 'search_theme', title: '主题', section: '外观', keywords: '主题 皮肤 风格 配色 默认 黑白彩 敦煌纸境', targetPane: SettingsPane.VISUAL_THEME },
   { key: 'search_dark_mode', title: '深色模式', section: '外观', keywords: '暗黑 夜间 浅色 深浅色 跟随系统', targetPane: SettingsPane.APPEARANCE },
   { key: 'search_font_size', title: '文字大小', section: '外观', keywords: '字号 字体 缩放 放大 缩小 阅读', targetPane: SettingsPane.APPEARANCE },
-  { key: 'search_forum_level', title: '等级标签', section: '外观', keywords: '吧等级 徽章 头衔 简约 经典 钻石 盾牌 胶囊', targetPane: SettingsPane.APPEARANCE },
+  { key: 'search_forum_level', title: '等级标签', section: '外观', keywords: '吧等级 个人等级 徽章 头衔 简约 经典 钻石 宝石 胶囊', targetPane: SettingsPane.APPEARANCE },
   { key: 'search_app_icon', title: '应用图标', section: '外观', keywords: '桌面 图标 换图标 墨绿 松青 蔚蓝', targetPane: SettingsPane.APP_ICON },
-  { key: 'search_material', title: '沉浸材质', section: '外观', keywords: '毛玻璃 液态 透明 玻璃 通透度 材质 厚度 超薄 常规 厚 材质等级 自动 精美 轻柔 流畅 光感', targetPane: SettingsPane.IMMERSIVE_MATERIAL },
-  { key: 'search_top_bar_blur', title: '顶栏模糊', section: '外观 · 沉浸材质', keywords: '毛玻璃 渐变模糊 均匀模糊 渐隐 模糊强度 灵敏度', targetPane: SettingsPane.IMMERSIVE_MATERIAL },
-  { key: 'search_top_nav', title: '首页顶栏', section: '布局', keywords: '导航栏 顶栏 杂志大字号 大标题下拉 居中微岛', targetPane: SettingsPane.NAVIGATION_LAYOUT },
-  { key: 'search_feed_card_style', title: '帖子列表', section: '布局', keywords: '卡片 通栏 列表 边距 分割线 信息流', targetPane: SettingsPane.NAVIGATION_LAYOUT },
-  { key: 'search_thread_detail_style', title: '帖子页样式', section: '布局', keywords: '帖子页 详情 卡片 一楼一卡 经典通栏 评论 楼中楼', targetPane: SettingsPane.NAVIGATION_LAYOUT },
-  { key: 'search_action_bar', title: '帖子底栏', section: '布局', keywords: '底部 操作栏 分离式 弹出式', targetPane: SettingsPane.NAVIGATION_LAYOUT },
-  { key: 'search_forum_tabs', title: '吧页分区栏', section: '布局', keywords: '分区 分类 经典 吸顶 胶囊 长胶囊 悬浮 页签', targetPane: SettingsPane.NAVIGATION_LAYOUT },
+  { key: 'search_material', title: '沉浸材质', section: '外观', keywords: '毛玻璃 液态 透明 玻璃 通透度 材质 厚度 轻薄 适中 厚重 超薄 常规 厚 材质等级 自动 极致 均衡 精美 轻柔 流畅 光感', targetPane: SettingsPane.IMMERSIVE_MATERIAL },
+  { key: 'search_top_bar_blur', title: '顶栏模糊', section: '外观 · 沉浸材质', keywords: '毛玻璃 通透渐变 沉浸渐变 标准渐变 均匀模糊 滑动渐显 始终模糊 渐隐范围 模糊强度 灵敏度', targetPane: SettingsPane.IMMERSIVE_MATERIAL },
+  { key: 'search_top_nav', title: '首页顶栏', section: '布局', keywords: '导航栏 顶栏 大字标题 下拉切换 居中胶囊 杂志大字号 大标题下拉 居中微岛', targetPane: SettingsPane.NAVIGATION_LAYOUT },
+  { key: 'search_feed_card_style', title: '帖子列表', section: '布局', keywords: '卡片 平铺 通栏 列表 边距 分割线 信息流', targetPane: SettingsPane.NAVIGATION_LAYOUT },
+  { key: 'search_sm_wide_columns', title: '帖子列数', section: '布局', keywords: '双列 单列 分栏 阔直板 信息流 列数', targetPane: SettingsPane.NAVIGATION_LAYOUT },
+  { key: 'search_thread_detail_style', title: '帖子详情', section: '布局', keywords: '帖子页 帖子页样式 详情 卡片 平铺 通栏 一楼一卡 经典通栏 评论 楼中楼', targetPane: SettingsPane.NAVIGATION_LAYOUT },
+  { key: 'search_action_bar', title: '帖子底栏', section: '布局', keywords: '底部 操作栏 沉浸底栏 悬浮展开 弹出式', targetPane: SettingsPane.NAVIGATION_LAYOUT },
   { key: 'search_home_hide', title: '滑动隐藏', section: '布局', keywords: '状态栏 顶栏 底栏 顶部栏 底部栏 沉浸 滚动隐藏 自动隐藏', targetPane: SettingsPane.NAVIGATION_LAYOUT },
   { key: 'search_forum_title_pill', title: '顶栏吧名胶囊', section: '布局', keywords: '吧名 胶囊 顶栏 帖子页 吧页 标题', targetPane: SettingsPane.NAVIGATION_LAYOUT },
   { key: 'search_home_compose', title: '首页发帖按钮', section: '布局', keywords: '悬浮按钮 发帖 隐藏 按钮', targetPane: SettingsPane.NAVIGATION_LAYOUT },
+  { key: 'search_home_follow_tab', title: '首页关注频道', section: '布局', keywords: '首页 关注 页签 频道 标签 隐藏', targetPane: SettingsPane.NAVIGATION_LAYOUT },
   { key: 'search_forum_refresh', title: '吧页刷新按钮', section: '布局', keywords: '悬浮按钮 刷新 吧页 隐藏 按钮', targetPane: SettingsPane.NAVIGATION_LAYOUT },
-  { key: 'search_follow_recent', title: '我的足迹', section: '布局', keywords: '进吧 足迹 最近逛的吧 隐藏 历史', targetPane: SettingsPane.NAVIGATION_LAYOUT },
-  { key: 'search_image_layout', title: '图片排布', section: '媒体', keywords: '纵排 横滑图集 帖子 配图', targetPane: SettingsPane.BROWSING },
+  { key: 'search_follow_recent', title: '进吧页我的足迹', section: '布局', keywords: '进吧 足迹 我的足迹 最近逛的吧 隐藏 历史', targetPane: SettingsPane.NAVIGATION_LAYOUT },
   { key: 'search_voice_style', title: '语音样式', section: '媒体', keywords: '语音 音频 进度条 声波 气泡', targetPane: SettingsPane.BROWSING },
-  { key: 'search_image_quality', title: '画质与播放', section: '媒体', keywords: 'wifi 移动网络 画质 原图 高清 省流 不自动加载', targetPane: SettingsPane.BROWSING },
+  { key: 'search_image_quality', title: '画质与播放', section: '媒体', keywords: 'wifi 移动网络 移动数据 画质 原图 高清 省流 不自动加载', targetPane: SettingsPane.BROWSING },
   { key: 'search_gif', title: '动图自动播放', section: '媒体', keywords: 'gif 表情 动画 流量', targetPane: SettingsPane.BROWSING },
-  { key: 'search_image_viewer', title: '全屏看图', section: '媒体', keywords: '操作菜单 常驻胶囊 长按呼出 超分按钮 长图定位条 鹰眼', targetPane: SettingsPane.BROWSING },
-  { key: 'search_motion', title: '动效', section: '动效', keywords: '动画 动效模式 完整 简约 关闭 弹簧手感 柔顺 轻快 减弱动态 共享元素转场 触控光效 触感反馈 震动', targetPane: SettingsPane.MOTION },
-  { key: 'search_smart_reach', title: '智感握姿', section: '通用', keywords: '单手 左手 右手 跟随握姿 悬浮刷新按钮 吧页悬浮分区 看图悬浮工具栏', targetPane: SettingsPane.GENERAL },
+  { key: 'search_image_viewer', title: '全屏看图', section: '媒体', keywords: '操作菜单 底部常驻 常驻胶囊 长按呼出 画质增强按钮 超分按钮 长图导航条 长图定位条 鹰眼', targetPane: SettingsPane.BROWSING },
+  { key: 'search_motion', title: '动效', section: '动效', keywords: '动画 动效模式 完整 简约 关闭 弹簧手感 手感风格 回弹阻尼 柔顺 轻快 减弱动态 一镜到底转场 共享元素转场 触控光效 触感反馈 震动', targetPane: SettingsPane.MOTION },
+  { key: 'search_smart_reach', title: '智感握姿', section: '通用', keywords: '单手 左手 右手 跟随握姿 首页发帖按钮 悬浮刷新按钮 吧页排序按钮 看图工具栏 看图悬浮工具栏', targetPane: SettingsPane.GENERAL },
   { key: 'search_default_tab', title: '进吧默认分区', section: '通用', keywords: '热门 最新 默认 看帖 排序 分区', targetPane: SettingsPane.GENERAL },
   { key: 'search_sign', title: '签到方式', section: '通用', keywords: '签到方案 一键签到 逐个 官方 混合', targetPane: SettingsPane.GENERAL },
-  { key: 'search_splash', title: '启动方式', section: '通用', keywords: '开屏 启动 直接进入 无缝衔接', targetPane: SettingsPane.GENERAL },
+  { key: 'search_splash', title: '启动方式', section: '通用', keywords: '开屏 启动 直接进入 开屏过渡 无缝衔接', targetPane: SettingsPane.GENERAL },
+  { key: 'search_comment_risk_warning', title: '评论风险提示', section: '通用', keywords: '评论 提醒 风险 弹窗 风控 不再提示 回复', targetPane: SettingsPane.GENERAL },
   { key: 'search_tieba_status', title: '贴吧发帖状态', section: '通用', keywords: '水印 图片水印 小尾巴 吧务 身份 标记', targetPane: SettingsPane.ACCOUNT_TIEBA_STATUS },
-  { key: 'search_message', title: '通知', section: '通知', keywords: '好友私信提醒 官方账号消息提醒 通知 提醒', targetPane: SettingsPane.MESSAGE },
-  { key: 'search_official_msg', title: '官方账号消息提醒', section: '通知', keywords: '官方 通知 公告', targetPane: SettingsPane.OFFICIAL_MESSAGES },
   { key: 'search_forbidden', title: '屏蔽吧', section: '隐私', keywords: '不感兴趣 屏蔽 贴吧', targetPane: SettingsPane.FORBIDDEN_FORUMS },
   { key: 'search_blacklist', title: '黑名单', section: '隐私', keywords: '拉黑 屏蔽用户 禁评 禁私信', targetPane: SettingsPane.BLOCK_MANAGE },
   { key: 'search_privacy_who', title: '互动权限与主页可见性', section: '隐私', keywords: '私信权限 评论权限 关注 粉丝 关注的吧 隐私', targetPane: SettingsPane.PRIVACY_SETTINGS },
@@ -417,11 +420,9 @@ export function settingsPaneTitle(pane: SettingsPane): string {
     case SettingsPane.FEED_CARD_STYLE:
       return '帖子列表';
     case SettingsPane.THREAD_DETAIL_STYLE:
-      return '帖子页样式';
+      return '帖子详情';
     case SettingsPane.TOP_NAV:
       return '首页顶栏';
-    case SettingsPane.FORUM_TABS_STYLE:
-      return '吧页分区栏';
     case SettingsPane.IMAGE_MENU:
       return '操作菜单';
     case SettingsPane.IMAGE_LAYOUT:
@@ -454,6 +455,8 @@ export function settingsPaneTitle(pane: SettingsPane): string {
       return '贴吧发帖状态';
     case SettingsPane.APPEARANCE:
       return '外观';
+    case SettingsPane.VISUAL_THEME:
+      return '主题';
     case SettingsPane.BROWSING:
       return '媒体';
     case SettingsPane.GENERAL:
@@ -523,6 +526,7 @@ export function settingsPaneTitle(pane: SettingsPane): string {
 /** 内容页和选项菜单的逻辑父页；全站常规设置控制在两层以内，仅「外观 → 沉浸材质」收拢为三层。 */
 export function settingsParentPane(pane: SettingsPane): SettingsPane {
   switch (pane) {
+    case SettingsPane.VISUAL_THEME:
     case SettingsPane.APP_ICON:
     case SettingsPane.DARK_MODE:
     case SettingsPane.FONT_SIZE:
@@ -534,13 +538,11 @@ export function settingsParentPane(pane: SettingsPane): SettingsPane {
     case SettingsPane.TOP_BAR_BLUR:
       return SettingsPane.IMMERSIVE_MATERIAL;
     case SettingsPane.TOP_NAV:
-    case SettingsPane.FORUM_TABS_STYLE:
     case SettingsPane.ACTION_BAR:
     case SettingsPane.FEED_CARD_STYLE:
     case SettingsPane.THREAD_DETAIL_STYLE:
       return SettingsPane.NAVIGATION_LAYOUT;
     case SettingsPane.IMAGE_MENU:
-    case SettingsPane.IMAGE_LAYOUT:
     case SettingsPane.IMAGE_QUALITY_WIFI:
     case SettingsPane.IMAGE_QUALITY_MOBILE:
     case SettingsPane.GIF_AUTOPLAY:
@@ -554,8 +556,6 @@ export function settingsParentPane(pane: SettingsPane): SettingsPane {
     case SettingsPane.TAILS:
     case SettingsPane.PRIVACY_MARKS:
       return SettingsPane.GENERAL;
-    case SettingsPane.OFFICIAL_MESSAGES:
-      return SettingsPane.MESSAGE;
     case SettingsPane.FORBIDDEN_FORUMS:
     case SettingsPane.BLOCK_MANAGE:
     case SettingsPane.HIDDEN_THREADS:
@@ -591,13 +591,11 @@ export function settingsPanePresentation(pane: SettingsPane): SettingsPanePresen
     case SettingsPane.FEED_CARD_STYLE:
     case SettingsPane.THREAD_DETAIL_STYLE:
     case SettingsPane.TOP_NAV:
-    case SettingsPane.FORUM_TABS_STYLE:
     case SettingsPane.DARK_MODE:
     case SettingsPane.FONT_SIZE:
     case SettingsPane.FORUM_LEVEL:
     case SettingsPane.IMAGE_MENU:
     case SettingsPane.FORUM_DEFAULT_TAB:
-    case SettingsPane.IMAGE_LAYOUT:
     case SettingsPane.IMAGE_QUALITY_WIFI:
     case SettingsPane.IMAGE_QUALITY_MOBILE:
     case SettingsPane.GIF_AUTOPLAY:
@@ -609,6 +607,7 @@ export function settingsPanePresentation(pane: SettingsPane): SettingsPanePresen
     case SettingsPane.PRIVACY_LIKED_FORUMS:
     case SettingsPane.PRIVACY_REPLY_WHO:
       return SettingsPanePresentation.POPUP;
+    case SettingsPane.VISUAL_THEME:
     case SettingsPane.IMMERSIVE_MATERIAL:
     case SettingsPane.GENERAL:
     case SettingsPane.MOTION:
@@ -656,12 +655,9 @@ export function aboutItems(): SettingsAboutItem[] {
 
 export function aboutNotes(): string[] {
   return [
-    '设备标识：应用在本机生成并保存匿名设备标识，用于构造贴吧客户端请求；请求中的设备信息会发送至贴吧服务端。',
-    '登录凭据：手动登录得到的 BDUSS 与写操作令牌（tbs）只保存在本机系统级安全存储'
-      + '（Asset Store Kit）中，不写入应用配置文件、不打印到日志、不上传任何第三方。'
-      + '退出登录会清除这些凭据，但不会重置上面的匿名设备标识。',
-    '浏览历史：访问过的帖子与直接进入的吧页会作为足迹保存在本机，供「浏览历史」页面与进吧页「我的足迹」展示。'
-      + '浏览使用贴吧接口；登录后才可能发出点赞等写请求。'
+    '设备标识：应用会在本机生成匿名设备标识，用于正常请求贴吧服务。',
+    '登录凭据：登录信息仅保存于本机系统安全存储中，不写入配置文件、不记录日志，也不上传第三方；退出登录后即清除。',
+    '浏览记录：访问过的帖子与贴吧仅保存在本机，用于「浏览历史」与进吧页「我的足迹」。'
   ];
 }
 

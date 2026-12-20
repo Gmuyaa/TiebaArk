@@ -8,6 +8,9 @@ import { FrameCallback, promptAction } from '@kit.ArkUI';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { visualThemeLabel } from '../common/appearance/VisualTheme';
 import { ALL_FEED_CARD_STYLES, FeedCardStyle, feedCardStyleLabel } from '../common/appearance/FeedCardStyle';
+import {
+  ALL_SM_WIDE_COLUMNS, SM_WIDE_COLUMNS_DUAL, smWideColumnsLabel, smWideColumnsStore
+} from '../common/appearance/SmWideColumnsStore';
 import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
 import {
   ALL_THREAD_DETAIL_STYLES, ThreadDetailStyle, threadDetailStyleLabel
@@ -53,7 +56,6 @@ import {
   ALL_SPLASH_STYLES, SplashAnimationStyle, splashAnimationStore, splashStyleLabel
 } from '../common/appearance/SplashAnimationStore';
 import { ALL_HDS_LEVELS, hdsLevelLabel } from '../common/material/MaterialStrength';
-import { MessageSettingsPane } from '../components/MessageSettingsPane';
 import { OfficialMessagesPane } from '../components/OfficialMessagesPane';
 import { TailsPane } from '../components/TailsPane';
 import { ForbiddenForumsPane } from '../components/ForbiddenForumsPane';
@@ -80,14 +82,13 @@ import {
   ALL_GIF_AUTO_PLAYS, ALL_IMAGE_QUALITIES, GifAutoPlay, ImageQuality,
   gifAutoPlayLabel, imageQualityLabel
 } from '../model/ImageLoadPolicy';
-import { imageLayoutStore } from '../common/appearance/ImageLayoutStore';
-import { ImageLayoutMode, imageLayoutLabel } from '../model/ImageLayout';
 import { voicePlayerStyleStore } from '../common/appearance/VoicePlayerStyleStore';
 import { ALL_VOICE_PLAYER_STYLES, VoicePlayerStyle, voicePlayerStyleLabel } from '../model/VoicePlayerStyle';
 import { superResolutionStore } from '../common/appearance/SuperResolutionStore';
 import { longImageMinimapStore } from '../common/appearance/LongImageMinimapStore';
+import { commentRiskWarningStore } from '../utils/CommentRiskWarningStore';
 import { followLayoutStore } from '../common/appearance/FollowLayoutStore';
-import { smartReachStore, SmartReachStore, ForumTabsStyle } from '../common/appearance/SmartReachStore';
+import { smartReachStore, SmartReachStore } from '../common/appearance/SmartReachStore';
 import { signStrategyStore } from '../common/appearance/SignStrategyStore';
 import {
   CachePhase, cachePhaseAmountLabel, cachePhaseCanClear, cacheResultLines
@@ -115,9 +116,10 @@ import {
 } from '../components/SettingsAboutPanes';
 import { GITHUB_ISSUES_URL, GITHUB_REPO_URL, SupportGroup, ThirdPartyLibrary } from '../model/AboutInfo';
 import {
-  SettingsAppearanceStage, SettingsBrowsingStage, SettingsFontSizeSheet, SettingsInlineFontSizeCard,
-  SettingsLayoutStage, SettingsStickyStageHost, SettingsThemeSwatchCard, SettingsVoiceStylePreview
+  SettingsAppearanceStage, SettingsFontSizeSheet, SettingsInlineFontSizeCard,
+  SettingsLayoutStage, SettingsStickyStageHost, SettingsVoiceStylePreview
 } from '../components/SettingsPreviewPanes';
+import { SettingsThemeEntryRow, ThemeGalleryPane } from '../components/ThemeGalleryPane';
 import { SettingsAccountCard } from '../components/SettingsAccountCard';
 import { resetNavigationLayoutDefaults } from '../components/SettingsLayoutPresetCard';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
@@ -138,19 +140,6 @@ import {
 
 const PANE_ENTRY_DISTANCE: number = 18;
 const PANE_ENTRY_DURATION: number = 180;
-const ALL_FORUM_TABS_STYLES: ForumTabsStyle[] = [
-  ForumTabsStyle.STICKY,
-  ForumTabsStyle.CAPSULE,
-  ForumTabsStyle.BAR_CAPSULE,
-  ForumTabsStyle.FLOATING,
-  ForumTabsStyle.BOTTOM_GLASS
-];
-const FORUM_TABS_STYLE_LABELS: string[] = ['经典', '胶囊', '长胶囊', '悬浮', '底栏玻璃'];
-
-function forumTabsStyleLabel(style: ForumTabsStyle): string {
-  const idx: number = ALL_FORUM_TABS_STYLES.indexOf(style);
-  return idx >= 0 ? FORUM_TABS_STYLE_LABELS[idx] : '悬浮';
-}
 const SIGN_STRATEGY_LABELS: string[] = ['逐个签到', '官方签到', '混合签到'];
 const DARK_MODE_SEGMENT_LABELS: string[] = ['跟随系统', '浅色', '深色'];
 
@@ -321,13 +310,14 @@ struct SettingsPage {
       topBarBlurLabel: topBarBlurSummary(topBarBlurStore.snapshot()),
       actionBarLabel: actionBarStyleLabel(threadActionBarStore.style),
       feedCardStyleLabel: feedCardStyleLabel(feedCardStyleStore.style),
+      isSmWide: windowBreakpoint.isSmWide,
+      smWideColumnsLabel: smWideColumnsLabel(smWideColumnsStore.columns),
       threadDetailStyleLabel: threadDetailStyleLabel(threadDetailStyleStore.style),
       topNavLabel: homeTopNavStyleLabel(homeTopNavStore.style),
       darkModeLabel: themeModeLabel(themeModeStore.pref),
       fontLabel: fontSizeLabel(fontScaleStore.pref),
       appIconLabel: appIconLabel(appIconStore.currentName),
       forumDefaultTabLabel: forumDefaultTabLabel(forumDefaultTabStore.value),
-      imageLayoutLabel: imageLayoutLabel(imageLayoutStore.mode),
       signStrategyLabel: this.signStrategyLabel(),
       splashStyleLabel: splashStyleLabel(splashAnimationStore.style),
       hideStatusBar: homeNavigationHideStore.hideStatusBar,
@@ -339,6 +329,7 @@ struct SettingsPage {
       voicePlayerStyleLabel: voicePlayerStyleLabel(voicePlayerStyleStore.style),
       superResolution: superResolutionStore.enabled,
       longImageMinimap: longImageMinimapStore.enabled,
+      commentRiskWarning: commentRiskWarningStore.enabled,
       smartReach: this.smartReach.enabled,
       homeComposeSmartReach: this.smartReach.homeComposeEnabled,
       homeComposeVisible: this.smartReach.homeComposeVisible,
@@ -347,12 +338,8 @@ struct SettingsPage {
       followRecentVisible: followLayoutStore.showRecentForums,
       imageMenuSmartReach: this.smartReach.imageMenuEnabled,
       imageMenuLongPress: this.smartReach.imageMenuLongPress,
-      forumTabsSmartReach: this.smartReach.forumTabsEnabled,
       forumSortSmartReach: this.smartReach.forumSortEnabled,
       forumTitlePillEnabled: this.smartReach.forumTitlePillEnabled,
-      forumTabsStyle: this.smartReach.forumTabsStyle,
-      forumTabsStyleLabel: forumTabsStyleLabel(this.smartReach.forumTabsStyle),
-      forumTabsFloating: this.smartReach.forumTabsFloating,
       motionEnabled: !motionStore.isOff(),
       motionSummaryLabel: motionStore.summaryLabel(),
       privacyMessageLabel: this.messageMaskDisplayValue(),
@@ -494,8 +481,7 @@ struct SettingsPage {
 
   private hasStickyStage(): boolean {
     return this.pane === SettingsPane.APPEARANCE
-      || this.pane === SettingsPane.NAVIGATION_LAYOUT
-      || this.pane === SettingsPane.BROWSING;
+      || this.pane === SettingsPane.NAVIGATION_LAYOUT;
   }
 
   private topBarBlurRadius(): number {
@@ -610,11 +596,10 @@ struct SettingsPage {
       case SettingsPane.TOP_NAV:
       case SettingsPane.ACTION_BAR:
       case SettingsPane.FEED_CARD_STYLE:
+      case SettingsPane.SM_WIDE_COLUMNS:
       case SettingsPane.THREAD_DETAIL_STYLE:
-      case SettingsPane.FORUM_TABS_STYLE:
       case SettingsPane.HDS_MATERIAL:
       case SettingsPane.FORUM_DEFAULT_TAB:
-      case SettingsPane.IMAGE_LAYOUT:
       case SettingsPane.VOICE_PLAYER_STYLE:
       case SettingsPane.SIGN_SETTINGS:
       case SettingsPane.SPLASH_STYLE:
@@ -632,6 +617,7 @@ struct SettingsPage {
       || pane === SettingsPane.TOP_NAV
       || pane === SettingsPane.ACTION_BAR
       || pane === SettingsPane.FEED_CARD_STYLE
+      || pane === SettingsPane.SM_WIDE_COLUMNS
       || pane === SettingsPane.THREAD_DETAIL_STYLE;
   }
 
@@ -668,20 +654,11 @@ struct SettingsPage {
     if (pane === SettingsPane.FORUM_LEVEL) {
       return buildOptions(['简约', '经典'], forumLevelStore.style, 'forum_level');
     }
-    if (pane === SettingsPane.FORUM_TABS_STYLE) {
-      const currentIndex: number = ALL_FORUM_TABS_STYLES.indexOf(this.smartReach.forumTabsStyle);
-      const disabled: number[] = this.smartReach.forumTitlePillEnabled ? [0] : [];
-      return buildOptions(FORUM_TABS_STYLE_LABELS, currentIndex, 'forum_tabs_style', disabled);
-    }
     if (pane === SettingsPane.IMAGE_MENU) {
-      return buildOptions(['常驻胶囊', '长按呼出'], this.smartReach.imageMenuLongPress ? 1 : 0, 'image_menu');
+      return buildOptions(['底部常驻', '长按呼出'], this.smartReach.imageMenuLongPress ? 1 : 0, 'image_menu');
     }
     if (pane === SettingsPane.FORUM_DEFAULT_TAB) {
       return buildOptions(['热门', '最新'], forumDefaultTabStore.value, 'forum_default_tab');
-    }
-    if (pane === SettingsPane.IMAGE_LAYOUT) {
-      return buildOptions([imageLayoutLabel(ImageLayoutMode.MODERN), imageLayoutLabel(ImageLayoutMode.CLASSIC)],
-        imageLayoutStore.mode, 'image_layout');
     }
     if (pane === SettingsPane.IMAGE_QUALITY_WIFI) {
       return buildOptions(ALL_IMAGE_QUALITIES.map((q: ImageQuality): string => imageQualityLabel(q)),
@@ -731,9 +708,13 @@ struct SettingsPage {
         ALL_ACTION_BAR_STYLES.indexOf(threadActionBarStore.style), 'actionbar');
     }
     if (pane === SettingsPane.FEED_CARD_STYLE) {
-      return buildOptions(['卡片', '通栏'],
+      return buildOptions(['卡片', '平铺'],
         ALL_FEED_CARD_STYLES.indexOf(feedCardStyleStore.style) >= 0 ? ALL_FEED_CARD_STYLES.indexOf(feedCardStyleStore.style) : 0,
         'feedcardstyle');
+    }
+    if (pane === SettingsPane.SM_WIDE_COLUMNS) {
+      const idx: number = ALL_SM_WIDE_COLUMNS.indexOf(smWideColumnsStore.columns);
+      return buildOptions(['双列', '单列'], idx >= 0 ? idx : 0, 'smwidecolumns');
     }
     if (pane === SettingsPane.THREAD_DETAIL_STYLE) {
       return buildOptions(
@@ -778,12 +759,6 @@ struct SettingsPage {
         .catch((error: Error) => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
       this.closePopup(); return;
     }
-    if (pane === SettingsPane.IMAGE_LAYOUT) {
-      if (index !== ImageLayoutMode.MODERN && index !== ImageLayoutMode.CLASSIC) { return; }
-      void imageLayoutStore.setMode(index as ImageLayoutMode,
-        this.getUIContext().getHostContext() as common.UIAbilityContext);
-      this.closePopup(); return;
-    }
     if (pane === SettingsPane.IMAGE_QUALITY_WIFI) {
       if (index < 0 || index >= ALL_IMAGE_QUALITIES.length) { return; }
       void imageLoadStore.setWifi(ALL_IMAGE_QUALITIES[index],
@@ -825,16 +800,6 @@ struct SettingsPage {
       void this.applyAccountPrivacy(field, nextValue);
       return;
     }
-    if (pane === SettingsPane.FORUM_TABS_STYLE) {
-      if (index < 0 || index >= ALL_FORUM_TABS_STYLES.length) { return; }
-      const targetStyle: ForumTabsStyle = ALL_FORUM_TABS_STYLES[index];
-      if (this.smartReach.forumTitlePillEnabled && targetStyle === ForumTabsStyle.STICKY) { return; }
-      this.layoutPreviewScene = 1;
-      void this.smartReach.setForumTabsStyle(targetStyle,
-        this.getUIContext().getHostContext() as common.UIAbilityContext)
-        .catch((error: Error): void => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
-      this.closePopup(); return;
-    }
     if (pane === SettingsPane.IMAGE_MENU) {
       if (index !== 0 && index !== 1) { return; }
       this.smartReach.setImageMenuLongPress(index === 1, this.getUIContext().getHostContext() as common.UIAbilityContext)
@@ -853,6 +818,13 @@ struct SettingsPage {
       if (index < 0 || index >= ALL_FEED_CARD_STYLES.length) { return; }
       this.layoutPreviewScene = 0;
       void feedCardStyleStore.setStyle(ALL_FEED_CARD_STYLES[index] ?? FeedCardStyle.GROUPED_CARD,
+        this.getUIContext().getHostContext() as common.UIAbilityContext);
+      this.closePopup(); return;
+    }
+    if (pane === SettingsPane.SM_WIDE_COLUMNS) {
+      if (index < 0 || index >= ALL_SM_WIDE_COLUMNS.length) { return; }
+      this.layoutPreviewScene = 0;
+      void smWideColumnsStore.setColumns(ALL_SM_WIDE_COLUMNS[index] ?? SM_WIDE_COLUMNS_DUAL,
         this.getUIContext().getHostContext() as common.UIAbilityContext);
       this.closePopup(); return;
     }
@@ -960,11 +932,6 @@ struct SettingsPage {
       void followLayoutStore.setShowRecentForums(checked, context);
       return;
     }
-    if (entry.action === 'forum_tabs_smart_reach') {
-      this.smartReach.setForumTabsEnabled(checked, context)
-        .catch((error: Error): void => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
-      return;
-    }
     if (entry.action === 'forum_sort_smart_reach') {
       this.smartReach.setForumSortEnabled(checked, context)
         .catch((error: Error): void => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
@@ -986,6 +953,10 @@ struct SettingsPage {
     }
     if (entry.action === 'long_image_minimap') {
       this.setLongImageMinimap(checked);
+      return;
+    }
+    if (entry.action === 'comment_risk_warning') {
+      void commentRiskWarningStore.setEnabled(checked, context);
       return;
     }
     if (entry.action === 'hide_status_bar') {
@@ -1072,8 +1043,7 @@ struct SettingsPage {
     try {
       const answer: promptAction.ShowDialogSuccessResponse = await this.getUIContext().getPromptAction().showDialog({
         title: '清理缓存',
-        message: '将清理图片、导出临时文件及其他应用文件缓存，并停止当前音视频播放。'
-          + '不会退出登录，不删除设置、浏览历史和已保存到相册的图片。缓存可在使用时重新生成。',
+        message: '将清理图片与临时文件缓存，并暂停当前音视频播放。不会影响登录状态、应用设置、浏览历史及已保存的图片。',
         buttons: [
           { text: '取消', color: AppTheme.TEXT_SUB },
           { text: '清理', color: AppTheme.ACCENT_DARK }
@@ -1123,6 +1093,7 @@ struct SettingsPage {
       marginTop: SettingsLayout.GROUP_GAP,
       content: (): void => { this.CacheCardRows(); }
     })
+    SettingsFooter({ text: '应用缓存总计包含系统托管缓存，实际可清理空间以本应用文件缓存为准。' })
     this.CacheResultNotes()
   }
 
@@ -1133,7 +1104,7 @@ struct SettingsPage {
         .fontSize(28)
         .fontWeight(FontWeight.Bold)
         .fontColor(AppTheme.TEXT_MAIN)
-      Text('可清理的应用缓存')
+      Text('可清理缓存')
         .fontSize(SettingsLayout.SUB_SIZE)
         .fontColor(AppTheme.NOTE_TEXT)
     }
@@ -1145,20 +1116,20 @@ struct SettingsPage {
   @Builder
   CacheCardRows() {
     SettingsInfoRow({
-      label: '系统统计缓存总量',
+      label: '应用缓存总计',
       value: this.cacheStats.label(),
       showDivider: true
     })
     if (this.cacheStats.failed) {
       SettingsStatusLine({
         kind: SettingsStatusKind.ERROR,
-        message: '无法读取系统缓存总量',
+        message: '无法读取应用缓存总计',
         retryLabel: '重试',
         onRetry: (): void => { this.refreshCacheStats(); }
       })
     }
     SettingsInfoRow({
-      label: '可清理的缓存文件',
+      label: '可清理文件',
       value: cachePhaseAmountLabel(this.cacheStats.phase, this.cacheStats.measure),
       showDivider: this.cacheStats.phase !== CachePhase.READ_FAIL && this.cacheStats.phase !== CachePhase.EMPTY
         && this.cacheStats.phase !== CachePhase.STATTING
@@ -1225,10 +1196,6 @@ struct SettingsPage {
                   } else if (this.pane === SettingsPane.NAVIGATION_LAYOUT) {
                     SettingsStickyStageHost({
                       stage: (): void => { this.HomeTopNavPreview(); }
-                    })
-                  } else if (this.pane === SettingsPane.BROWSING) {
-                    SettingsStickyStageHost({
-                      stage: (): void => { this.StickyBrowsingStage(); }
                     })
                   }
                 }
@@ -1429,7 +1396,8 @@ struct SettingsPage {
       if (h > 0) { this.viewportHeight = h; }
     })
     .bindSheet(this.fontSheetOpen, this.FontSizeSheet(), {
-      height: 180,
+      preferType: windowBreakpoint.sheetType(),
+      height: windowBreakpoint.sheetHeight(180),
       dragBar: true,
       showClose: false,
       backgroundColor: AppTheme.BG,
@@ -1451,7 +1419,6 @@ struct SettingsPage {
       case 'browsing': return $r('sys.symbol.picture');
       case 'motion': return $r('sys.symbol.wand_and_stars_fill');
       case 'general': return $r('sys.symbol.gearshape_fill');
-      case 'messages': return $r('sys.symbol.bell');
       case 'permissions': return $r('sys.symbol.checkmark_shield');
       case 'cache_clean': return $r('sys.symbol.trash_fill');
       case 'feedback': return $r('sys.symbol.paperplane_right_fill');
@@ -1467,7 +1434,6 @@ struct SettingsPage {
       case 'browsing': return '#3AB8B4';
       case 'motion': return '#F29D4B';
       case 'general': return '#6E7F9B';
-      case 'messages': return '#F07167';
       case 'permissions': return '#4CB97F';
       case 'cache_clean': return '#7E8FA6';
       case 'feedback': return '#57A8E8';
@@ -1483,7 +1449,6 @@ struct SettingsPage {
       case 'browsing': return '#269B97';
       case 'motion': return '#DD822E';
       case 'general': return '#556682';
-      case 'messages': return '#DC564D';
       case 'permissions': return '#349D66';
       case 'cache_clean': return '#63748C';
       case 'feedback': return '#3B8CD0';
@@ -1669,10 +1634,6 @@ struct SettingsPage {
       this.SaveErrorLine(followLayoutStore.saveError, '重试保存',
         (context: common.UIAbilityContext): void => { void followLayoutStore.retrySave(context); });
     } else if (this.pane === SettingsPane.BROWSING) {
-      this.SaveErrorLine(imageLayoutStore.loadError, '重新读取',
-        (context: common.UIAbilityContext): void => { void imageLayoutStore.load(context); });
-      this.SaveErrorLine(imageLayoutStore.saveError, '重试保存',
-        (context: common.UIAbilityContext): void => { void imageLayoutStore.retrySave(context); });
       this.SaveErrorLine(imageLoadStore.saveError, '重试保存',
         (context: common.UIAbilityContext): void => { void imageLoadStore.retrySave(context); });
       this.SaveErrorLine(voicePlayerStyleStore.loadError, '重新读取',
@@ -1686,6 +1647,8 @@ struct SettingsPage {
     } else if (this.pane === SettingsPane.GENERAL) {
       this.SaveErrorLine(splashAnimationStore.saveError, '重试保存',
         (context: common.UIAbilityContext): void => { splashAnimationStore.retrySave(context); });
+      this.SaveErrorLine(commentRiskWarningStore.saveError, '重试保存',
+        (context: common.UIAbilityContext): void => { void commentRiskWarningStore.retrySave(context); });
     }
   }
 
@@ -1705,10 +1668,6 @@ struct SettingsPage {
       this.PrivacyPane()
     } else if (this.pane === SettingsPane.MOTION) {
       MotionSettingsPane()
-    } else if (this.pane === SettingsPane.MESSAGE) {
-      MessageSettingsPane({
-        onOpenOfficial: (): void => { this.navigateTo(SettingsPane.OFFICIAL_MESSAGES); }
-      })
     } else if (this.pane === SettingsPane.OFFICIAL_MESSAGES) {
       OfficialMessagesPane()
     } else if (this.pane === SettingsPane.TAILS) {
@@ -1723,6 +1682,8 @@ struct SettingsPage {
       AppPermissionsPane({ refreshSeq: this.paneRefreshSeq })
     } else if (this.pane === SettingsPane.APPEARANCE) {
       this.AppearancePane()
+    } else if (this.pane === SettingsPane.VISUAL_THEME) {
+      ThemeGalleryPane()
     } else if (this.pane === SettingsPane.APP_ICON) {
       AppIconPane()
     } else if (this.pane === SettingsPane.CACHE) {
@@ -1786,7 +1747,11 @@ struct SettingsPage {
 
   @Builder
   AppearanceThemeCardRows() {
-    SettingsThemeSwatchCard()
+    SettingsThemeEntryRow({
+      onTap: (): void => {
+        this.navigateTo(SettingsPane.VISUAL_THEME);
+      }
+    })
     Divider()
       .color(AppTheme.DIVIDER)
       .strokeWidth(0.5)
@@ -1806,7 +1771,7 @@ struct SettingsPage {
 
   @Builder
   AppearancePane() {
-    SettingsGroupTitle({ title: '主题与色彩', first: true })
+    SettingsGroupTitle({ title: '主题与显示', first: true })
     SettingsCard({
       marginTop: 0,
       content: (): void => { this.AppearanceThemeCardRows(); }
@@ -1896,7 +1861,7 @@ struct SettingsPage {
           .fontSize(18)
           .fontWeight(FontWeight.Bold)
           .fontColor(AppTheme.TEXT_MAIN)
-        Text('登录后可同步关注、发帖与互动')
+        Text('登录后可发帖、点赞与同步关注')
           .fontSize(SettingsLayout.SUB_SIZE)
           .fontColor(AppTheme.NOTE_TEXT)
       }
@@ -1938,7 +1903,7 @@ struct SettingsPage {
           Row() {
             SymbolGlyph($r('sys.symbol.camera'))
               .fontSize(14).maxFontScale(1)
-              .fontColor([Color.White])
+              .fontColor([AppTheme.ON_ACCENT])
           }
           .width(26)
           .height(26)
@@ -2029,13 +1994,13 @@ struct SettingsPage {
   private avatarFlowNote(): string {
     const lines: string[] = [];
     if (this.avatarVm.received) {
-      lines.push(this.avatarVm.pendingReview ? '已上传，审核中，当前头像尚未更新。' : '服务端已接收本次上传。');
+      lines.push(this.avatarVm.pendingReview ? '头像已提交审核，通过后将自动更新。' : '头像已上传。');
     }
     if (this.avatarVm.pendingReview) {
-      lines.push('审核通过前，「我的」与本人主页仍显示服务端当前生效的头像。');
+      lines.push('审核通过前，页面仍会显示原头像。');
     }
     if (this.avatarVm.profileRead) {
-      lines.push(this.avatarVm.portraitChanged ? '已读到当前账号头像记录变化。' : '当前账号头像记录尚未变化。');
+      lines.push(this.avatarVm.portraitChanged ? '头像已更新生效。' : '新头像暂未生效，请稍后刷新查看。');
     }
     if (this.avatarVm.note.length > 0) { lines.push(this.avatarVm.note); }
     return lines.join('\n');
@@ -2240,20 +2205,15 @@ struct SettingsPage {
     SettingsAppearanceStage()
   }
 
-  @Builder
-  StickyBrowsingStage() {
-    SettingsBrowsingStage()
-  }
-
   private async confirmResetNavigationLayout(): Promise<void> {
     let confirmed: boolean = false;
     try {
       const answer: promptAction.ShowDialogSuccessResponse = await this.getUIContext().getPromptAction().showDialog({
-        title: '还原默认布局',
-        message: '将首页顶栏、帖子列表、吧页分区栏与滑动隐藏开关还原为推荐默认值。',
+        title: '恢复默认布局',
+        message: '将导航布局、滑动隐藏与界面元素全部恢复为默认设置。',
         buttons: [
           { text: '取消', color: AppTheme.TEXT_SUB },
-          { text: '还原默认', color: AppTheme.DANGER_TEXT }
+          { text: '恢复默认', color: AppTheme.DANGER_TEXT }
         ]
       });
       confirmed = answer.index === 1;
@@ -2266,10 +2226,10 @@ struct SettingsPage {
       await resetNavigationLayoutDefaults(context);
       this.layoutPreviewScene = 0;
       try {
-        this.getUIContext().getPromptAction().showToast({ message: '已还原默认布局', duration: 1600 });
+        this.getUIContext().getPromptAction().showToast({ message: '已恢复默认布局', duration: 1600 });
       } catch (_) {}
     } catch (error) {
-      const msg: string = error instanceof Error ? error.message : '还原默认失败，请重试';
+      const msg: string = error instanceof Error ? error.message : '恢复默认失败，请重试';
       try {
         this.getUIContext().getPromptAction().showToast({ message: msg, duration: 1800 });
       } catch (_) {}
@@ -2281,7 +2241,7 @@ struct SettingsPage {
     SettingsGroupTitle({ title: '帖子媒体', first: true })
     SettingsCard({
       content: (): void => {
-        this.CategoryRows(SettingsPane.BROWSING, ['image_layout', 'voice_player_style'])
+        this.CategoryRows(SettingsPane.BROWSING, ['voice_player_style'])
       }
     })
     SettingsGroupTitle({ title: '画质与播放' })
@@ -2298,26 +2258,23 @@ struct SettingsPage {
         this.CategoryRows(SettingsPane.BROWSING, ['image_menu', 'super_resolution', 'long_image_minimap'])
       }
     })
-    SettingsFooter({ text: '控制全屏看图时的菜单呼出方式、超分增强按钮与长图定位条。' })
+    SettingsFooter({ text: '画质增强可提升低清图片清晰度；长图导航条便于浏览长图时快速跳转。' })
   }
 
   @Builder
   NavigationLayoutResetRow() {
     SettingsActionRow({
-      label: '还原默认布局',
+      label: '恢复默认布局',
       tone: SettingsActionTone.DANGER,
       onTap: (): void => { void this.confirmResetNavigationLayout(); }
     })
   }
 
   private layoutNavKeysForScene(): string[] {
-    if (this.layoutPreviewScene === 0) {
-      return ['home_top_nav_style', 'feed_card_style', 'thread_detail_style', 'action_bar_style', 'forum_tabs_style'];
+    if (this.layoutPreviewScene === 2) {
+      return ['thread_detail_style', 'action_bar_style', 'home_top_nav_style', 'feed_card_style', 'sm_wide_columns'];
     }
-    if (this.layoutPreviewScene === 1) {
-      return ['forum_tabs_style', 'home_top_nav_style', 'feed_card_style', 'thread_detail_style', 'action_bar_style'];
-    }
-    return ['thread_detail_style', 'action_bar_style', 'home_top_nav_style', 'feed_card_style', 'forum_tabs_style'];
+    return ['home_top_nav_style', 'feed_card_style', 'sm_wide_columns', 'thread_detail_style', 'action_bar_style'];
   }
 
   @Builder
@@ -2328,6 +2285,9 @@ struct SettingsPage {
         this.CategoryRows(SettingsPane.NAVIGATION_LAYOUT, this.layoutNavKeysForScene())
       }
     })
+    if (visualThemeStore.isPaper) {
+      SettingsFooter({ text: '敦煌纸境采用专属版式，切换回默认主题后可自由调整。' })
+    }
     SettingsGroupTitle({ title: '滑动隐藏' })
     SettingsCard({
       content: (): void => {
@@ -2345,6 +2305,7 @@ struct SettingsPage {
         ])
       }
     })
+    SettingsFooter({ text: '吧名胶囊作用于吧页与帖子页顶栏；关闭「我的足迹」仅隐藏展示，不会清空浏览历史。' })
     SettingsCard({
       marginTop: 18,
       content: (): void => {
@@ -2363,7 +2324,7 @@ struct SettingsPage {
           .strokeWidth(0.5)
           .margin({ left: SettingsLayout.ROW_PAD_L })
         this.CategoryRows(SettingsPane.GENERAL,
-          ['home_compose_smart_reach', 'forum_tabs_smart_reach', 'forum_sort_smart_reach', 'image_menu_smart_reach'])
+          ['home_compose_smart_reach', 'forum_sort_smart_reach', 'image_menu_smart_reach'])
       }
       .width('100%')
       .transition(motionDisclosureTransition())
@@ -2378,7 +2339,7 @@ struct SettingsPage {
         this.GeneralSmartReachRows()
       }
     })
-    SettingsFooter({ text: '开启后悬浮控件会随左右手握持自动换边，关闭后仍可手动拖拽。' })
+    SettingsFooter({ text: '开启后，悬浮控件会随左右手握持自动换边；关闭后仍可手动拖拽。' })
 
     SettingsGroupTitle({ title: '浏览与启动' })
     SettingsCard({
@@ -2386,6 +2347,15 @@ struct SettingsPage {
         this.CategoryRows(SettingsPane.GENERAL, ['forum_default_tab', 'sign_settings', 'splash_style'])
       }
     })
+    SettingsFooter({ text: '混合签到：低等级贴吧逐个签到，7 级及以上使用官方批量签到。' })
+
+    SettingsGroupTitle({ title: '发评提示' })
+    SettingsCard({
+      content: (): void => {
+        this.CategoryRows(SettingsPane.GENERAL, ['comment_risk_warning'])
+      }
+    })
+    SettingsFooter({ text: '评论前弹窗提醒第三方客户端风控风险；若曾勾选「不再提示」，可在此重新开启。' })
 
     SettingsGroupTitle({ title: '发帖状态' })
     SettingsCard({

@@ -2,6 +2,7 @@
 
 import { promptAction } from '@kit.ArkUI';
 import { motionEdgeEffect, popupMotion } from '../common/appearance/MotionPolicy';
+import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { materialManager } from '../common/material/MaterialManager';
 import {
@@ -135,8 +136,8 @@ export struct LaunchDisclaimerContent {
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
           .maxFontScale(1.3)
-          .fontColor(AppTheme.ON_EMPHASIS)
-          .backgroundColor(AppTheme.EMPHASIS)
+          .fontColor(visualThemeStore.isPaper ? AppTheme.ON_EMPHASIS : AppTheme.ON_ACCENT)
+          .backgroundColor(visualThemeStore.isPaper ? AppTheme.EMPHASIS : AppTheme.ACCENT)
           .enabled(!this.busy)
           .id('launch-disclaimer-agree')
           .onClick((): void => {

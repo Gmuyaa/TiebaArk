@@ -92,7 +92,7 @@ struct SpringFeelCard {
             SymbolGlyph($r('sys.symbol.wand_and_stars_fill'))
               .fontSize(15).maxFontScale(1)
               .fontColor([AppTheme.ACCENT])
-            Text('按住松手测回弹')
+            Text('按住试手感')
               .fontSize(13)
               .fontWeight(FontWeight.Medium)
               .fontColor(AppTheme.TEXT_MAIN)
@@ -156,7 +156,7 @@ struct SpringFeelCard {
         .alignItems(VerticalAlign.Center)
 
         Row({ space: 4 }) {
-          Text('容器展开动效演示')
+          Text('展开效果预览')
             .fontSize(12)
             .fontColor(AppTheme.NOTE_TEXT)
             .layoutWeight(1)
@@ -201,7 +201,7 @@ struct SpringFeelCard {
       .clip(true)
 
       SettingsSegmentRow({
-        label: '回弹阻尼',
+        label: '手感风格',
         options: this.feelLabels(),
         selectedIndex: this.feelSelectedIndex(),
         compact: true,
@@ -279,8 +279,8 @@ export struct MotionSettingsPane {
   @Builder
   private EnhancementRows() {
     SettingsSwitchRow({
-      label: '共享元素转场',
-      sub: '控制看图器与头像一镜到底转场',
+      label: '一镜到底转场',
+      sub: '查看图片与头像时的平滑展开过渡',
       checked: this.prefs.enableSharedTransition,
       interactionEnabled: this.prefs.motionMode !== 'off',
       showDivider: true,
@@ -291,7 +291,7 @@ export struct MotionSettingsPane {
 
     SettingsSwitchRow({
       label: '触控光效',
-      sub: '手指触发的局部柔光与滑块交互光效',
+      sub: '点击与拖动滑块时的柔光反馈',
       checked: this.prefs.enableTouchGlow,
       interactionEnabled: this.prefs.motionMode !== 'off',
       showDivider: true,
@@ -302,7 +302,7 @@ export struct MotionSettingsPane {
 
     SettingsSwitchRow({
       label: '触感反馈',
-      sub: '点赞、下拉刷新过线与刻度吸附线性马达微震',
+      sub: '点赞、下拉刷新与调节滑块时的轻震反馈',
       checked: this.prefs.enableHaptics,
       showDivider: false,
       onToggle: (next: boolean): void => {
@@ -321,7 +321,7 @@ export struct MotionSettingsPane {
         content: (): void => { this.MotionModeCardBody(); }
       })
       SettingsFooter({
-        text: '「完整」启用全套物理过渡；「简约」减少位移与缩放幅度；「关闭」停用过渡动画，即点即现。'
+        text: '「完整」保留完整过渡动画；「简约」减弱位移与缩放；「关闭」停用过渡，即点即现。'
       })
 
       // 卡片二：弹簧手感

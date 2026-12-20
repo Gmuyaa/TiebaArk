@@ -1,3 +1,7 @@
+import {
+  ROLE_BADGE_FONT_SIZE_VP, ROLE_BADGE_HEIGHT_VP, ROLE_BADGE_RADIUS_VP
+} from '../common/appearance/RoleBadgeDesign';
+
 interface ThreadBawuBadgeParams {
   text: string;
   textColor: ResourceColor;
@@ -5,14 +9,23 @@ interface ThreadBawuBadgeParams {
   borderColor?: ResourceColor;
 }
 
-/** 详情作者与一级回复共用吧务标签几何，调用方保留各自语义色板。 */
+/** 兼容层：保留旧接口签名的吧务轻胶囊，几何与 RoleBadge 14vp 对齐；新调用方请优先使用 `UserBawuBadge`。 */
 @Builder
 export function ThreadBawuBadge($$: ThreadBawuBadgeParams) {
-  Text($$.text)
-    .fontSize(10)
-    .fontWeight(FontWeight.Medium)
-    .fontColor($$.textColor)
-    .backgroundColor($$.backgroundColor)
-    .borderRadius(4)
-    .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+  Row() {
+    Text($$.text)
+      .fontSize(ROLE_BADGE_FONT_SIZE_VP)
+      .maxFontScale(1)
+      .fontWeight(FontWeight.Medium)
+      .fontColor($$.textColor)
+      .letterSpacing(0.15)
+      .maxLines(1)
+  }
+  .height(ROLE_BADGE_HEIGHT_VP)
+  .padding({ left: 4.8, right: 4.8 })
+  .borderRadius(ROLE_BADGE_RADIUS_VP)
+  .backgroundColor($$.backgroundColor)
+  .border({ width: $$.borderColor !== undefined ? 0.65 : 0, color: $$.borderColor ?? Color.Transparent })
+  .alignItems(VerticalAlign.Center)
+  .flexShrink(0)
 }

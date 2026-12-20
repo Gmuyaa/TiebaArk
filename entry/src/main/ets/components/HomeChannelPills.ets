@@ -1,6 +1,7 @@
 import { motionConfig } from '../common/appearance/MotionPolicy';
 
 import { AppTheme } from '../theme/Theme';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
 import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
 import { homeFollowTabStore } from '../common/appearance/HomeFollowTabStore';
@@ -76,8 +77,7 @@ export struct HomeChannelPills {
           .width(this.channelWidth(this.selectedIndex()))
           .height(SELECTED_H)
           .borderRadius(SELECTED_H / 2)
-          .backgroundColor(AppTheme.ACCENT_LIGHT)
-          .opacity(0.7)
+          .backgroundColor(themeModeStore.isDark ? '#33FFFFFF' : '#14000000')
           .margin({ top: (HIT_H - SELECTED_H) / 2 })
           .translate({ x: this.selectedX() })
           .animation(motionConfig.responsiveParam())
@@ -89,7 +89,7 @@ export struct HomeChannelPills {
                 .fontSize(16)
                 .maxFontScale(2)
                 .fontWeight(this.selectedChannel === label ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(this.selectedChannel === label ? AppTheme.ACCENT_DARK : AppTheme.TAB_UNDERLINE_TEXT)
+                .fontColor(this.selectedChannel === label ? AppTheme.ACCENT : AppTheme.TAB_UNDERLINE_TEXT)
                 .padding({ left: CHANNEL_PADDING, right: CHANNEL_PADDING })
                 .onAreaChange((_old: Area, area: Area) => {
                   this.updateChannelWidth(index, Number(area.width));

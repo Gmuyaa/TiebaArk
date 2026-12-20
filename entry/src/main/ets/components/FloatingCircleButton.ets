@@ -11,6 +11,7 @@ import {
 } from '../model/SmartReach';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { MotionHoldingSource } from '../common/appearance/MotionHoldingSource';
+import { AppTheme } from '../theme/Theme';
 
 /**
  * 按压点光源强度，0 = 不发光。取值口径三处打架：API 参考"建议 0~1"、官方指南示例 10、另一份文档 0-5，
@@ -323,7 +324,7 @@ export struct FloatingCircleButton {
       // 材质形变要求触摸真正落到持有材质的 Button 上，所以 `hitRegion` 必须与 `floatingButtonHitRegion` 同口径：
       // 内层比外层小会出现"拖得到、按不出反馈"的夹心区。
       GlassCircleButton({ symbol: this.symbol, diameter: this.diameter, iconSize: this.iconSize,
-        slot: this.slot, iconColor: Color.White, hitRegion: Math.min(this.diameter, 40),
+        slot: this.slot, iconColor: AppTheme.ON_ACCENT, hitRegion: Math.min(this.diameter, 40),
         composePressLight: this.pressed ? materialAdapter.ambientLightIntensity(LIGHT_INTENSITY) : 0,
         onTap: (): void => {
           if (!this.dragging && Date.now() >= this.suppressClickUntil && !this.busy) { this.onTap(); }

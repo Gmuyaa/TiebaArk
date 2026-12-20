@@ -19,9 +19,9 @@ export function normalizeThreadDetailStyle(raw: number): ThreadDetailStyle {
 export function threadDetailStyleLabel(style: ThreadDetailStyle): string {
   switch (style) {
     case ThreadDetailStyle.CLASSIC:
-      return '经典通栏';
+      return '平铺';
     case ThreadDetailStyle.CARD:
     default:
-      return '一楼一卡';
+      return '卡片';
   }
 }

@@ -2,8 +2,8 @@
  * 设置子页的公共渲染脚手架：说明文字 + 设置卡片 + 读取/保存失败行。行内容仍由各页自己的 `@Builder` 提供
  * （`rows` 尾随闭包），本组件只管外壳。
  *
- * 不适用：`MessageSettingsPane`（说明文字在卡片与错误行之间）、`AppPermissionsPane`（两张卡片、两条各自重试的错误行），
- * 这两处保留自己的布局，不做硬套。
+ * 不适用：`AppPermissionsPane`（两张卡片、两条各自重试的错误行），
+ * 保留自己的布局，不做硬套。
  */
 import { SettingsCard, SettingsNote, SettingsStatusKind, SettingsStatusLine } from './SettingsComponents';
 

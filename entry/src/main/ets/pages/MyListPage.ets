@@ -7,13 +7,16 @@ import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpi
 import { common } from '@kit.AbilityKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { image } from '@kit.ImageKit';
-import { ContainerReader, Size, promptAction } from '@kit.ArkUI';
+import { ContainerReader, Size, UIUtils, promptAction } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AppTheme } from '../theme/Theme';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import {
-  containerFeedContentWidthVp, containerReadingMaxCapVp, containerReadingMaxWidth, resolveContainerWidthVp
+  FEED_CONTAINER_BREAKPOINTS, FeedGridMetrics, containerFeedContentWidthVp, containerReadingMaxCapVp,
+  containerReadingMaxWidth, maxFeedMediaHeightVp, resolveContainerWidthVp, resolveFeedGridMetrics
 } from '../common/appearance/ContainerLayout';
+import { FeedAnchorGuard, threadReuseId } from '../model/FeedHeightEstimator';
+import { syncFeedWaterFlowSections } from '../components/FeedWaterFlowHelper';
 import { PageHeader } from '../components/PageHeader';
 import { GlassCircleButton } from '../components/GlassCircleButton';
 import { GlassPillButton } from '../components/GlassPillButton';
@@ -112,17 +115,6 @@ export struct MyListPage {
     this.deletionRevision = contentDeletionRevision();
     void this.vm.load(this.hostContext());
   }
-  private imageScrollers: Map<number, ListScroller> = new Map<number, ListScroller>();
-
-  private imageScroller(tid: number): ListScroller {
-    let scroller: ListScroller | undefined = this.imageScrollers.get(tid);
-    if (scroller === undefined) {
-      scroller = new ListScroller();
-      this.imageScrollers.set(tid, scroller);
-    }
-    return scroller;
-  }
-
   private showActionResult(message: string): void {
     if (message.length > 0) { this.getUIContext().getPromptAction().showToast({ message }); }
   }
@@ -413,7 +405,7 @@ export struct MyListPage {
         }
         }.width('100%').height('100%')
       }
-      .breakpointConfig({ width: [600, 840] })
+      .breakpointConfig({ width: FEED_CONTAINER_BREAKPOINTS })
       .width('100%')
       .height('100%')
     }
@@ -432,6 +424,56 @@ export struct MyListPage {
     })
   }
 
+  private threadFlowScroller: Scroller = new Scroller();
+  private threadSections: WaterFlowSections = UIUtils.makeObserved(new WaterFlowSections());
+  private threadAnchor: FeedAnchorGuard = new FeedAnchorGuard();
+  private lastThreadColumns: number = 1;
+
+  private threadGridMetrics(): FeedGridMetrics {
+    return resolveFeedGridMetrics(this.effectiveContainerWidth(), windowBreakpoint.heightBreakpoint, false);
+  }
+
+  private threadMaxMediaHeightVp(): number {
+    return maxFeedMediaHeightVp(this.containerSize.height > 0 ? this.containerSize.height : windowBreakpoint.heightVp);
+  }
+
+  private syncThreadSections(): void {
+    syncFeedWaterFlowSections(this.threadSections, {
+      headerCount: 0,
+      feedCount: this.vm.items.length,
+      footerCount: 0,
+      metrics: this.threadGridMetrics(),
+      fullBleedSingleColumn: feedCardStyleStore.isFullBleed || visualThemeStore.isPaper
+    });
+  }
+
+  @Monitor('containerSize', 'vm.items')
+  onMyThreadLayoutChanged(): void {
+    if (this.vm.kind !== 'thread') {
+      return;
+    }
+    const nextCols: number = this.threadGridMetrics().columns;
+    const colsChanged: boolean = nextCols !== this.lastThreadColumns;
+    this.lastThreadColumns = nextCols;
+    if (colsChanged) {
+      const anchor: number = this.threadAnchor.beginTransition();
+      this.syncThreadSections();
+      setTimeout(() => {
+        try {
+          if (anchor > 0) {
+            this.threadFlowScroller.scrollToIndex(anchor, false, ScrollAlign.START);
+          }
+        } catch {
+          // 静默忽略
+        } finally {
+          this.threadAnchor.endTransition();
+        }
+      }, 16);
+    } else {
+      this.syncThreadSections();
+    }
+  }
+
   @Builder
   ThreadBody() {
     Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
@@ -447,18 +489,26 @@ export struct MyListPage {
             PageState({ compact: true, message: this.vm.errorText, actionLabel: '重试',
               onAction: (): void => { void this.vm.load(this.hostContext()); } })
           }
-          List({ space: feedCardStyleStore.isFullBleed || visualThemeStore.isPaper ? 0 : ThreadCardLayout.LIST_GAP }) {
+          WaterFlow({
+            scroller: this.threadFlowScroller,
+            sections: this.threadSections,
+            layoutMode: WaterFlowLayoutMode.SLIDING_WINDOW
+          }) {
             LazyForEach(this.listSource, (item: MyListItem) => {
-              ListItem() { this.ThreadCard(item) }
+              FlowItem() { this.ThreadCard(item) }
+                .width('100%')
+                .reuse({
+                  reuseId: (): string => threadReuseId(this.threadGridMetrics().cardMode, item.images.length, false)
+                })
             }, (item: MyListItem) => this.myListItemKey(item))
-          }.padding({
-            left: feedCardStyleStore.isFullBleed || visualThemeStore.isPaper ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
-            right: feedCardStyleStore.isFullBleed || visualThemeStore.isPaper ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
-            top: feedCardStyleStore.isFullBleed || visualThemeStore.isPaper ? 0 : 8
-          }).width('100%').constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
-            .alignSelf(ItemAlign.Center).layoutWeight(1)
-            .cachedCount(3)
-            .edgeEffect(motionEdgeEffect())
+          }
+          .padding({ top: this.threadGridMetrics().columns === 1 && (feedCardStyleStore.isFullBleed || visualThemeStore.isPaper) ? 0 : 8 })
+          .width('100%')
+          .layoutWeight(1)
+          .cachedCount(Math.max(3, this.threadGridMetrics().columns * 3))
+          .edgeEffect(motionEdgeEffect())
+          .onAppear(() => { this.syncThreadSections(); })
+          .onScrollIndex((first: number) => { this.threadAnchor.onScrollIndex(first); })
         }
       }.width('100%').height('100%')
     }.refreshOffset(PULL_REFRESH_OFFSET)
@@ -473,12 +523,17 @@ export struct MyListPage {
   ThreadCard(item: MyListItem) {
     ThreadPreviewCard({
       tid: item.tid,
-      contentWidthHint: this.feedContentWidth(),
+      cardMode: this.threadGridMetrics().cardMode,
+      multiColumn: this.threadGridMetrics().columns > 1,
+      maxMediaHeightVp: this.threadMaxMediaHeightVp(),
+      contentWidthHint: this.threadGridMetrics().columns > 1
+        ? Math.max(160, this.threadGridMetrics().cardWidthVp - ThreadCardLayout.SIDE_PADDING * 2)
+        : this.feedContentWidth(),
       forumIdentity: true, forumName: item.forumName, forumAvatar: item.forumAvatar,
       postedTime: item.postedTime, title: item.title, summary: item.content, contentPieces: item.pieces,
       headerStatus: item.hideFromProfile ? HIDE_FROM_PROFILE_LABEL : '公开',
       menuBusy: this.vm.threadPendingTid === item.tid, menu: this.threadMenu(item),
-      images: item.images, originImages: item.originImages, imageScroller: this.imageScroller(item.tid),
+      images: item.images, originImages: item.originImages,
       agreeCount: item.agreeCount, replyCount: item.replyCount, shareCount: item.shareCount,
       onActivateContent: (piece: ContentPiece): void => { openContentPiece(piece, this.getUIContext()); },
       canOpenForum: item.forumName.length > 0,

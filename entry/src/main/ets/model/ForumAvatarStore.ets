@@ -6,7 +6,9 @@
  * 就会带的 `forum.id`，不额外请求。
  */
 
-import { forumAvatarCache } from './ForumAvatarCache';
+import { forumAvatarCache, isForumAvatarUrlExpired } from './ForumAvatarCache';
+
+export { isForumAvatarUrlExpired };
 
 /** 上限：吧数量远小于帖子量，512 足够覆盖重度使用一整天的吧 */
 const MAX_ENTRIES: number = 512;
@@ -49,13 +51,15 @@ export function putForumAvatar(forumName: string, avatarUrl: string, forumId: nu
   if (name.length === 0) {
     return;
   }
+  const nowMs: number = Date.now();
+  const rawUrl: string = avatarUrl.trim();
+  const url: string = isForumAvatarUrlExpired(rawUrl, nowMs) ? '' : rawUrl;
   // 落盘索引（fid + URL + 写入时刻）由这里统一记账，读回时机见 utils/ForumAvatarPrefs。
-  forumAvatarCache.remember(name, forumId, avatarUrl, Date.now());
+  forumAvatarCache.remember(name, forumId, url, nowMs);
   if (Number.isSafeInteger(forumId) && forumId > 0) {
     evictIdIfFull(name);
     ids.set(name, forumId);
   }
-  const url: string = avatarUrl.trim();
   if (url.length === 0) {
     return;
   }
@@ -63,13 +67,21 @@ export function putForumAvatar(forumName: string, avatarUrl: string, forumId: nu
   avatars.set(name, url);
 }
 
-/** 查一个吧的头像；没缓存过返回空串（调用方回退文字头像） */
+/** 查一个吧的头像；没缓存过或已按 `?tbpicau=` 过期返回空串（调用方回退或重取） */
 export function getForumAvatar(forumName: string): string {
   const name: string = forumName.trim();
   if (name.length === 0) {
     return '';
   }
-  return avatars.get(name) ?? '';
+  const cached: string = avatars.get(name) ?? '';
+  if (cached.length === 0) {
+    return '';
+  }
+  if (isForumAvatarUrlExpired(cached)) {
+    avatars.delete(name);
+    return '';
+  }
+  return cached;
 }
 
 /** 查一个吧的 fid：先看本会话表，再回落盘索引（跨会话学到过的）；都没有返回 0（按吧名反查） */
@@ -101,12 +113,14 @@ export function recordFetchedForumAvatar(forumName: string, avatarUrl: string, f
   if (name.length === 0) {
     return;
   }
-  forumAvatarCache.remember(name, forumId, avatarUrl, Date.now(), true);
+  const nowMs: number = Date.now();
+  const rawUrl: string = avatarUrl.trim();
+  const url: string = isForumAvatarUrlExpired(rawUrl, nowMs) ? '' : rawUrl;
+  forumAvatarCache.remember(name, forumId, url, nowMs, url.length > 0);
   if (Number.isSafeInteger(forumId) && forumId > 0) {
     evictIdIfFull(name);
     ids.set(name, forumId);
   }
-  const url: string = avatarUrl.trim();
   if (url.length === 0) {
     return;
   }
@@ -114,8 +128,12 @@ export function recordFetchedForumAvatar(forumName: string, avatarUrl: string, f
   avatars.set(name, url);
 }
 
-/** 丢弃某个吧的落盘头像 URL（图片加载失败时用，避免该行被过期地址钉住） */
+/** 丢弃某个吧的落盘与会话头像 URL（图片加载失败时用，避免该行被过期地址钉住） */
 export function forgetCachedForumAvatar(forumName: string): void {
+  const name: string = forumName.trim();
+  if (name.length > 0) {
+    avatars.delete(name);
+  }
   forumAvatarCache.forget(forumName);
 }
 

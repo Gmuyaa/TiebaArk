@@ -404,7 +404,7 @@ export struct MyLikedPage {
       Row({ space: 12 }) {
         Button('去登录')
           .fontSize(14)
-          .fontColor('#FFFFFF')
+          .fontColor(AppTheme.ON_ACCENT)
           .backgroundColor(AppTheme.ACCENT)
           .height(36)
           .padding({ left: 20, right: 20 })

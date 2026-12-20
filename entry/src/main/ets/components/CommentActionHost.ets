@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import { display } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { AuthSession, authSession } from '../auth/AuthSession';
@@ -263,7 +264,8 @@ export struct CommentActionHost {
       onStateChange: (event: PopupStateChangeParam): void => { if (!event.isVisible) { this.popup = false; } }
     })
     .bindSheet(this.copying, this.CopySheet(), {
-      height: SheetSize.LARGE, title: { title: '自由复制' }, showClose: true,
+      preferType: windowBreakpoint.sheetType(),
+      height: windowBreakpoint.sheetHeight(SheetSize.LARGE), title: { title: '自由复制' }, showClose: true,
       backgroundColor: DetailTheme.BG, onDisappear: (): void => { this.copying = false; }
     })
   }

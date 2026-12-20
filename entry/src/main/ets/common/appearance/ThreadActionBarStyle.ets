@@ -28,10 +28,10 @@ export const ALL_ACTION_BAR_STYLES: ThreadActionBarStyle[] = [
 export function actionBarStyleLabel(style: ThreadActionBarStyle): string {
   switch (style) {
     case ThreadActionBarStyle.POPUP:
-      return '弹出式';
+      return '悬浮展开';
     case ThreadActionBarStyle.SPLIT_IMMERSIVE:
     default:
-      return '分离式';
+      return '沉浸底栏';
   }
 }
 
@@ -39,10 +39,10 @@ export function actionBarStyleLabel(style: ThreadActionBarStyle): string {
 export function actionBarStyleDesc(style: ThreadActionBarStyle): string {
   switch (style) {
     case ThreadActionBarStyle.POPUP:
-      return '单个悬浮按钮展开帖子操作';
+      return '右下角悬浮按钮，轻点展开帖子操作';
     case ThreadActionBarStyle.SPLIT_IMMERSIVE:
     default:
-      return '左右分离的沉浸操作栏';
+      return '底部一体化沉浸操作栏';
   }
 }
 

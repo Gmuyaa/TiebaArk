@@ -2,6 +2,10 @@ import { motionEdgeEffect } from '../common/appearance/MotionPolicy';
 import { haptics } from '../common/appearance/Haptics';
 import { PageState, ListFooter } from '../components/PageState';
 import { ForumLevelBadge } from '../components/ForumLevelBadge';
+import { RoleBadge } from '../components/RoleBadge';
+import {
+  RoleBadgeKind, formatMemberRoleBadgeLabel, resolveMemberRoleKind
+} from '../common/appearance/RoleBadgeDesign';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
 
 import { common } from '@kit.AbilityKit';
@@ -130,13 +134,19 @@ export struct ForumMemberPage {
       Column({ space: 7 }) {
         Text(member.displayName()).fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (member.userLevel > 0) {
+        if (member.userLevel > 0 || resolveMemberRoleKind(member.roleName) !== RoleBadgeKind.NONE) {
           Row({ space: 6 }) {
-            if (roleLabel(member.roleName).length > 0) {
-              Text(roleLabel(member.roleName)).fontSize(12).fontColor(AppTheme.TEXT_SUB)
+            if (resolveMemberRoleKind(member.roleName) !== RoleBadgeKind.NONE) {
+              RoleBadge({
+                kind: resolveMemberRoleKind(member.roleName),
+                label: formatMemberRoleBadgeLabel(member.roleName)
+              })
             }
-            ForumLevelBadge({ level: member.userLevel, levelName: member.levelName })
+            if (member.userLevel > 0) {
+              ForumLevelBadge({ level: member.userLevel, levelName: member.levelName })
+            }
           }
+          .alignItems(VerticalAlign.Center)
         } else if (this.detailOf(member).length > 0) {
           Text(this.detailOf(member)).fontSize(12).fontColor(AppTheme.TEXT_SUB).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })

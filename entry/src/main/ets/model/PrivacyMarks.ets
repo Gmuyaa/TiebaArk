@@ -24,7 +24,7 @@ export class PrivacyMarks {
 export function privacyMarkLabel(value: number): string {
   if (value === 1) { return '显示'; }
   if (value === 3) { return '隐藏'; }
-  return '未确认';
+  return '暂未获取';
 }
 
 export function parsePrivacyMarks(bytes: Uint8Array): PrivacyMarks {

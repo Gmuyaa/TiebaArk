@@ -21,9 +21,9 @@ export struct PostLikeButton {
   @Param textLineHeight: string = '';
   /** 计数 <= 0 时的占位文案（例如底栏显示“点赞”）；为空时按数字显示（<0 显示 —）。 */
   @Param zeroText: string = '';
-  @Param activeIconColor: ResourceColor = AppTheme.ACCENT;
+  @Param activeIconColor: ResourceColor = AppTheme.EMPHASIS;
   @Param inactiveIconColor: ResourceColor = AppTheme.TEXT_MUTED;
-  @Param activeTextColor: ResourceColor = AppTheme.ACCENT;
+  @Param activeTextColor: ResourceColor = AppTheme.EMPHASIS;
   @Param inactiveTextColor: ResourceColor = AppTheme.TEXT_MUTED;
   @Param controlId: string = '';
   @Param minTapWidth: number = 0;

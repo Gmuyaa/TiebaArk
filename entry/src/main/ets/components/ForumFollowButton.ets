@@ -67,7 +67,7 @@ export struct ForumFollowButton {
     return this.identity.known() && this.identity.follows() && !this.identity.pending;
   }
   private flatForeground(): ResourceColor {
-    return this.followedAppearance() || (!this.identity.known() && !this.busy()) ? AppTheme.TEXT_SUB : '#FFFFFF';
+    return this.followedAppearance() || (!this.identity.known() && !this.busy()) ? AppTheme.TEXT_SUB : AppTheme.ON_ACCENT;
   }
 
   private flatBackground(): ResourceColor {

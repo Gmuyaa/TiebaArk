@@ -1,7 +1,7 @@
 /** 评论下方的楼层、楼主回复提示与点赞操作行；详情模式保留左侧文字回复入口。 */
 
 import { AgreeState } from '../viewmodel/AgreeActionVM';
-import { DetailTheme } from '../theme/Theme';
+import { AppTheme, DetailTheme } from '../theme/Theme';
 import { motionConfig, motionLikeBounceEffect } from '../common/appearance/MotionPolicy';
 import { haptics } from '../common/appearance/Haptics';
 
@@ -39,13 +39,13 @@ export struct ReplyMetaBar {
       SymbolGlyph(this.agreeState.liked() ? $r('sys.symbol.hand_thumbsup_fill')
         : $r('sys.symbol.hand_thumbsup'))
         .fontSize(18)
-        .fontColor([this.agreeState.liked() ? DetailTheme.ACCENT : DetailTheme.COMMENT_ACTION])
+        .fontColor([this.agreeState.liked() ? AppTheme.EMPHASIS : DetailTheme.COMMENT_ACTION])
         .symbolEffect(motionLikeBounceEffect(), this.likeEffectTrigger)
       if (this.agreeState.displayCount() > 0) {
         Text(`${this.agreeState.displayCount()}`)
           .fontSize(12)
           .fontFeature('"tnum" 1')
-          .fontColor(this.agreeState.liked() ? DetailTheme.ACCENT : DetailTheme.COMMENT_ACTION)
+          .fontColor(this.agreeState.liked() ? AppTheme.EMPHASIS : DetailTheme.COMMENT_ACTION)
           .contentTransition(motionConfig.numericTransition(`${this.agreeState.displayCount()}`))
       }
     }
