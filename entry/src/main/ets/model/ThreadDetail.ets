@@ -1496,6 +1496,24 @@ export class ThreadDetail {
       d.posts[0].title = d.title;
     }
 
+    if (d.mainPostId > 0) {
+      for (let i = 0; i < d.posts.length; i++) {
+        if (d.posts[i].pid === d.mainPostId && d.posts[i].floor > 1) {
+          // `/c/f/pb/page` 带 `pid` 定位非首楼时，服务端会把 `thread.post_id` 回填为目标楼层 pid；
+          // 该 pid 不是主帖首楼，退回本页真实 1 楼或清零，避免后续把目标楼层误当主帖覆盖点赞。
+          let firstFloorPid: number = 0;
+          for (let j = 0; j < d.posts.length; j++) {
+            if (d.posts[j].floor === 1) {
+              firstFloorPid = d.posts[j].pid;
+              break;
+            }
+          }
+          d.mainPostId = firstFloorPid;
+          break;
+        }
+      }
+    }
+
     /** 主帖点赞状态以 thread.agree 为准，不能用首楼 has_agree 替代。 */
     const main: PostItem | undefined = ThreadDetail.locateMainPost(d);
     // 追踪用：楼层解析后的首楼原始点赞态（覆盖前的 B 层真值）
@@ -1557,7 +1575,7 @@ export class ThreadDetail {
   static locateMainPost(detail: ThreadDetail): PostItem | undefined {
     if (detail.mainPostId > 0) {
       for (let i = 0; i < detail.posts.length; i++) {
-        if (detail.posts[i].pid === detail.mainPostId) {
+        if (detail.posts[i].pid === detail.mainPostId && detail.posts[i].floor <= 1) {
           return detail.posts[i];
         }
       }
@@ -1601,6 +1619,13 @@ export function filterPostsByOp(posts: PostItem[], authorId: number): PostItem[]
 export class SubPostPage {
   /** 父楼层 id（`/c/f/pb/floor` 响应中的 `post.id`，按 `spid` 反查所属楼层时使用） */
   parentPid: number = 0;
+  /** 父楼层完整内容（含作者、正文与点赞），供回帖列表展示“原回复”上下文 */
+  parentPost: PostItem | undefined = undefined;
+  /** 响应附带的吧信息与原帖标题（缺失为空串） */
+  forumName: string = '';
+  forumAvatar: string = '';
+  threadTitle: string = '';
+  threadAuthor: UserBrief = new UserBrief();
   subPosts: SubPostItem[] = [];
   /** 楼中楼总数（服务端给的，可能大于本页条数） */
   totalCount: number = 0;
@@ -1616,6 +1641,27 @@ export class SubPostPage {
   static fromRaw(raw: RawSubPostPageResponse, threadAuthorId: number, nowMs: number): SubPostPage {
     const p: SubPostPage = new SubPostPage();
     p.parentPid = raw.post === undefined ? 0 : toNum(raw.post.id);
+    if (raw.post !== undefined) {
+      const parent: PostItem = new PostItem();
+      parent.pid = toNum(raw.post.id);
+      parent.floor = toNum(raw.post.floor);
+      parent.timeMs = toNum(raw.post.time) * 1000;
+      parent.timeText = formatCommentTime(parent.timeMs, nowMs);
+      parent.author = UserBrief.fromRaw(raw.post.author);
+      parent.contents = ContentPiece.listFromRaw(raw.post.content);
+      const pAgree: RawAgree | undefined = raw.post.agree;
+      parent.agreeCount = pAgree === undefined ? 0 : toNum(pAgree.agree_num);
+      parent.isAgreed = pAgree === undefined ? false : toFlag(pAgree.has_agree);
+      p.parentPost = parent;
+    }
+    if (raw.forum !== undefined) {
+      p.forumName = toStr(raw.forum.name);
+      p.forumAvatar = toStr(raw.forum.avatar);
+    }
+    if (raw.thread !== undefined) {
+      p.threadTitle = toStr(raw.thread.title);
+      p.threadAuthor = UserBrief.fromRaw(raw.thread.author);
+    }
     const resolvedAuthorId: number = threadAuthorId !== 0
       ? threadAuthorId
       : (raw.thread?.author === undefined ? 0 : toNum(raw.thread.author.id));

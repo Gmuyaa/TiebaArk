@@ -10,7 +10,7 @@ import { MaterialTabs } from './MaterialTabs';
 import { SearchField } from './SearchField';
 import { TopLabelItem } from './TopLabelItem';
 import { MaterialSlot } from '../common/material/MaterialConfig';
-import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
+import { FONT_SCALE_MAX_DISPLAY, fontSizeScaleOf } from '../common/appearance/FontSizeScale';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
 import { homeFollowTabStore } from '../common/appearance/HomeFollowTabStore';
 import { MotionStore, motionStore } from '../common/appearance/MotionStore';
@@ -170,7 +170,7 @@ export struct HomeDualRowTopBar {
               Row().width(4).height(6).backgroundColor(AppTheme.GOLD)
               Row().width(4).height(7).backgroundColor(AppTheme.JADE)
             }.borderRadius(2).clip(true).accessibilityLevel('no')
-            Text('TiebaArk').fontSize(22).fontWeight(FontWeight.Bold).fontColor(AppTheme.ACCENT_DARK)
+            Text('TiebaArk').fontSize(22).maxFontScale(FONT_SCALE_MAX_DISPLAY).fontWeight(FontWeight.Bold).fontColor(AppTheme.ACCENT_DARK)
               .layoutWeight(1).maxLines(1)
             AvatarComponent({ url: this.avatarUrl, avatarSize: AVATAR_D, fallbackName: '我' })
               .width(44).height(PaperLayout.BRAND_HEIGHT).accessibilityText('个人主页')

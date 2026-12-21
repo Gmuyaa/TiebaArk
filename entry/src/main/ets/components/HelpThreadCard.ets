@@ -7,6 +7,7 @@ import { TaggedThreadText } from './TaggedThreadText';
 import { imageLoadStore } from '../common/appearance/ImageLoadStore';
 import { feedPreviewSource, isGifFeedImage } from '../model/ImageLoadPolicy';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
+import { FONT_SCALE_MAX_TITLE } from '../common/appearance/FontSizeScale';
 import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
 import { motionConfig } from '../common/appearance/MotionPolicy';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
@@ -44,8 +45,11 @@ export struct HelpThreadCard {
   PreviewText(text: string, answer: boolean) {
     TaggedThreadText({ text,
       labels: answer ? [this.item.answerIsHighQuality ? '高赞回答' : '回答'] : (this.item.isHelp ? ['求助'] : []),
-      textSize: answer ? 15 : 16, lineSize: 22, weight: answer ? FontWeight.Normal : 600,
-      textColor: answer ? AppTheme.TEXT_SUB : AppTheme.TEXT_MAIN, lines: 2 })
+      textSize: answer ? ThreadCardLayout.SUMMARY_SIZE : ThreadCardLayout.TITLE_SIZE,
+      lineSize: answer ? ThreadCardLayout.SUMMARY_LINE : ThreadCardLayout.TITLE_LINE,
+      weight: answer ? FontWeight.Normal : 600,
+      textColor: answer ? AppTheme.TEXT_SUB : AppTheme.TEXT_MAIN,
+      maxScale: answer ? 0 : FONT_SCALE_MAX_TITLE, lines: 2 })
   }
 
   build() {

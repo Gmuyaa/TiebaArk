@@ -47,6 +47,8 @@ import {
   NotifyListParams, ProfileEditParams, SearchResultParams, ThreadDetailParams, UserPageParams, DirectoryPageParams,
   ForumMemberPageParams
 } from '../navigation/AppNavigation';
+import { ExternalLinkTarget } from '../model/ExternalLink';
+import { dispatchExternalLinkTarget, externalLinkRouter } from '../navigation/ExternalLinkRouter';
 import { materialManager } from '../common/material/MaterialManager';
 import { materialAdapter } from '../common/material/MaterialAdapter';
 import { motionStore, MotionStore } from '../common/appearance/MotionStore';
@@ -274,6 +276,18 @@ struct Index {
   private homeScrollToTop: () => void = (): void => {};
   private homeRefresh: () => void = (): void => {};
   private homeChangeChannel: (label: string) => void = (_label: string): void => {};
+  private readonly deliverExternalLink: (target: ExternalLinkTarget) => void =
+    (target: ExternalLinkTarget): void => {
+      if (this.splashOverlayActive) {
+        this.splashOverlayActive = false;
+      }
+      if (this.viewerUrls.length > 0) {
+        this.viewerUrls = [];
+        this.viewerItems = [];
+        this.viewerIndex = 0;
+      }
+      dispatchExternalLinkTarget(target, this.getUIContext());
+    };
 
   @Local barSideMargin: number = AppTheme.BAR_SIDE;
   /** ArkUI 与 HDS 各使用自己的控制器，避免兼容承载器截获原生页签切换。 */
@@ -342,7 +356,8 @@ struct Index {
     this.syncHomeTopNavStyle();
     if (this.disclaimer.accepted && !coldStartSplashConsumed) {
       coldStartSplashConsumed = true;
-      if (splashAnimationStore.style === SplashAnimationStyle.SEAMLESS_HANDOFF
+      if (!externalLinkRouter.hasPending()
+        && splashAnimationStore.style === SplashAnimationStyle.SEAMLESS_HANDOFF
         && motionConfig.isFull) {
         this.splashOverlayActive = true;
         this.splashRevealed = false;
@@ -399,6 +414,7 @@ struct Index {
       this.splashTimer = -1;
     }
     NavigationService.setForumPrefetcher(null, null);
+    externalLinkRouter.detachHost(this.deliverExternalLink);
     if (this.disclaimerDialogId) {
       this.closeDisclaimerDialog();
     }
@@ -474,6 +490,7 @@ struct Index {
     startPostConsentServices(context);
     this.disclaimerBusy = false;
     this.syncUnreadRefresh();
+    externalLinkRouter.onConsentAccepted();
   }
 
   private handleDeclineDisclaimer(): void {
@@ -1117,6 +1134,12 @@ struct Index {
       })
     }
     .navDestination(this.PageMap)
+    .onAppear((): void => {
+      externalLinkRouter.attachHost(this.deliverExternalLink, this.disclaimer.accepted);
+    })
+    .onDisAppear((): void => {
+      externalLinkRouter.detachHost(this.deliverExternalLink);
+    })
     .onNavBarStateChange((isVisible: boolean) => {
       this.homeNavVisible = isVisible;
       // 进入子页时不展开已收起的底栏，避免推入转场瞬间弹出；仅恢复子页所需的系统状态栏。

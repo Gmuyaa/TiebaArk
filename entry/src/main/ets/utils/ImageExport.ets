@@ -29,11 +29,17 @@ export function imageFileName(url: string, index: number): string {
   return `tieba_${stamp}_${index}.${ext}`;
 }
 
-/** 写入导出缓存并返回文件路径；缓存清理进行中或文件名非法会抛错，写入前按预算裁剪。 */
-export function writeImageToCache(context: common.Context, bytes: Uint8Array, fileName: string): string {
+function exactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+    return bytes.buffer as ArrayBuffer;
+  }
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+function prepareExportFilePath(context: common.Context, byteLength: number, fileName: string): string {
   if (cacheMaintenance.busy) { throw new Error('正在清理缓存，请稍后重试'); }
   if (!isCacheEntryName(fileName)) { throw new Error('导出文件名无效'); }
-  trimExportCache(context, bytes.length, fileName);
+  trimExportCache(context, byteLength, fileName);
   const dir: string = `${context.cacheDir}/export`;
   if (!fileIo.accessSync(dir)) {
     fileIo.mkdirSync(dir, true);
@@ -42,14 +48,32 @@ export function writeImageToCache(context: common.Context, bytes: Uint8Array, fi
   if (fileIo.accessSync(filePath) && fileIo.lstatSync(filePath).isSymbolicLink()) {
     throw new Error('导出缓存文件异常');
   }
+  return filePath;
+}
+
+/** 写入导出缓存并返回文件路径；缓存清理进行中或文件名非法会抛错，写入前按预算裁剪。 */
+export function writeImageToCache(context: common.Context, bytes: Uint8Array, fileName: string): string {
+  const filePath: string = prepareExportFilePath(context, bytes.length, fileName);
   const file = fileIo.openSync(filePath,
     fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
   try {
-    // 用切片保证 buffer 与视图一致（HttpClient 返回的是独立数组，这里仍按防御性写法处理）
-    const exact: ArrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-    fileIo.writeSync(file.fd, exact);
+    fileIo.writeSync(file.fd, exactArrayBuffer(bytes));
   } finally {
     fileIo.closeSync(file);
+  }
+  return fileUri.getUriFromPath(filePath);
+}
+
+/** 异步写入导出缓存并返回文件 URI，避免大图落盘阻塞 UI 渲染线程。 */
+export async function writeImageToCacheAsync(context: common.Context, bytes: Uint8Array,
+  fileName: string): Promise<string> {
+  const filePath: string = prepareExportFilePath(context, bytes.length, fileName);
+  const file = await fileIo.open(filePath,
+    fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+  try {
+    await fileIo.write(file.fd, exactArrayBuffer(bytes));
+  } finally {
+    await fileIo.close(file);
   }
   return fileUri.getUriFromPath(filePath);
 }

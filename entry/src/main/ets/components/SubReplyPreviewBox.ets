@@ -101,7 +101,7 @@ export struct SubReplyPreviewBox {
         Text(`查看 ${this.totalForEntry()} 条回复 ›`)
           .fontSize(12.5)
           .fontWeight(FontWeight.Medium)
-          .lineHeight(SUB_REPLY_PREVIEW_LINE_HEIGHT)
+          .lineHeight(`${SUB_REPLY_PREVIEW_LINE_HEIGHT}fp`)
           .fontFeature('"tnum" 1')
           .fontColor(DetailTheme.ACCENT)
           .width('100%')

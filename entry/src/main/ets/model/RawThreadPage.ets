@@ -81,8 +81,9 @@ export interface RawPost {
   time?: number;
   title?: string;
   content?: RawContentItem[];
-  /** 作者 uid，去 user_list 里查 */
+  /** 作者 uid，去 user_list 里查；`/c/f/pb/floor` 的父楼层也会内联 author 对象 */
   author_id?: number;
+  author?: RawUser;
   /** 楼中楼条数。实测：非零也不代表本响应带 sub_post_list */
   sub_post_number?: number;
   /**
@@ -269,4 +270,5 @@ export interface RawSubPostPageResponse {
   subpost_num?: number;
   page?: RawSubPostPage;
   thread?: RawThreadHead;
+  forum?: RawDetailForum;
 }

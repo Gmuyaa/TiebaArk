@@ -61,7 +61,25 @@ export class NotifyItem {
   postId: number = 0;
   /** 帖子标题（回复我=被回复的帖；赞我=被赞的帖/楼） */
   title: string = '';
+  forumId: number = 0;
   forumName: string = '';
+  /** 吧头像完整地址；接口不直接下发，由 NotifyVM 按吧名/fid 懒解析补上 */
+  forumAvatar: string = '';
+  /** 当前层级引用对象（被赞或被回复的那一层）：是否为主帖（false = 楼层/楼中楼） */
+  targetIsThread: boolean = false;
+  /** 当前层级引用对象是否为楼中楼子回复（点赞需传 SUB_POST + targetParentPid） */
+  targetIsSubPost: boolean = false;
+  /** 当前层级引用对象的定位 pid（主帖为首楼 pid，楼层/楼中楼为对应 pid） */
+  targetPid: number = 0;
+  /** 当引用对象为楼中楼时，其所属父楼层 pid */
+  targetParentPid: number = 0;
+  /** 当前层级引用对象作者（后台补齐后优先使用，缺失时页面回退到 quoteAuthor/postAuthor/threadAuthor） */
+  targetAuthor: NotifyAuthor = new NotifyAuthor();
+  /** 当前层级引用对象的点赞数（-1 表示尚未取到）与点赞态 */
+  targetAgreeCount: number = -1;
+  targetHasAgree: boolean = false;
+  /** 当前层级上下文是否已由 VM 补齐 */
+  contextLoaded: boolean = false;
   /** 对方说的话：回复=回复内容；赞=被赞的正文片段（quote/content 里取） */
   excerpt: string = '';
   /** 被回复对象说的话（回复我才有：你当时写的内容） */
@@ -87,6 +105,28 @@ export class NotifyItem {
     if (this.excerpt.length === 0) { return '回复了你'; }
     if (/^回复\s*[^：:\r\n]{1,256}[：:]/.test(this.excerpt)) { return this.excerpt; }
     return `回复 ${this.quoteAuthor.displayName() || fallbackName || '我'}：${this.excerpt}`;
+  }
+
+  /**
+   * 卡片正文展示用回复文本：顶部动作栏已标明「回复了你的评论 / 评论了你的帖子」，
+   * 若服务端前缀指向的正是当前用户（或被回复的自己），剥离重复称呼以突出对方说的话；
+   * 若指向第三方，保留原前缀以免丢掉对话对象。
+   */
+  replyBodyText(ownName: string): string {
+    const raw: string = this.excerpt.trim();
+    if (raw.length === 0) { return ''; }
+    const matched: RegExpMatchArray | null = raw.match(/^回复\s*([^：:\r\n]{1,256})[：:]\s*([\s\S]*)$/);
+    if (matched === null) { return raw; }
+    const targetName: string = matched[1].trim();
+    const rest: string = matched[2].trim();
+    if (rest.length === 0) { return raw; }
+    const quoted: string = this.quoteAuthor.displayName().trim();
+    const selfName: string = ownName.trim();
+    if ((selfName.length > 0 && targetName === selfName) ||
+      (quoted.length > 0 && targetName === quoted && (selfName.length === 0 || quoted === selfName))) {
+      return rest;
+    }
+    return raw;
   }
 
   /** 页面主文案（不编造：各字段有什么画什么） */
@@ -194,6 +234,7 @@ function readReplyItem(reader: ProtoReader): NotifyItem {
     }
   }
   if (hideForum) { item.forumName = ''; }
+  item.targetIsThread = item.quoteContent.trim().length === 0;
   return item;
 }
 
@@ -229,6 +270,8 @@ function readAgreeItem(reader: ProtoReader): NotifyItem {
   const item: NotifyItem = new NotifyItem();
   item.kind = 'agree';
   let actionTime: number = 0;
+  let threadFirstPid: number = 0;
+  let threadAgreeNum: number = -1;
   while (reader.hasMore()) {
     const tag: number = reader.readTag();
     if (tag === 1 && reader.wireType === WireType.LENGTH_DELIMITED) {
@@ -245,10 +288,16 @@ function readAgreeItem(reader: ProtoReader): NotifyItem {
           item.title = thread.readString();
         } else if (f === 18 && thread.wireType === WireType.LENGTH_DELIMITED) {
           item.threadAuthor = readAuthor(thread.readMessageView());
+        } else if (f === 27 && thread.wireType === WireType.VARINT) {
+          item.forumId = safeId(thread.readInt64().toString());
         } else if (f === 28 && thread.wireType === WireType.LENGTH_DELIMITED) {
           item.forumName = thread.readString();
         } else if (f === 45 && thread.wireType === WireType.VARINT) {
           item.timeMs = thread.readInt32() * 1000;
+        } else if (f === 52 && thread.wireType === WireType.VARINT) {
+          threadFirstPid = safeId(thread.readInt64().toString());
+        } else if (f === 124 && thread.wireType === WireType.VARINT) {
+          threadAgreeNum = Math.max(-1, thread.readInt32());
         } else {
           thread.skipField();
         }
@@ -280,10 +329,35 @@ function readAgreeItem(reader: ProtoReader): NotifyItem {
           item.postAuthor = readAuthor(post.readMessageView());
         } else if (f === 5 && post.wireType === WireType.LENGTH_DELIMITED) {
           const piece: ProtoReader = post.readMessageView();
+          let pieceType: number = 0;
+          let pieceText: string = '';
+          let pieceEmojiName: string = '';
           while (piece.hasMore()) {
             const field: number = piece.readTag();
-            if (field === 2 && piece.wireType === WireType.LENGTH_DELIMITED) { content += piece.readString(); }
-            else { piece.skipField(); }
+            if (field === 1 && piece.wireType === WireType.VARINT) {
+              pieceType = piece.readInt32();
+            } else if (field === 2 && piece.wireType === WireType.LENGTH_DELIMITED) {
+              pieceText = piece.readString();
+            } else if (field === 3 && piece.wireType === WireType.LENGTH_DELIMITED) {
+              pieceEmojiName = piece.readString();
+            } else {
+              piece.skipField();
+            }
+          }
+          if (pieceType === 3) {
+            content += '[图片]';
+          } else if (pieceType === 10) {
+            content += '[语音]';
+          } else if (pieceType === 2) {
+            if (pieceText.length > 0) {
+              content += pieceText;
+            } else if (pieceEmojiName.length > 0) {
+              content += pieceEmojiName.startsWith('#(')
+                ? pieceEmojiName
+                : (pieceEmojiName.startsWith('(') ? `#${pieceEmojiName}` : `#(${pieceEmojiName})`);
+            }
+          } else if (pieceText.length > 0) {
+            content += pieceText;
           }
         } else {
           post.skipField();
@@ -295,6 +369,13 @@ function readAgreeItem(reader: ProtoReader): NotifyItem {
     }
   }
   if (actionTime > 0) { item.timeMs = actionTime; }
+  item.targetIsThread = !item.hasPost;
+  if (item.hasPost) {
+    item.targetPid = item.postId;
+  } else {
+    item.targetPid = threadFirstPid;
+    item.targetAgreeCount = threadAgreeNum;
+  }
   return item;
 }
 

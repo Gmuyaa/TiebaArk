@@ -2,12 +2,14 @@ import { motionConfig, motionDuration, motionSwiperCurve } from '../common/appea
 import { haptics } from '../common/appearance/Haptics';
 import { materialAdapter } from '../common/material/MaterialAdapter';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { TopBarBlurStyle, TopBarBlurTrigger, topBarBlurTriggerOffsetVp } from '../model/TopBarBlur';
 import {
   ForumLinearBlurParams,
   emptyLinearBlurParams,
   resolveLinearTopBarBlur,
   resolveStatusBarLinearBlur
 } from '../common/appearance/TopBarBlurStyleBuilder';
+import { publishForumAvatarUpdate } from './ForumAvatarImage';
 import { BottomScrimSurface } from './BottomFadeScrim';
 import { TopBarBlurScrim } from './TopBarBlurScrim';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
@@ -83,6 +85,10 @@ const CHANNELS_NO_FOLLOW: FeedChannel[] = [
 const PREFETCH_ITEMS: number = 5;
 
 const REFRESH_ECHO_MS: number = 300;
+/** 首次批量补全吧头像的上限与延迟，避免首屏刚出图时并发抢占主图下载连接池。 */
+const INITIAL_AVATAR_PREFETCH_LIMIT: number = 12;
+const AVATAR_PREFETCH_DELAY_MS: number = 240;
+const EMPTY_CARD_IMAGES: string[] = [];
 
 /**
  * 下拉刷新触发门槛 / 刷新稳态下压带高（vp）= 96（与吧资料页一致）。`refreshOffset` 就是框架为指示器让出的
@@ -196,6 +202,12 @@ export struct ForumListView {
   private followSource: ThreadBriefDataSource = new ThreadBriefDataSource();
   /** 对象内补图保持卡片身份；刷新产生的新对象即使同 tid 也必须重新绑定内容。 */
   private cardKeys: WeakMap<ThreadBrief, string> = new WeakMap();
+  private cardMenus: WeakMap<ThreadBrief, MenuElement[]> = new WeakMap();
+  private cardImageLists: WeakMap<ThreadBrief, string[]> = new WeakMap();
+  private cardPostedTimes: WeakMap<ThreadBrief, string> = new WeakMap();
+  private queuedAvatarBriefs: WeakSet<ThreadBrief> = new WeakSet();
+  private recommendAvatarTimer: number = -1;
+  private followAvatarTimer: number = -1;
   private nextCardKey: number = 0;
 
   private cardKey(item: ThreadBrief): string {
@@ -205,6 +217,39 @@ export struct ForumListView {
       this.cardKeys.set(item, key);
     }
     return key;
+  }
+
+  private stableCardImages(item: ThreadBrief): string[] {
+    if (item.images.length > 0) {
+      return item.images;
+    }
+    if (item.coverImage.length === 0) {
+      return EMPTY_CARD_IMAGES;
+    }
+    let cached: string[] | undefined = this.cardImageLists.get(item);
+    if (cached === undefined) {
+      cached = [item.coverImage];
+      this.cardImageLists.set(item, cached);
+    }
+    return cached;
+  }
+
+  private stableCardMenu(item: ThreadBrief): MenuElement[] {
+    let cached: MenuElement[] | undefined = this.cardMenus.get(item);
+    if (cached === undefined) {
+      cached = buildThreadCardMenu(this.getUIContext(), item);
+      this.cardMenus.set(item, cached);
+    }
+    return cached;
+  }
+
+  private stablePostedTime(item: ThreadBrief): string {
+    let cached: string | undefined = this.cardPostedTimes.get(item);
+    if (cached === undefined) {
+      cached = formatFeedTime(item.postedMs, Date.now());
+      this.cardPostedTimes.set(item, cached);
+    }
+    return cached;
   }
   @Event onOpenImages: (urls: string[], index: number, images?: ViewerImage[]) => void =
     (_urls: string[], _index: number, _images?: ViewerImage[]): void => {};
@@ -242,21 +287,28 @@ export struct ForumListView {
   }
 
   private syncChannelScrollY(channel: string, scroller: ListScroller): void {
+    // 顶栏模糊关闭或常亮时不依赖滚距；滑动期间零状态变更，避免每帧重算全屏模糊。
+    if (topBarBlurStore.style === TopBarBlurStyle.OFF || topBarBlurStore.trigger === TopBarBlurTrigger.ALWAYS) {
+      return;
+    }
     try {
       const y: number = scroller.currentOffset().yOffset;
       if (!Number.isFinite(y)) { return; }
-      const clamped: number = Math.max(0, y);
+      // 滚过顶栏模糊饱和阈值（8~56vp）后夹紧为常量，长距离滑动期间零重绘、零 GPU 模糊参数重建。
+      const saturate: number = topBarBlurTriggerOffsetVp(topBarBlurStore.sensitivity) + 2;
+      const clamped: number = y >= saturate ? saturate : (y <= 0 ? 0 : Math.round(y * 0.5) * 2);
       if (channel === '关注') {
-        this.followScrollY = clamped;
+        if (this.followScrollY !== clamped) { this.followScrollY = clamped; }
       } else if (channel === '热榜') {
-        this.hotScrollY = clamped;
+        if (this.hotScrollY !== clamped) { this.hotScrollY = clamped; }
       } else {
-        this.recommendScrollY = clamped;
+        if (this.recommendScrollY !== clamped) { this.recommendScrollY = clamped; }
       }
     } catch (_) {}
   }
 
-  private topBarBlur(): ForumLinearBlurParams {
+  @Computed
+  get activeTopBarBlur(): ForumLinearBlurParams {
     const viewportH: number = Math.max(400, this.viewportHeight);
     const scrollY: number = this.activeChannelScrollY();
     if (this.topNavigationHidden) {
@@ -292,9 +344,6 @@ export struct ForumListView {
     );
   }
 
-  /** 普通 ThreadBrief 字段不单独触发更新；仅通知头像参数重读，不改变卡片身份。 */
-  @Local avatarEpoch: number = 0;
-
   private avatarQueue: ForumAvatarQueue | undefined = undefined;
 
   aboutToAppear(): void {
@@ -305,6 +354,16 @@ export struct ForumListView {
     this.onChannelActionsReady((label: string): void => { this.changeChannelByLabel(label); });
     const context: common.UIAbilityContext =
       this.getUIContext().getHostContext() as common.UIAbilityContext;
+
+    // 优先第一时间发出首刷网络请求，不等本地浏览历史/屏蔽库读取排队。
+    void this.vm.refreshRecommend(context);
+    void threadBlockStore.load(context);
+    this.avatarQueue = new ForumAvatarQueue(
+      (name: string, forumId: number): Promise<string> =>
+        // 双路取图（getforumdetail 优先、frs/page 回退）与设备身份/会话组装见 viewmodel/PageFetch。
+        fetchForumAvatarForPage(context, name, forumId, 'home'));
+    /* 数据源可能在组件创建前就已有缓存数据（例如从子页返回），先对齐一次再交给 LazyForEach。 */
+    this.syncAllFeedSources();
 
     loadBrowseHistory(context).then((items: BrowseItem[]): void => {
       // 浏览历史按时间倒序（最新在前），每个吧只取最新一条未过期的头像，且绝不覆盖已有新鲜缓存。
@@ -321,15 +380,6 @@ export struct ForumListView {
         }
       }
     });
-
-    void threadBlockStore.load(context);
-    this.avatarQueue = new ForumAvatarQueue(
-      (name: string, forumId: number): Promise<string> =>
-        // 双路取图（getforumdetail 优先、frs/page 回退）与设备身份/会话组装见 viewmodel/PageFetch。
-        fetchForumAvatarForPage(context, name, forumId, 'home'));
-    this.vm.refreshRecommend(context);
-    /* 数据源可能在组件创建前就已有缓存数据（例如从子页返回），先对齐一次再交给 LazyForEach。 */
-    this.syncFeedSources();
     /*
      * 读状态栏高度：玻璃头 expandSafeArea 铺进状态栏区后，顶部 padding 需要它来补偿；拿不到就保持首帧估计值。
      */
@@ -339,6 +389,17 @@ export struct ForumListView {
     }).catch(() => {
       // 保持估计值即可，不值得为此打断启动
     });
+  }
+
+  aboutToDisappear(): void {
+    if (this.recommendAvatarTimer >= 0) {
+      clearTimeout(this.recommendAvatarTimer);
+      this.recommendAvatarTimer = -1;
+    }
+    if (this.followAvatarTimer >= 0) {
+      clearTimeout(this.followAvatarTimer);
+      this.followAvatarTimer = -1;
+    }
   }
 
   private listSpacerH(): number {
@@ -711,31 +772,45 @@ export struct ForumListView {
       if (cached.length > 0) {
         item.sourceForumAvatar = cached;
         item.avatarStamp++;
-        this.avatarEpoch++;
         putForumAvatar(name, cached, item.sourceForumId);
+        publishForumAvatarUpdate(name, cached);
         return;
       }
     }
     this.avatarQueue.enqueue(name, (url: string): void => {
       if (url.length > 0) {
         item.sourceForumAvatar = url;
-        // 即使地址相同，也给失败的吧图一次重试机会；作者图和正文图保持原实例。
+        // 仅局部通知同名吧头像刷新，不再全局自增 avatarEpoch 触发全屏所有卡片重绘。
         item.avatarStamp++;
-        this.avatarEpoch++;
+        publishForumAvatarUpdate(name, url);
         hilog.info(0x0, 'TiebaTop', 'AVQ backfilled forum=%{public}s', name);
       }
     }, !fetched, item.sourceForumId);
   }
 
   /**
-   * 数据一到达就把缺吧头像的卡片批量入队。只在卡片 `onAppear` 里入队等于"滑到哪才查哪"，
-   * 首屏卡片要等布局完成才开始请求；这里整份可见列表逐条过一遍，命中缓存/已查/在飞/失败冷却的都由
-   * 队列自身短路，节奏仍由队列的并发上限与 FIFO 控制。
+   * 延后并限量预入队首屏附近缺失吧头像，避免刚刷出列表时几十个吧头像请求与帖子主图争抢带宽；
+   * 更靠后的卡片在滑近视口进入 `onAppear` 时再按需入队，已处理过的条目经 `WeakSet` 短路跳过。
    */
-  private queueMissingAvatars(list: ThreadBrief[]): void {
-    for (let i: number = 0; i < list.length; i++) {
-      this.maybeQueueAvatar(list[i]);
+  private scheduleMissingAvatars(channel: string, list: ThreadBrief[]): void {
+    if (list.length === 0) { return; }
+    const isFollow: boolean = channel === '关注';
+    const prevTimer: number = isFollow ? this.followAvatarTimer : this.recommendAvatarTimer;
+    if (prevTimer >= 0) {
+      clearTimeout(prevTimer);
     }
+    const timer: number = setTimeout((): void => {
+      if (isFollow) { this.followAvatarTimer = -1; } else { this.recommendAvatarTimer = -1; }
+      let queued: number = 0;
+      for (let i: number = 0; i < list.length && queued < INITIAL_AVATAR_PREFETCH_LIMIT; i++) {
+        const item: ThreadBrief = list[i];
+        if (this.queuedAvatarBriefs.has(item)) { continue; }
+        this.queuedAvatarBriefs.add(item);
+        this.maybeQueueAvatar(item);
+        queued += 1;
+      }
+    }, AVATAR_PREFETCH_DELAY_MS);
+    if (isFollow) { this.followAvatarTimer = timer; } else { this.recommendAvatarTimer = timer; }
   }
 
   private openForumPage(name: string): void {
@@ -800,13 +875,13 @@ export struct ForumListView {
         .width('100%')
         .height('100%')
         .backgroundColor(visualThemeStore.isPaper ? AppTheme.CARD : AppTheme.BG)
-        .linearGradientBlur(this.topBarBlur().radius, {
-          fractionStops: this.topBarBlur().stops,
+        .linearGradientBlur(this.activeTopBarBlur.radius, {
+          fractionStops: this.activeTopBarBlur.stops,
           direction: GradientDirection.Bottom
         })
         if (this.collapsedTopNavigationHeight === 0) {
           TopBarBlurScrim({
-            blurParams: this.topBarBlur(),
+            blurParams: this.activeTopBarBlur,
             surfaceMode: visualThemeStore.isPaper ? BottomScrimSurface.DETAIL : BottomScrimSurface.PAGE
           })
         }
@@ -966,19 +1041,27 @@ export struct ForumListView {
     }
   }
 
-  /**
-   * 把最新可见列表推给数据源。刷新、切频道、屏蔽规则变化都要经过这里 —— `LazyForEach` 只认数据源通知，
-   * 少了这一步就会停在旧的一批（`Repeat` 正是栽在这条上，见 `FeedList` 的说明）。
-   */
-  @Monitor('vm.threads', 'followVm.threads', 'blocks.hidden', 'blocks.blockedForums', 'blocks.blockedUsers')
-  syncFeedSources(): void {
-    this.recommendSource.sync(this.visibleRecommendThreads);
-    this.followSource.sync(this.visibleFollowThreads);
+  /** 推荐与关注频道分开同步，分页追加只增量更新当前频道，不再互相牵连重建。 */
+  @Monitor('vm.threads')
+  syncRecommendSource(): void {
+    const visible: ThreadBrief[] = this.visibleRecommendThreads;
+    this.recommendSource.sync(visible);
     this.syncChannelSections('推荐');
+    this.scheduleMissingAvatars('推荐', visible);
+  }
+
+  @Monitor('followVm.threads')
+  syncFollowSource(): void {
+    const visible: ThreadBrief[] = this.visibleFollowThreads;
+    this.followSource.sync(visible);
     this.syncChannelSections('关注');
-    // 数据到达即入队（不等卡片 onAppear），见 queueMissingAvatars 的说明。
-    this.queueMissingAvatars(this.visibleRecommendThreads);
-    this.queueMissingAvatars(this.visibleFollowThreads);
+    this.scheduleMissingAvatars('关注', visible);
+  }
+
+  @Monitor('blocks.hidden', 'blocks.blockedForums', 'blocks.blockedUsers')
+  syncAllFeedSources(): void {
+    this.syncRecommendSource();
+    this.syncFollowSource();
   }
 
   private sourceOf(channel: string): ThreadBriefDataSource {
@@ -1016,7 +1099,10 @@ export struct ForumListView {
           )
         })
         .onAppear(() => {
-          this.maybeQueueAvatar(item);
+          if (!this.queuedAvatarBriefs.has(item)) {
+            this.queuedAvatarBriefs.add(item);
+            this.maybeQueueAvatar(item);
+          }
         })
       }, (item: ThreadBrief): string => this.cardKey(item))
 
@@ -1027,7 +1113,7 @@ export struct ForumListView {
     .width('100%')
     .backgroundColor(!visualThemeStore.isPaper && this.feedCardPrefs.isFullBleed && !themeModeStore.isDark &&
       this.feedGridMetrics().columns === 1 ? AppTheme.CARD : Color.Transparent)
-    .cachedCount(Math.max(3, this.feedGridMetrics().columns * 3))
+    .cachedCount(Math.max(6, this.feedGridMetrics().columns * 4))
     .scrollBar(BarState.Off)
     .parallelGesture(PinchGesture({ fingers: 2 })
       .onActionEnd((event: GestureEvent): void => {
@@ -1428,15 +1514,6 @@ export struct ForumListView {
     })
   }
 
-  /** epoch 作为实参建立依赖；补图只更新子组件参数，保留作者图、正文图和点赞状态。 */
-  private cardForumAvatar(item: ThreadBrief, _epoch: number): string {
-    return item.sourceForumAvatar;
-  }
-
-  private cardForumAvatarRevision(item: ThreadBrief, _epoch: number): number {
-    return item.avatarStamp;
-  }
-
   @Builder
   ThreadCard(item: ThreadBrief) {
     ThreadPreviewCard({
@@ -1448,15 +1525,15 @@ export struct ForumListView {
         ? Math.max(160, this.feedGridMetrics().cardWidthVp - ThreadCardLayout.SIDE_PADDING * 2)
         : this.feedContentWidth(),
       authorName: item.authorName, authorAvatar: item.authorAvatar,
-      forumName: this.forumOf(item), forumAvatar: this.cardForumAvatar(item, this.avatarEpoch),
-      forumAvatarRevision: this.cardForumAvatarRevision(item, this.avatarEpoch),
-      postedTime: formatFeedTime(item.postedMs, Date.now()),
+      forumName: this.forumOf(item), forumAvatar: item.sourceForumAvatar,
+      forumAvatarRevision: item.avatarStamp,
+      postedTime: this.stablePostedTime(item),
       title: item.title, summary: item.summary,
       isHelp: item.isHelp,
       litType: materialAdapter.ambientLightEnabled()
         ? this.cardLitType
         : hdsEffect.PointLightIlluminatedType.NONE,
-      images: item.images.length > 0 ? item.images : (item.coverImage.length > 0 ? [item.coverImage] : []),
+      images: this.stableCardImages(item),
       isTop: this.vm.mode.length > 0 && item.isTop,
       isGood: this.vm.mode.length > 0 && item.isGood,
       agreeCount: item.agreeCount, replyCount: item.replyCount,
@@ -1474,7 +1551,7 @@ export struct ForumListView {
             if (reason.length > 0) { this.getUIContext().getPromptAction().showToast({ message: reason }); }
           });
       },
-      menu: buildThreadCardMenu(this.getUIContext(), item),
+      menu: this.stableCardMenu(item),
       canOpenAuthor: item.authorId > 0 || item.authorAvatar.length > 0,
       canOpenForum: this.forumOf(item).length > 0,
       onOpenAuthor: (): void => {

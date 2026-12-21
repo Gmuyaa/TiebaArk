@@ -4,8 +4,9 @@ import { preferences } from '@kit.ArkData';
 import { common, systemConfiguration } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
-  DEFAULT_FONT_SIZE_PREF, FONT_SIZE_BASE, FontSizePref, fontSizeLabel, fontSizeScaleOf,
-  legacyFontSize, normalizeCustomFontSize, normalizeFontSizePref
+  DEFAULT_FONT_SIZE_PREF, FONT_SIZE_BASE, FontSizePref,
+  fontSizeLabel, fontSizeScaleOf, legacyFontSize, normalizeCustomFontSize, normalizeFontSizePref,
+  snapFontSizeToStep
 } from './FontSizeScale';
 
 const DOMAIN: number = 0x0000;
@@ -32,6 +33,7 @@ export class FontSizeScaleStore {
   @Trace systemScale: number = 1.0;
 
   private loaded: boolean = false;
+  private lastAppliedScale: number = 0;
 
   /**
    * 启动时同步读偏好并立即应用（首帧前）。
@@ -92,6 +94,14 @@ export class FontSizeScaleStore {
     }
   }
 
+  /** 外观页滑块当前的逻辑字号（16 表示跟随系统 100% 档）。 */
+  currentSliderSize(): number {
+    if (this.previewSize > 0) {
+      return normalizeCustomFontSize(this.previewSize);
+    }
+    return this.pref === FontSizePref.SYSTEM ? FONT_SIZE_BASE : normalizeCustomFontSize(this.customSize);
+  }
+
   /** 外观预览卡读取的有效缩放比：拖动期平滑跟随 previewSize（16=系统字号），松手后回落已提交配置。 */
   effectivePreviewScale(): number {
     if (this.previewSize > 0) {
@@ -101,40 +111,43 @@ export class FontSizeScaleStore {
     return fontSizeScaleOf(this.pref, this.systemScale, this.customSize);
   }
 
-  /** 滑块统一入口：拖动期间仅更新 previewSize 供预览卡 120Hz 响应；靠近 100% 轻度磁吸；松手/点击时再提交全应用缩放与落盘。 */
-  setSliderSize(size: number, context: common.UIAbilityContext, commit: boolean): void {
-    let next: number = normalizeCustomFontSize(size);
-    if (Math.abs(next - FONT_SIZE_BASE) <= 0.12) {
-      next = FONT_SIZE_BASE;
-    }
+  /**
+   * 滑块分档入口：所有输入自动对齐 5%（0.8fp）离散刻度；
+   * 拖动跨档时立即应用该档全局缩放，松手时若已在目标档位仅执行落盘，零二次跳变。
+   */
+  setSliderSize(size: number, context: common.UIAbilityContext, commit: boolean): number {
+    const next: number = snapFontSizeToStep(size);
     if (!commit) {
       this.previewSize = next;
-      return;
+      const previewScale: number = next === FONT_SIZE_BASE ? this.systemScale : next / FONT_SIZE_BASE;
+      this.applyScale(previewScale, context);
+      return next;
     }
     this.previewSize = 0;
     if (next === FONT_SIZE_BASE) {
       this.customSize = FONT_SIZE_BASE;
       this.setPref(FontSizePref.SYSTEM, context);
-      return;
+      this.apply(context);
+      return FONT_SIZE_BASE;
     }
     this.setCustomSize(next, context, true);
+    this.apply(context);
+    return next;
   }
 
   /** 按百分比步进调整字号（如 ±5%），自动贴齐 5% 网格与 100% 基准并立即提交。 */
-  stepSliderSize(deltaPercent: number, context: common.UIAbilityContext): void {
+  stepSliderSize(deltaPercent: number, context: common.UIAbilityContext): number {
     if (!Number.isFinite(deltaPercent) || deltaPercent === 0) {
-      return;
+      return this.currentSliderSize();
     }
-    const currentSize: number = this.previewSize > 0
-      ? normalizeCustomFontSize(this.previewSize)
-      : (this.pref === FontSizePref.SYSTEM ? FONT_SIZE_BASE : normalizeCustomFontSize(this.customSize));
+    const currentSize: number = this.currentSliderSize();
     const currentPercent: number = (currentSize / FONT_SIZE_BASE) * 100;
     const step: number = Math.abs(deltaPercent);
     const nextPercent: number = deltaPercent > 0
       ? Math.floor(currentPercent / step + 1e-6) * step + step
       : Math.ceil(currentPercent / step - 1e-6) * step - step;
     const nextSize: number = normalizeCustomFontSize((nextPercent / 100) * FONT_SIZE_BASE);
-    this.setSliderSize(nextSize, context, true);
+    return this.setSliderSize(nextSize, context, true);
   }
 
   private save(context: common.UIAbilityContext): void {
@@ -209,8 +222,16 @@ export class FontSizeScaleStore {
    */
   private apply(context: common.UIAbilityContext): void {
     const scale: number = fontSizeScaleOf(this.pref, this.systemScale, this.customSize);
+    this.applyScale(scale, context);
+  }
+
+  private applyScale(scale: number, context: common.UIAbilityContext): void {
+    if (Math.abs(scale - this.lastAppliedScale) < 1e-4) {
+      return;
+    }
     try {
       context.getApplicationContext().setFontSizeScale(scale);
+      this.lastAppliedScale = scale;
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'setFontSizeScale failed: %{public}s', String(e));
     }

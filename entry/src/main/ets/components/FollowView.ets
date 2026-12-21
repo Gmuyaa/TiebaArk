@@ -22,6 +22,7 @@ import { LoginEmptyView } from './LoginEmptyView';
 import { ForumAvatarImage, forumAvatarRadius } from './ForumAvatarImage';
 import { BrowseHistoryChanges, browseHistoryChanges } from '../utils/BrowseHistory';
 import { AppTheme } from '../theme/Theme';
+import { FONT_SCALE_MAX_DISPLAY } from '../common/appearance/FontSizeScale';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 import { NavigationService } from '../navigation/AppNavigation';
 import { SignStrategyStore, signStrategyStore } from '../common/appearance/SignStrategyStore';
@@ -421,6 +422,7 @@ export struct FollowView {
       Row({ space: 12 }) {
         Text('进吧')
           .fontSize(UiLayout.ROOT_TITLE)
+          .maxFontScale(FONT_SCALE_MAX_DISPLAY)
           .fontWeight(FontWeight.Bold)
           .fontColor(AppTheme.TEXT_MAIN)
           .layoutWeight(1)

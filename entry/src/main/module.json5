@@ -55,6 +55,62 @@
             "actions": [
               "ohos.want.action.home"
             ]
+          },
+          {
+            "entities": [
+              "entity.system.browsable"
+            ],
+            "actions": [
+              "ohos.want.action.viewData"
+            ],
+            "uris": [
+              { "scheme": "https", "host": "tieba.baidu.com", "pathStartWith": "p/" },
+              { "scheme": "http", "host": "tieba.baidu.com", "pathStartWith": "p/" },
+              { "scheme": "https", "host": "tieba.baidu.com", "path": "f" },
+              { "scheme": "http", "host": "tieba.baidu.com", "path": "f" },
+              { "scheme": "https", "host": "tieba.baidu.com", "pathStartWith": "mo/q/" },
+              { "scheme": "http", "host": "tieba.baidu.com", "pathStartWith": "mo/q/" },
+              { "scheme": "https", "host": "tieba.baidu.com", "pathStartWith": "hottopic/" },
+              { "scheme": "http", "host": "tieba.baidu.com", "pathStartWith": "hottopic/" },
+              { "scheme": "https", "host": "tieba.baidu.com", "pathStartWith": "home/main" },
+              { "scheme": "http", "host": "tieba.baidu.com", "pathStartWith": "home/main" },
+              { "scheme": "https", "host": "tieba.baidu.com", "pathStartWith": "index/tbwise/forum" },
+              { "scheme": "http", "host": "tieba.baidu.com", "pathStartWith": "index/tbwise/forum" },
+              { "scheme": "https", "host": "tieba.baidu.com", "pathStartWith": "share/" },
+              { "scheme": "http", "host": "tieba.baidu.com", "pathStartWith": "share/" },
+              { "scheme": "https", "host": "www.tieba.com", "pathStartWith": "p/" },
+              { "scheme": "http", "host": "www.tieba.com", "pathStartWith": "p/" },
+              { "scheme": "https", "host": "www.tieba.com", "path": "f" },
+              { "scheme": "http", "host": "www.tieba.com", "path": "f" },
+              { "scheme": "https", "host": "www.tieba.com", "pathStartWith": "mo/q/" },
+              { "scheme": "http", "host": "www.tieba.com", "pathStartWith": "mo/q/" },
+              { "scheme": "https", "host": "tieba.com", "pathStartWith": "p/" },
+              { "scheme": "http", "host": "tieba.com", "pathStartWith": "p/" },
+              { "scheme": "https", "host": "tieba.com", "path": "f" },
+              { "scheme": "http", "host": "tieba.com", "path": "f" },
+              { "scheme": "https", "host": "c.tieba.baidu.com", "pathStartWith": "p/" },
+              { "scheme": "http", "host": "c.tieba.baidu.com", "pathStartWith": "p/" },
+              { "scheme": "https", "host": "c.tieba.baidu.com", "path": "f" },
+              { "scheme": "http", "host": "c.tieba.baidu.com", "path": "f" },
+              { "scheme": "https", "host": "c.tieba.baidu.com", "pathStartWith": "mo/q/" },
+              { "scheme": "http", "host": "c.tieba.baidu.com", "pathStartWith": "mo/q/" },
+              { "scheme": "https", "host": "tiebac.baidu.com", "pathStartWith": "p/" },
+              { "scheme": "http", "host": "tiebac.baidu.com", "pathStartWith": "p/" },
+              { "scheme": "https", "host": "tiebac.baidu.com", "path": "f" },
+              { "scheme": "http", "host": "tiebac.baidu.com", "path": "f" },
+              { "scheme": "https", "host": "wapp.baidu.com", "pathStartWith": "p/" },
+              { "scheme": "http", "host": "wapp.baidu.com", "pathStartWith": "p/" },
+              { "scheme": "https", "host": "wapp.baidu.com", "path": "f" },
+              { "scheme": "http", "host": "wapp.baidu.com", "path": "f" },
+              { "scheme": "https", "host": "wapp.baidu.com", "pathStartWith": "mo/q/" },
+              { "scheme": "http", "host": "wapp.baidu.com", "pathStartWith": "mo/q/" },
+              { "scheme": "https", "host": "jump2.bdimg.com", "pathStartWith": "p/" },
+              { "scheme": "http", "host": "jump2.bdimg.com", "pathStartWith": "p/" },
+              { "scheme": "https", "host": "jump2.bdimg.com", "path": "f" },
+              { "scheme": "http", "host": "jump2.bdimg.com", "path": "f" },
+              { "scheme": "com.baidu.tieba" },
+              { "scheme": "tbopen" }
+            ]
           }
         ]
       }

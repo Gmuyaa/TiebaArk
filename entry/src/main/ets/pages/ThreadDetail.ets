@@ -61,8 +61,9 @@ import { ViewerImage, bodyTransitionKey, isGifBodyImage } from '../model/ImageLo
 import { formatCommentTime } from '../model/TimeFormatter';
 import { emojiSrc } from '../common/emoji/EmojiSrc';
 import { POST_BODY_SIZE, POST_BODY_LINE_HEIGHT, POST_NICKNAME_SIZE, POST_TITLE_SIZE,
-  COMMENT_BODY_SIZE, COMMENT_BODY_LINE_HEIGHT, COMMENT_NICKNAME_SIZE,
+  POST_TITLE_LINE_HEIGHT, COMMENT_BODY_SIZE, COMMENT_BODY_LINE_HEIGHT, COMMENT_NICKNAME_SIZE,
   SUB_REPLY_BODY_SIZE, SUB_REPLY_LINE_HEIGHT } from '../common/appearance/PostTypography';
+import { FONT_SCALE_MAX_CHROME, FONT_SCALE_MAX_TITLE } from '../common/appearance/FontSizeScale';
 import { CARD_IMAGE_GAP, FULL_BLEED_IMAGE_GAP } from '../model/HomeFeedPresentation';
 import { MemePicItem } from '../model/MemeEmoji';
 import { FloorJumpResult, FloorJumpStatus, ThreadDetailVM } from '../viewmodel/ThreadDetailVM';
@@ -673,30 +674,49 @@ export struct ThreadDetailPage {
         return;
       }
       if (this.vm.errorText.length > 0 || !this.vm.loadedOnce) { return; }
-      // 封面 = 首楼第一张图的展示地址（列表卡片右侧要用）；没有图就存空串
+      // 封面 = 首楼第一张图的展示地址（列表卡片右侧要用）；同时顺手提取首楼摘要与图片总数
       let cover: string = '';
       let coverIsGif: boolean = false;
+      let imageCount: number = 0;
+      let summaryParts: string = '';
       for (const post of this.vm.posts) {
         if (post.floor === 1) {
           for (const piece of post.contents) {
-            if (piece.kind !== ContentKind.IMAGE) { continue; }
-            const url: string = piece.imageUrl.length > 0 ? piece.imageUrl : piece.originImageUrl;
-            if (url.length > 0) {
-              cover = url;
-              coverIsGif = isGifBodyImage(piece);
-              break;
+            if (piece.kind === ContentKind.IMAGE) {
+              const url: string = piece.imageUrl.length > 0 ? piece.imageUrl : piece.originImageUrl;
+              if (url.length > 0) {
+                if (cover.length === 0) {
+                  cover = url;
+                  coverIsGif = isGifBodyImage(piece);
+                }
+                imageCount++;
+              }
+            } else if (piece.kind === ContentKind.TEXT || piece.kind === ContentKind.REPLY_TARGET ||
+              piece.kind === ContentKind.LINK || piece.kind === ContentKind.TOPIC) {
+              if (summaryParts.length < 120) {
+                summaryParts += piece.text;
+              }
+            } else if (piece.kind === ContentKind.EMOJI) {
+              if (summaryParts.length < 120 && piece.emojiName.length > 0) {
+                summaryParts += piece.emojiName.startsWith('#(')
+                  ? piece.emojiName
+                  : (piece.emojiName.startsWith('(') ? `#${piece.emojiName}` : `#(${piece.emojiName})`);
+              }
             }
           }
           break;
         }
       }
+      const normalizedSummary: string = summaryParts.replace(/\s+/g, ' ').trim().slice(0, 120);
+      const historySummary: string = normalizedSummary === this.vm.detail.title.trim() ? '' : normalizedSummary;
       const forumName: string = this.vm.detail.forumName;
       MyListVM.record(context, tidForHistory,
         this.vm.detail.title, forumName,
         cover, this.vm.detail.forumAvatar,
         // 标题与吧名都没有 → 这个帖子在服务端已经不存在，历史里就标成已删除
         this.vm.detail.title.length === 0 && forumName.length === 0,
-        this.vm.detail.forumId, coverIsGif);
+        this.vm.detail.forumId, coverIsGif,
+        historySummary, imageCount, this.vm.detail.replyCount);
     }).catch(() => {
       // 加载失败不记历史，也不打断页面
     });
@@ -2616,6 +2636,7 @@ export struct ThreadDetailPage {
           })
           Text(this.forumTitleText())
             .fontSize(UiLayout.HEADER_TITLE)
+            .maxFontScale(FONT_SCALE_MAX_CHROME)
             .fontWeight(600)
             .fontColor(AppTheme.TEXT_MAIN)
             .maxLines(1)
@@ -3366,9 +3387,10 @@ export struct ThreadDetailPage {
   @Builder
   MainThreadTitle(title: string) {
     TaggedThreadText({ text: title, labels: this.vm.detail.isHelp ? ['求助'] : [],
-      textSize: visualThemeStore.isPaper ? PaperLayout.READING_TITLE : POST_TITLE_SIZE,
-      lineSize: visualThemeStore.isPaper ? 34 : 25,
-      weight: visualThemeStore.isPaper ? FontWeight.Bold : 600,
+      textSize: POST_TITLE_SIZE,
+      lineSize: POST_TITLE_LINE_HEIGHT,
+      weight: 600,
+      maxScale: FONT_SCALE_MAX_TITLE,
       textColor: AppTheme.TEXT_MAIN, lines: Number.MAX_SAFE_INTEGER })
   }
 
@@ -3404,8 +3426,8 @@ export struct ThreadDetailPage {
         // 正文多图走等大方格并铺开全部图片；单图走正文几何（commentPreview = false）：
         // 按评论口径会把长截图压成细条，这里不能传 true。
         this.RichPieces(this.videoMode ? item.contents.filter((piece: ContentPiece): boolean =>
-          !(piece.kind === ContentKind.LINK && (piece.link === this.vm.detail.video?.url || /^https?:\/\/tb-video\.bdstatic\.com\//.test(piece.link)))) : item.contents, visualThemeStore.isPaper ? PaperLayout.READING_BODY : POST_BODY_SIZE,
-          visualThemeStore.isPaper ? PaperLayout.READING_LINE : POST_BODY_LINE_HEIGHT, AppTheme.TEXT_MAIN,
+          !(piece.kind === ContentKind.LINK && (piece.link === this.vm.detail.video?.url || /^https?:\/\/tb-video\.bdstatic\.com\//.test(piece.link)))) : item.contents, POST_BODY_SIZE,
+          POST_BODY_LINE_HEIGHT, AppTheme.TEXT_MAIN,
           visualThemeStore.isPaper ? PaperLayout.READING_BLOCK_GAP : 9, false, true,
           this.mainImageWidth(), true)
       }
@@ -3694,7 +3716,7 @@ export struct ThreadDetailPage {
     }
     .fontSize(fontSize)
     .fontColor(textColor)
-    .lineHeight(lineHeight)
+    .lineHeight(`${lineHeight}fp`)
     .width('100%')
   }
 

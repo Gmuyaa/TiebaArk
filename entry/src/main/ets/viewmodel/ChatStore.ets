@@ -24,8 +24,10 @@ import {
   ChatContact, ChatContactPage, ChatGroup, ChatMessage, ChatPeer, GROUP_TYPE_NOTIFY, GROUP_TYPE_OFFICIAL,
   GROUP_TYPE_PRIVATE, ImGroupSeed,
   ImInitInfo, ImPushNotify, ImReadAck, ImSendAck, ImSyncGroup, ImSyncResult, MSG_TYPE_READED,
-  distinctPeerCount, dedupeChatMessages, encodeChatImageContent, matchContactGroup, mergeChatMessages,
-  parseChatContacts, parseImPushNotify, parseImReadAck, parseImSendAck, parseImSync, peerThreadKey
+  distinctPeerCount, dedupeChatMessages, encodeChatImageContent, isRemovedContactSuppressed,
+  isRemovedGroupSuppressed, isRemovedMessageSuppressed, matchContactGroup, mergeChatMessages,
+  parseChatContacts, parseImPushNotify, parseImReadAck, parseImSendAck, parseImSync, peerThreadKey,
+  removedKeysForGroup
 } from '../model/Chat';
 
 const DOMAIN: number = 0x0000;
@@ -33,6 +35,11 @@ const TAG: string = 'ChatStore';
 const MAX_MESSAGES_PER_GROUP: number = CHAT_HISTORY_MAX_MESSAGES_PER_GROUP;
 
 type ChatListener = () => void;
+
+class ZeroWatermarkRevival {
+  keys: string[] = [];
+  msgId: bigint = BigInt(0);
+}
 
 export class ChatStore {
   private owner: string = '';
@@ -216,21 +223,54 @@ export class ChatStore {
     this.schedulePersist();
   }
 
-  /** 删除会话（本地）：从列表移除，并记住 key，重建会话时不再自动回来。 */
+  /** 本地持久化的账号桶：优先 authSession 已确认的贴吧 uid，尚未就绪时退回 IM 握手确认的 selfUid。 */
+  private storageAccount(): string {
+    const fromAuth: string = chatHistoryOwner();
+    if (fromAuth.length > 0) { return fromAuth; }
+    return this.selfUid > BigInt(0) ? `u${this.selfUid.toString()}` : '';
+  }
+
+  private maxMsgIdOfGroup(group: ChatGroup | undefined, msgs: ChatMessage[]): bigint {
+    let maxId: bigint = group !== undefined && group.lastMsgId > BigInt(0) ? group.lastMsgId : BigInt(0);
+    if (group !== undefined && group.lastMessage !== undefined && group.lastMessage.msgId > maxId) {
+      maxId = group.lastMessage.msgId;
+    }
+    for (let i = 0; i < msgs.length; i++) {
+      if (msgs[i].msgId > maxId) { maxId = msgs[i].msgId; }
+    }
+    return maxId;
+  }
+
+  /** 删除会话（本地）：从列表移除，并按当前最大 msgId 记录删除水位，刷新/重启不再自动回来。 */
   async removeGroup(context: common.UIAbilityContext, groupIdText: string): Promise<void> {
+    this.appContext = context;
+    const owner: string = this.owner;
     const group: ChatGroup | undefined = this.groups.get(groupIdText);
-    const uidKey: string = group !== undefined && group.peer.uid > BigInt(0)
-      ? `uid:${group.peer.uidText}` : '';
+    const msgs: ChatMessage[] = this.messages.get(groupIdText) ?? [];
+    const watermark: bigint = this.maxMsgIdOfGroup(group, msgs);
+    const rawGroupId: bigint = group !== undefined ? group.groupId : BigInt(0);
+    const peerUid: bigint = group !== undefined ? group.peer.uid : BigInt(0);
+    const peerUidText: string = group !== undefined ? group.peer.uidText : '';
+    const keys: string[] = removedKeysForGroup(groupIdText, rawGroupId, peerUid, peerUidText);
     const removed: boolean = this.groups.delete(groupIdText);
     this.messages.delete(groupIdText);
+    // 先同步写入内存删除水位，防止并发在途的 loadContacts / syncAll 在落盘前把会话复活
+    chatLocalPrefs.markRemovedInMemory(keys, watermark);
     if (removed) {
       this.notify();
-      this.schedulePersist();
     }
-    await chatLocalPrefs.setRemoved(context, groupIdText, true);
-    // contacts 会用 `u:<uid>` 把同一个会话重建出来，所以按 uid 也记一份
-    if (uidKey.length > 0) {
-      await chatLocalPrefs.setRemoved(context, uidKey, true);
+    const storage: string = this.storageAccount();
+    if (storage.length > 0) {
+      if (!chatLocalPrefs.isLoadedFor(storage)) {
+        await chatLocalPrefs.load(context, storage);
+      }
+      await chatLocalPrefs.setRemovedWatermarks(context, keys, watermark);
+      this.clearPersistTimer();
+      if (this.owner === owner && this.storageAccount() === storage) {
+        await saveChatHistory(context, storage, Array.from(this.groups.values()), this.messages);
+      }
+    } else {
+      await chatLocalPrefs.setRemovedWatermarks(context, keys, watermark);
     }
   }
 
@@ -335,29 +375,34 @@ export class ChatStore {
   private schedulePersist(): void {
     const ctx: common.UIAbilityContext | undefined = this.appContext;
     const owner: string = this.owner;
-    const storage: string = chatHistoryOwner();
+    const storage: string = this.storageAccount();
     if (ctx === undefined || owner.length === 0 || storage.length === 0) { return; }
     this.clearPersistTimer();
     this.persistTimer = setTimeout((): void => {
       this.persistTimer = -1;
       // 落盘键与账号身份都还没变才写：换号后这次刷新属于上一个账号，不能写到新账号的桶里。
-      if (this.owner !== owner || this.appContext === undefined || chatHistoryOwner() !== storage) { return; }
+      if (this.owner !== owner || this.appContext === undefined || this.storageAccount() !== storage) { return; }
       void saveChatHistory(this.appContext, storage, Array.from(this.groups.values()), this.messages);
     }, 500);
   }
 
   private async hydrateFromDisk(context: common.UIAbilityContext, owner: string): Promise<void> {
     // 落盘按账号身份（u<uid>）分桶：owner 是进程内代次，只用于让在途结果失效，不能当存储键。
-    const storage: string = chatHistoryOwner();
+    const storage: string = this.storageAccount();
     if (storage.length === 0 || this.hydratedOwner === storage) { return; }
     this.hydratedOwner = storage;
     await chatLocalPrefs.load(context, storage);
     const restored: RestoredChatHistory = await loadChatHistory(context, storage);
-    if (this.owner !== owner || chatHistoryOwner() !== storage) { return; }
+    if (this.owner !== owner || this.storageAccount() !== storage) { return; }
     let changed: boolean = false;
     for (const group of restored.groups) {
-      if (chatLocalPrefs.isRemoved(group.groupIdText)) { continue; }
-      if (group.peer.uid > BigInt(0) && chatLocalPrefs.isRemoved(`uid:${group.peer.uidText}`)) { continue; }
+      const diskMsgs: ChatMessage[] | undefined = restored.messages.get(group.groupIdText);
+      const groupMaxMsgId: bigint = this.maxMsgIdOfGroup(group, diskMsgs ?? []);
+      const removalKeys: string[] = removedKeysForGroup(group.groupIdText, group.groupId,
+        group.peer.uid, group.peer.uidText);
+      if (isRemovedGroupSuppressed(chatLocalPrefs.removedWatermarkMap(), removalKeys, groupMaxMsgId)) {
+        continue;
+      }
       if (chatLocalPrefs.isPinned(group.groupIdText)) { group.pinned = true; }
       const existing: ChatGroup | undefined = this.groups.get(group.groupIdText);
       if (existing === undefined) {
@@ -374,10 +419,13 @@ export class ChatStore {
           changed = true;
         }
       }
-      const diskMsgs: ChatMessage[] | undefined = restored.messages.get(group.groupIdText);
       if (diskMsgs !== undefined && diskMsgs.length > 0) {
+        const allowedDiskMsgs: ChatMessage[] = diskMsgs.filter((m: ChatMessage): boolean =>
+          !isRemovedMessageSuppressed(chatLocalPrefs.removedWatermarkMap(), removalKeys, m.msgId,
+            m.msgType, false, true));
+        if (allowedDiskMsgs.length === 0) { continue; }
         const current: ChatMessage[] = this.messages.get(group.groupIdText) ?? [];
-        const merged: ChatMessage[] = mergeChatMessages(diskMsgs, current);
+        const merged: ChatMessage[] = mergeChatMessages(allowedDiskMsgs, current);
         const trimmed: ChatMessage[] = merged.length > MAX_MESSAGES_PER_GROUP
           ? merged.slice(merged.length - MAX_MESSAGES_PER_GROUP) : merged;
         this.messages.set(group.groupIdText, dedupeChatMessages(trimmed));
@@ -456,10 +504,21 @@ export class ChatStore {
         hilog.warn(DOMAIN, TAG, 'device identity unavailable, fell back to minimal handshake');
       }
       // 先读本地置顶/删除偏好，applySeeds 要用它过滤（按账号分桶，换号不串）
-      await chatLocalPrefs.load(context, chatHistoryOwner());
+      const initialStorage: string = this.storageAccount();
+      if (initialStorage.length > 0) {
+        await chatLocalPrefs.load(context, initialStorage);
+      }
       const info: ImInitInfo = await imSocket.login(authSession.session(), owner, device);
       if (this.owner !== owner) { return ''; }
       this.selfUid = info.userId;
+      // 首次登录早期 forumCacheUid 可能还没回来，握手拿到服务端确认的 selfUid 后再补齐本地偏好与历史
+      const resolvedStorage: string = this.storageAccount();
+      if (resolvedStorage.length > 0) {
+        await chatLocalPrefs.load(context, resolvedStorage);
+        if (this.owner !== owner) { return ''; }
+        await this.hydrateFromDisk(context, owner);
+        if (this.owner !== owner) { return ''; }
+      }
       this.applySeeds(info.groups);
       this.bindPush();
       this.notify();
@@ -524,11 +583,7 @@ export class ChatStore {
     const group: ChatGroup | undefined = this.groups.get(key);
     if (group === undefined) {
       // 本地没有这个会话（首次来信，或会话被删过）：按推送的 groupId 拉一次，
-      // applySync 会把会话建出来；否则"没有消息框就永远收不到消息"。
-      const ctx: common.UIAbilityContext | undefined = this.appContext;
-      if (ctx !== undefined && chatLocalPrefs.isRemoved(key)) {
-        await chatLocalPrefs.setRemoved(ctx, key, false);
-      }
+      // 由 applySync 按真实消息（非已读回执）决定是否重建，避免已读推送误复活已删会话。
       await this.pullGroupFromPush(notify);
       // 重建出来的会话也要算一条未读，否则回来是回来了、却没有红点
       const created: ChatGroup | undefined = this.groups.get(key);
@@ -546,7 +601,7 @@ export class ChatStore {
     cursor.groupIdText = key;
     cursor.lastMsgId = notify.newestMsgId > BigInt(1) ? notify.newestMsgId - BigInt(1) : BigInt(0);
     cursor.lastMsgIdText = cursor.lastMsgId.toString();
-    await this.syncWith([cursor]);
+    await this.syncWith([cursor], true);
     if (this.owner !== owner) { return; }
   }
 
@@ -557,7 +612,7 @@ export class ChatStore {
     cursor.groupIdText = notify.groupIdText;
     cursor.lastMsgId = notify.newestMsgId > BigInt(1) ? notify.newestMsgId - BigInt(1) : BigInt(1);
     cursor.lastMsgIdText = cursor.lastMsgId.toString();
-    await this.syncWith([cursor]);
+    await this.syncWith([cursor], true);
   }
 
   /**
@@ -650,7 +705,15 @@ export class ChatStore {
 
   /** 没有可信对应关系的 contact：按 uid 建/取一条只带身份的本地会话；本机删过的会话不再建回来。 */
   private contactOnlyGroup(contact: ChatContact): ChatGroup | undefined {
-    if (chatLocalPrefs.isRemoved(`uid:${contact.uid}`)) { return undefined; }
+    const uid: bigint = BigInt(contact.uid);
+    const contactLastId: bigint = contact.lastMsgId > 0 ? BigInt(contact.lastMsgId) : BigInt(0);
+    const effectiveUnread: number = contact.unread > 0
+      && (chatLocalPrefs.isReadAtOrAfter(`uid:${contact.uid}`, contactLastId)
+        || chatLocalPrefs.isReadAtOrAfter(`u:${contact.uid}`, contactLastId))
+      ? 0 : contact.unread;
+    if (isRemovedContactSuppressed(chatLocalPrefs.removedWatermarkMap(), uid, contactLastId, effectiveUnread)) {
+      return undefined;
+    }
     const key: string = `u:${contact.uid}`;
     const existing: ChatGroup | undefined = this.groups.get(key);
     if (existing !== undefined) { return existing; }
@@ -773,6 +836,7 @@ export class ChatStore {
       this.messages.set(canonical, merged);
       this.messages.delete(otherKey);
       if (other.pinned) { canonicalGroup.pinned = true; }
+      if (other.unread > canonicalGroup.unread) { canonicalGroup.unread = other.unread; }
       if (canonicalGroup.peer.userNameShow.length === 0) {
         canonicalGroup.peer.userNameShow = other.peer.userNameShow;
       }
@@ -884,7 +948,11 @@ export class ChatStore {
         continue;
       }
       if (seed.groupType !== GROUP_TYPE_PRIVATE) { continue; }
-      if (chatLocalPrefs.isRemoved(seed.groupIdText)) { continue; }
+      const seedRemovalKeys: string[] = removedKeysForGroup(seed.groupIdText, seed.groupId,
+        seed.peer.uid, seed.peer.uidText);
+      if (isRemovedGroupSuppressed(chatLocalPrefs.removedWatermarkMap(), seedRemovalKeys, seed.lastMsgId)) {
+        continue;
+      }
       let key: string = seed.groupIdText;
       let existing: ChatGroup | undefined = this.groups.get(key);
       if (existing === undefined) {
@@ -1046,7 +1114,7 @@ export class ChatStore {
     return cursor;
   }
 
-  private async syncWith(cursors: ImGroupCursor[]): Promise<string> {
+  private async syncWith(cursors: ImGroupCursor[], fromPush: boolean = false): Promise<string> {
     if (cursors.length === 0) { return ''; }
     const owner: string = this.owner;
     try {
@@ -1055,7 +1123,7 @@ export class ChatStore {
       if (this.owner !== owner) { return ''; }
       const result: ImSyncResult = parseImSync(body, this.selfUid);
       if (result.code !== 0) { return result.message.length > 0 ? result.message : '私信同步失败'; }
-      await this.applySync(result);
+      await this.applySync(result, fromPush);
       this.notify();
       this.schedulePersist();
       return '';
@@ -1066,7 +1134,16 @@ export class ChatStore {
     }
   }
 
-  private async applySync(result: ImSyncResult): Promise<void> {
+  private recordZeroRevival(list: ZeroWatermarkRevival[], keys: string[], msgId: bigint): void {
+    if (msgId <= BigInt(0) || !chatLocalPrefs.hasZeroRemovedWatermark(keys)) { return; }
+    const item: ZeroWatermarkRevival = new ZeroWatermarkRevival();
+    item.keys = keys;
+    item.msgId = msgId;
+    list.push(item);
+  }
+
+  private async applySync(result: ImSyncResult, fromPush: boolean = false): Promise<void> {
+    const zeroRevivals: ZeroWatermarkRevival[] = [];
     for (let i = 0; i < result.groups.length; i++) {
       const incoming: ImSyncGroup = result.groups[i];
       if (incoming.groupType === GROUP_TYPE_OFFICIAL) { this.applyOfficialGroup(incoming); continue; }
@@ -1085,7 +1162,19 @@ export class ChatStore {
         const peerUid: bigint = msg.fromSelf ? msg.toUid : msg.peer.uid;
         const peerText: string = msg.fromSelf ? msg.toUidText : msg.peer.uidText;
         if (peerUid <= BigInt(0)) { continue; }
-        const thread: ChatGroup = this.threadFor(container, peerUid, peerText,
+        if (msg.msgId > batchLast) { batchLast = msg.msgId; }
+        const resolvedPeerText: string = peerText.length > 0 ? peerText : peerUid.toString();
+        const threadKey: string = peerThreadKey(container.groupIdText, resolvedPeerText);
+        const existingThread: ChatGroup | undefined = this.groups.get(threadKey);
+        const removalKeys: string[] = removedKeysForGroup(threadKey, container.groupId, peerUid, resolvedPeerText);
+        if (isRemovedMessageSuppressed(chatLocalPrefs.removedWatermarkMap(), removalKeys, msg.msgId, msg.msgType,
+          fromPush, existingThread !== undefined && !existingThread.container)) {
+          continue;
+        }
+        if (fromPush && msg.msgType !== MSG_TYPE_READED) {
+          this.recordZeroRevival(zeroRevivals, removalKeys, msg.msgId);
+        }
+        const thread: ChatGroup = this.threadFor(container, peerUid, resolvedPeerText,
           msg.fromSelf ? undefined : msg.peer);
         // 归属改写成对端会话 key：去重键用的是 groupIdText，留着容器 id 会把同一条消息算成两条
         msg.groupIdText = thread.groupIdText;
@@ -1099,7 +1188,6 @@ export class ChatStore {
           thread.lastMsgId = msg.msgId;
           thread.lastMsgIdText = msg.msgIdText;
         }
-        if (msg.msgId > batchLast) { batchLast = msg.msgId; }
       }
       if (batchLast > container.lastMsgId) {
         container.lastMsgId = batchLast;
@@ -1113,6 +1201,17 @@ export class ChatStore {
         const msg: ChatMessage = result.userMessages[i];
         const gid: string = this.groupKeyForMessage(msg);
         if (gid.length === 0) { continue; }
+        const peerUid: bigint = msg.fromSelf ? msg.toUid : msg.peer.uid;
+        const peerText: string = msg.fromSelf ? msg.toUidText : msg.peer.uidText;
+        const existing: ChatGroup | undefined = this.groups.get(gid);
+        const removalKeys: string[] = removedKeysForGroup(gid, msg.groupId, peerUid, peerText);
+        if (isRemovedMessageSuppressed(chatLocalPrefs.removedWatermarkMap(), removalKeys, msg.msgId, msg.msgType,
+          fromPush, existing !== undefined && !existing.container)) {
+          continue;
+        }
+        if (fromPush && msg.msgType !== MSG_TYPE_READED) {
+          this.recordZeroRevival(zeroRevivals, removalKeys, msg.msgId);
+        }
         const list: ChatMessage[] = byGroup.get(gid) ?? [];
         list.push(msg);
         byGroup.set(gid, list);
@@ -1166,20 +1265,10 @@ export class ChatStore {
         }
       }
     }
-    // 新消息到达：本地删除过的会话要能回来（清掉 removed），否则删了就永远收不到
     const ctx: common.UIAbilityContext | undefined = this.appContext;
-    if (ctx === undefined) { return; }
-    for (let i = 0; i < result.groups.length; i++) {
-      const gid: string = result.groups[i].groupIdText;
-      if (gid.length === 0) { continue; }
-      if (chatLocalPrefs.isRemoved(gid)) {
-        await chatLocalPrefs.setRemoved(ctx, gid, false);
-      }
-      const group: ChatGroup | undefined = this.groups.get(gid);
-      const uid: string = group !== undefined ? group.peer.uidText : '';
-      if (uid.length > 0 && chatLocalPrefs.isRemoved(`uid:${uid}`)) {
-        await chatLocalPrefs.setRemoved(ctx, `uid:${uid}`, false);
-      }
+    if (ctx === undefined || zeroRevivals.length === 0) { return; }
+    for (let i = 0; i < zeroRevivals.length; i++) {
+      await chatLocalPrefs.advanceZeroRemovedWatermark(ctx, zeroRevivals[i].keys, zeroRevivals[i].msgId);
     }
   }
 
@@ -1252,6 +1341,16 @@ export class ChatStore {
         return ack.message.length > 0 ? ack.message : '发送失败';
       }
       this.applySendAck(groupIdText, local, ack);
+      if (ack.msgId > BigInt(0)) {
+        const updated: ChatGroup | undefined = this.groups.get(groupIdText);
+        const removalKeys: string[] = removedKeysForGroup(groupIdText,
+          updated !== undefined ? updated.groupId : ack.groupId,
+          updated !== undefined ? updated.peer.uid : peerUid,
+          updated !== undefined ? updated.peer.uidText : peerUid.toString());
+        if (chatLocalPrefs.hasZeroRemovedWatermark(removalKeys)) {
+          await chatLocalPrefs.advanceZeroRemovedWatermark(context, removalKeys, ack.msgId);
+        }
+      }
       this.notify();
       this.schedulePersist();
       return '';

@@ -11,6 +11,7 @@ import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { FeedCardStyleStore, feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
 import { SmWideColumnsStore, smWideColumnsStore } from '../common/appearance/SmWideColumnsStore';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
+import { FONT_SCALE_MAX_CHROME } from '../common/appearance/FontSizeScale';
 import { PageState, ListFooter } from '../components/PageState';
 import { RefreshSpinner, FORUM_REFRESH_OFFSET } from '../components/RefreshSpinner';
 import { ForumIdentity, FORUM_AVATAR_FRAME_SIZE, FORUM_IDENTITY_INTRO_GAP, FORUM_IDENTITY_INTRO_HEIGHT, FORUM_IDENTITY_TITLE_TOP } from '../components/ForumIdentity';
@@ -786,6 +787,7 @@ export struct ForumPage {
 
       Text(this.titleText().endsWith('吧') ? this.titleText() : `${this.titleText()}吧`)
         .fontSize(UiLayout.HEADER_TITLE)
+        .maxFontScale(FONT_SCALE_MAX_CHROME)
         .fontWeight(600)
         .fontColor(AppTheme.TEXT_MAIN)
         .maxLines(1)
@@ -1023,7 +1025,7 @@ export struct ForumPage {
                 }
                 .width(28).height(28)
                 Text(this.titleText().endsWith('吧') ? this.titleText() : `${this.titleText()}吧`)
-                  .fontSize(UiLayout.HEADER_TITLE).fontWeight(600).fontColor(AppTheme.TEXT_MAIN)
+                  .fontSize(UiLayout.HEADER_TITLE).maxFontScale(FONT_SCALE_MAX_CHROME).fontWeight(600).fontColor(AppTheme.TEXT_MAIN)
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
                   .opacity(this.identityCovered ? 1 : 0)
                   .animation(motionConfig.fadeParam(220, 120))

@@ -1,3 +1,5 @@
+import { clampedFontScale, FONT_SCALE_MAX_CHROME } from './FontSizeScale';
+
 /** 普通页面的共同层级；设置专用尺寸继续由 SettingsLayout 管理。 */
 export class UiLayout {
   static readonly PAGE_GUTTER: number = 16;
@@ -18,6 +20,6 @@ export function searchFieldHeight(scale: number): number {
 }
 
 export function homeChannelHeight(scale: number): number {
-  const actual: number = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const actual: number = clampedFontScale(scale, FONT_SCALE_MAX_CHROME);
   return Math.max(30, Math.ceil(17 * actual * 1.4 + 4));
 }

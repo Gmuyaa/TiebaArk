@@ -1,9 +1,38 @@
-/** 吧头像组件：优先显示图片，加载失败时回退到文字头像。 */
+/** 吧头像组件：优先显示图片，加载失败时回退到文字头像；支持按吧名局部精准响应后台补图。 */
 import { AppTheme } from '../theme/Theme';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 
 export function forumAvatarRadius(size: number): number {
   return size * 14 / 64;
+}
+
+@ObservedV2
+class ForumAvatarLiveSlot {
+  @Trace url: string = '';
+  @Trace revision: number = 0;
+}
+
+const liveAvatarSlots: Map<string, ForumAvatarLiveSlot> = new Map<string, ForumAvatarLiveSlot>();
+
+function slotForForum(forumName: string): ForumAvatarLiveSlot | undefined {
+  const key: string = forumName.trim();
+  if (key.length === 0) { return undefined; }
+  let slot: ForumAvatarLiveSlot | undefined = liveAvatarSlots.get(key);
+  if (slot === undefined) {
+    slot = new ForumAvatarLiveSlot();
+    liveAvatarSlots.set(key, slot);
+  }
+  return slot;
+}
+
+/** 后台补图完成后仅通知同名吧头像组件自身刷新，不再触发整页帖子卡片重绘。 */
+export function publishForumAvatarUpdate(forumName: string, url: string): void {
+  const key: string = forumName.trim();
+  if (key.length === 0 || url.length === 0) { return; }
+  const slot: ForumAvatarLiveSlot | undefined = slotForForum(key);
+  if (slot === undefined) { return; }
+  slot.url = url;
+  slot.revision += 1;
 }
 
 @ComponentV2
@@ -33,15 +62,35 @@ export struct ForumAvatarImage {
   /** 加载失败标记：失败后改走文字兜底，不再留空方块 */
   @Local failed: boolean = false;
 
+  @Computed
+  get liveSlot(): ForumAvatarLiveSlot | undefined {
+    return slotForForum(this.forumName);
+  }
+
+  @Computed
+  get effectiveUrl(): string {
+    if (this.url.length > 0) {
+      return this.url;
+    }
+    const slot: ForumAvatarLiveSlot | undefined = this.liveSlot;
+    return slot !== undefined ? slot.url : '';
+  }
+
+  @Computed
+  get effectiveRevision(): number {
+    const slot: ForumAvatarLiveSlot | undefined = this.liveSlot;
+    return this.retryRevision + (slot !== undefined ? slot.revision : 0);
+  }
+
   /** URL 变化 = 换了一次地址（反查回填 / 刷新），重试标记必须复位 */
-  @Monitor('url', 'retryRevision')
+  @Monitor('effectiveUrl', 'effectiveRevision')
   onUrlChanged(): void {
     this.failed = false;
   }
 
   private errorHandler(url: string, revision: number): () => void {
     return (): void => {
-      if (url === this.url && revision === this.retryRevision) {
+      if (url === this.effectiveUrl && revision === this.effectiveRevision) {
         this.failed = true;
         this.onLoadError(url);
       }
@@ -60,14 +109,14 @@ export struct ForumAvatarImage {
 
   build() {
     Stack() {
-      if (this.url.length > 0 && !this.failed) {
-        Image(this.url)
+      if (this.effectiveUrl.length > 0 && !this.failed) {
+        Image(this.effectiveUrl)
           .width(this.avatarSize)
           .height(this.avatarSize)
           .borderRadius(this.radius)
           .objectFit(ImageFit.Cover)
           .backgroundColor(this.bgColor)
-          .onError(this.errorHandler(this.url, this.retryRevision))
+          .onError(this.errorHandler(this.effectiveUrl, this.effectiveRevision))
       } else {
         Text(this.glyph())
           .fontSize(this.glyphFontSize()).maxFontScale(1)

@@ -1,23 +1,30 @@
+/** 全屏图片查看器，支持一镜到底转场、缩放、惯性滑行、长图定位条、导出与当前图片超分。 */
 import { motionStore } from '../common/appearance/MotionStore';
 import { motionConfig, motionDuration, motionEdgeEffect, motionGeometryId, motionSwiperCurve } from '../common/appearance/MotionPolicy';
-import { ImageMenuPosition } from './ImageMenuPosition';
-import { smartReachStore } from '../common/appearance/SmartReachStore';
-import { MaterialTabs } from './MaterialTabs';
-import { MaterialSlot } from '../common/material/MaterialConfig';
+import { haptics } from '../common/appearance/Haptics';
 import { SavedEmojiManagerVM } from '../viewmodel/SavedEmojiManagerVM';
 import { ImageUploadInput } from '../model/ImageUpload';
-import { ImageTransitionSeed, ImageTransitionTarget, bindImageTransitionReturn, takeImageTransition,
-  closeImageTransition, imageFadeTransition, imageSharedDuration, imageLayerRetentionTransition } from './ImageTransition';
+import {
+  ImageTransitionSeed, ImageTransitionTarget, bindImageTransitionReturn, takeImageTransition,
+  closeImageTransition, imageFadeTransition, imageSharedDuration, imageLayerRetentionTransition
+} from './ImageTransition';
 import { ImageTransitionCrop } from '../model/ImageTransitionCrop';
-import { DismissDragFrame, evaluateDismissDrag, shouldDismissDrag } from '../model/ImageDismissGesture';
+import { DismissDragFrame, dismissCornerRadius, evaluateDismissDrag, shouldDismissDrag } from '../model/ImageDismissGesture';
 import {
   FlingMotionState, LongMinimapLayout, VIEWER_MAX_FLING_VELOCITY, VIEWER_MIN_FLING_VELOCITY,
   VIEWER_MIN_SCALE, ViewerTransform, applyEdgeResistance, computeLongMinimap, minimapScrubPanY,
-  shouldYieldHorizontalSwipe, stepFlingMotion, viewerDoubleTapScale, viewerMaxScale, viewerOffsetLimit, zoomAroundPoint
+  shouldYieldHorizontalSwipe, stepFlingMotionInPlace, viewerDoubleTapScale, viewerMaxScale, viewerOffsetLimit,
+  zoomAroundPoint
 } from '../model/ImageViewerMotion';
-/** 全屏图片查看器，支持缩放、滑动切换、导出与当前图片超分。 */
+import { ListDataSource } from '../model/ListDataSource';
+import {
+  ViewerBackdropLayer, ViewerBottomDock, ViewerOverlayState,
+  ViewerPageBinding, ViewerPageItem, ViewerSessionUiState, ViewerToolbarState
+} from './ImageViewerState';
+import { LongImageMinimapOverlay, LongMinimapFrameState, LongMinimapIndicatorState } from './LongImageMinimap';
+import { StaticViewerImage, ViewerImageCompleteInfo } from './StaticViewerImage';
 
-import { AnimatorResult, display, promptAction, UIUtils, window } from '@kit.ArkUI';
+import { AnimatorResult, display, UIUtils, window } from '@kit.ArkUI';
 import { AppTheme } from '../theme/Theme';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -26,20 +33,15 @@ import { KeyCode } from '@ohos.multimodalInput.keyCode';
 import {
   imageFileName,
   saveImageToGallery,
-  shareImageFile,
-  writeImageToCache
+  writeImageToCacheAsync
 } from '../utils/ImageExport';
-import { fetchImageBytes } from '../net/ImageDownload';
-import { superResolutionStore } from '../common/appearance/SuperResolutionStore';
+import { clearImageBytesCache, fetchImageBytes, peekCachedImageBytes } from '../net/ImageDownload';
 import { longImageMinimapStore } from '../common/appearance/LongImageMinimapStore';
 import { imageLoadStore } from '../common/appearance/ImageLoadStore';
 import {
   ImageLoadPolicy, ViewerImage, formatOriginBytes, viewerCanLoadOrigin, viewerSource
 } from '../model/ImageLoadPolicy';
-import {
-  SrStatus, SR_BUTTON_BASE, SR_BUTTON_ICON, SR_BUTTON_INSET, SR_BUTTON_MARGIN, SR_BUTTON_TOUCH,
-  SrButtonBox, srButtonPosition
-} from '../model/ImageSuperResolution';
+import { SrStatus } from '../model/ImageSuperResolution';
 import {
   ImageSuperResolutionSession,
   PageSuperResolutionState,
@@ -50,7 +52,10 @@ const MIN_SCALE: number = VIEWER_MIN_SCALE;
 const ANIMATION_DURATION: number = 180;
 const DOUBLE_TAP_DURATION: number = 220;
 const MINIMAP_HIDE_DELAY_MS: number = 1500;
-const MINIMAP_HIT_PAD: number = 8;
+/** 延迟预取导出字节，躲开入场一镜到底 300ms 动画和连续快速翻页。 */
+const EXPORT_PREFETCH_DELAY_MS: number = 360;
+/** 下拉拖动返回时向缩略图圆角自然过渡的目标半径（vp）。 */
+const DISMISS_SOURCE_RADIUS: number = 12;
 /** 解码尺寸可能有取整误差；明显不同的预览/原图比例不能错误共享返回。 */
 const SHARED_ASPECT_TOLERANCE: number = 0.01;
 /** 导出菜单日志域；只记状态与地址前 60 字符，不含凭据 */
@@ -69,12 +74,6 @@ class ImageReturnPageState {
   aspectRatio: number = 0;
 }
 
-interface ImageCompleteInfo {
-  width: number;
-  height: number;
-  loadingStatus: number;
-}
-
 enum ImageLoadState {
   LOADING,
   SUCCESS,
@@ -82,40 +81,36 @@ enum ImageLoadState {
 }
 
 /**
- * 每页的缩放 / 位移状态就放在页内（`@State`），不再由父组件持有 `@Observed` 数组 + `@ObjectLink`：
- * 放大后 `PanGesture` 会独占横向手势，`swipe` 与 `fling` 都推不动 `Swiper`，即放大状态下根本切不了页，
- * "翻页时复位别的页"永远不会发生。新页在 `aboutToAppear` 里自然回到 1x，够用且少一层状态。
+ * 单页缩放 / 平移 / 长图阅读页：
+ * - 通过 `@ObjectLink` 精准接收 `binding` / `sessionUi` / `sr`，适配 `LazyForEach` 零重建更新；
+ * - 主图 `StaticViewerImage` 与 120Hz `scale/translate` 解耦，长图定位条采用纯 `translate` 合成。
  */
-
 @Component
 struct ZoomableImagePage {
-  @Prop @Watch('onImageUrlChanged') imageUrl: string = '';
-  @Prop transitionId: string = '';
-  @Prop returnId: string = '';
-  @Prop returnCropUsable: boolean = false;
-  @Prop returnCropScale: number = 1;
-  @Prop returnCropCenterX: string = '50%';
-  @Prop returnCropCenterY: string = '50%';
-  @Prop returnContentAspectRatio: number = 0;
+  index: number = 0;
+  isInitialPage: boolean = false;
+  explicitLong: boolean = false;
+  transitionPreview: string = '';
+  transitionCrop: ImageTransitionCrop | undefined = undefined;
+
+  @ObjectLink @Watch('onBindingChanged') binding: ViewerPageBinding;
+  @ObjectLink @Watch('onSessionUiChanged') sessionUi: ViewerSessionUiState;
+  @ObjectLink @Watch('onSrChanged') sr: PageSuperResolutionState;
+
   canUpdateSession: () => boolean = (): boolean => true;
   onRegisterReturnState: (index: number, read: () => ImageReturnPageState) => () => void =
     (_index: number, _read: () => ImageReturnPageState): (() => void) => (): void => {};
   private stopReturnState: () => void = (): void => {};
-  transitionPreview: string = '';
-  transitionCrop: ImageTransitionCrop | undefined = undefined;
-  @Prop @Watch('onPreviewHoldChanged') holdTransitionPreview: boolean = false;
   onReturnEligibility: (index: number, eligible: boolean) => void = (_index: number, _eligible: boolean): void => {};
-
   onLongPressImage: () => void = (): void => {};
   onTapImage: () => void = (): void => {};
-  @Prop explicitLong: boolean = false;
-  @Prop bottomSafeVp: number = 0;
   onMinimapActiveChange: (index: number, active: boolean) => void = (_index: number, _active: boolean): void => {};
   onMultiTouchChange: (active: boolean) => void = (_active: boolean): void => {};
-  @Prop dismissBlocked: boolean = false;
   onDismissDragChange: (active: boolean, backdropOpacity: number, chromeOpacity: number) => void =
     (_active: boolean, _backdropOpacity: number, _chromeOpacity: number): void => {};
   onDismissCommit: (resetForShared: () => void) => void = (_resetForShared: () => void): void => {};
+  /** 解码成功时把真实像素尺寸报给查看器：尺寸不合规的图在点击前就能灰显 */
+  onImageDecoded: (index: number, width: number, height: number) => void = (): void => {};
 
   @State private zoomScale: number = MIN_SCALE;
   @State private panX: number = 0;
@@ -124,10 +119,8 @@ struct ZoomableImagePage {
   @State private dismissDragX: number = 0;
   @State private dismissDragY: number = 0;
   @State private dismissDragScale: number = 1;
+  @State private dismissRadiusVp: number = 0;
   @State private dismissChromeOpacity: number = 1;
-  private dismissAnimationEpoch: number = 0;
-  /** 本次单指拖动的归属：0 未激活｜1 放大平移或长图滚动｜2 上下拖动返回 */
-  private activePanMode: number = 0;
   @State private containerWidth: number = 0;
   @State private containerHeight: number = 0;
   @State private sourceWidth: number = 0;
@@ -136,22 +129,32 @@ struct ZoomableImagePage {
   @State private retryCount: number = 0;
   /** 切原图期间暂留已加载的大图，原图就绪后再切换，避免闪黑。 */
   @State private upgradePreview: string = '';
+  @State private zoomAnimating: boolean = false;
+  @State private minimapVisible: boolean = false;
+  @State private minimapOpacity: number = 0;
+
+  private minimapFrame: LongMinimapFrameState = new LongMinimapFrameState();
+  private minimapIndicator: LongMinimapIndicatorState = new LongMinimapIndicatorState();
+
+  /** 缓存的几何派生量，避免 120Hz 拖动/滑行时每帧调用 `px2vp` 和分配对象。 */
+  private cachedFitWidth: number = 0;
+  private cachedFitHeight: number = 0;
+  private cachedMaxScale: number = 4;
+  private cachedLimitX: number = 0;
+  private cachedLimitY: number = 0;
+
+  private observedImageUrl: string = '';
+  private observedHoldPreview: boolean = false;
+  private observedSessionW: number = 0;
+  private observedSessionH: number = 0;
+  private observedTopSafe: number = 0;
+  private observedBottomSafe: number = 0;
+  private lastReportedEligible: boolean | undefined = undefined;
+
   private loadedImageUrl: string = '';
-
-  @State private topSafeVp: number = 0;
-  private srTouchActive: boolean = false;
-  private srGuardUntil: number = 0;
-  onSuperResolutionToggle: (index: number) => void = (): void => {};
-  index: number = 0;
-  /** 解码成功时把**真实像素尺寸**报给查看器：尺寸不合规的图在点击前就能灰显 */
-  onImageDecoded: (index: number, width: number, height: number) => void = (): void => {};
-  /**
-   * 这一页的超分状态。必须 `@ObjectLink`：处理完成 / 被淘汰 / 失败由会话发起，
-   * 只有它能推进到本页界面而不必改 `ForEach` 的 key（改 key 会重建页面、图片重新加载）。
-   */
-  @ObjectLink sr: PageSuperResolutionState;
-
-
+  private dismissAnimationEpoch: number = 0;
+  /** 本次单指拖动的归属：0 未激活｜1 放大平移或长图滚动｜2 上下拖动返回 */
+  private activePanMode: number = 0;
   private pinchBase: number = MIN_SCALE;
   private pinchBasePanX: number = 0;
   private pinchBasePanY: number = 0;
@@ -161,7 +164,6 @@ struct ZoomableImagePage {
   private pinchCooldownUntil: number = 0;
   private activeTouchCount: number = 0;
   private multiTouchReported: boolean = false;
-  @State private zoomAnimating: boolean = false;
   private zoomAnimationEpoch: number = 0;
   private pageActive: boolean = false;
   private imageLoadEpoch: number = 0;
@@ -177,8 +179,6 @@ struct ZoomableImagePage {
   private flingLastMs: number = 0;
   /** 惯性滑行中落指急停；消费当次单指点按，避免误关查看器。 */
   private stoppedFlingOnDown: boolean = false;
-  @State private minimapVisible: boolean = false;
-  @State private minimapOpacity: number = 0;
   private minimapHideTimer: number = -1;
   private minimapFadeEpoch: number = 0;
   private minimapScrubbing: boolean = false;
@@ -192,8 +192,18 @@ struct ZoomableImagePage {
     ++this.imageLoadEpoch;
     ++this.zoomAnimationEpoch;
     this.zoomAnimating = false;
+    this.observedImageUrl = this.binding.imageUrl;
+    this.observedHoldPreview = this.isHoldingPreview();
+    this.observedSessionW = this.sessionUi.viewportWidth;
+    this.observedSessionH = this.sessionUi.viewportHeight;
+    this.observedTopSafe = this.sessionUi.topSafeVp;
+    this.observedBottomSafe = this.sessionUi.bottomSafeVp;
     this.resetImageState();
-    this.readWindowSize();
+    if (this.sessionUi.viewportWidth > 0 && this.sessionUi.viewportHeight > 0) {
+      this.containerWidth = this.sessionUi.viewportWidth;
+      this.containerHeight = this.sessionUi.viewportHeight;
+    }
+    this.refreshGeometryMetrics();
     this.stopReturnState = this.onRegisterReturnState(this.index, (): ImageReturnPageState => this.readReturnState());
   }
 
@@ -214,6 +224,60 @@ struct ZoomableImagePage {
     return this.pageActive && this.canUpdateSession();
   }
 
+  private isHoldingPreview(): boolean {
+    return this.isInitialPage && this.sessionUi.holdTransitionPreview;
+  }
+
+  private onBindingChanged(): void {
+    if (!this.canUpdatePage()) { return; }
+    const nextUrl: string = this.binding.imageUrl;
+    if (nextUrl !== this.observedImageUrl) {
+      this.observedImageUrl = nextUrl;
+      this.onImageUrlChanged();
+    }
+  }
+
+  private onSessionUiChanged(): void {
+    if (!this.canUpdatePage()) { return; }
+    let metricsDirty: boolean = false;
+    const nextHold: boolean = this.isHoldingPreview();
+    const holdChanged: boolean = nextHold !== this.observedHoldPreview;
+    if (holdChanged) {
+      this.observedHoldPreview = nextHold;
+    }
+    if (this.sessionUi.viewportWidth !== this.observedSessionW ||
+      this.sessionUi.viewportHeight !== this.observedSessionH) {
+      this.observedSessionW = this.sessionUi.viewportWidth;
+      this.observedSessionH = this.sessionUi.viewportHeight;
+      if (this.containerWidth <= 0 && this.sessionUi.viewportWidth > 0) {
+        this.containerWidth = this.sessionUi.viewportWidth;
+        metricsDirty = true;
+      }
+      if (this.containerHeight <= 0 && this.sessionUi.viewportHeight > 0) {
+        this.containerHeight = this.sessionUi.viewportHeight;
+        metricsDirty = true;
+      }
+    }
+    if (this.sessionUi.topSafeVp !== this.observedTopSafe ||
+      this.sessionUi.bottomSafeVp !== this.observedBottomSafe) {
+      this.observedTopSafe = this.sessionUi.topSafeVp;
+      this.observedBottomSafe = this.sessionUi.bottomSafeVp;
+      metricsDirty = true;
+    }
+    if (metricsDirty) {
+      this.refreshGeometryMetrics();
+      this.clampOffsets();
+    }
+    if (holdChanged) {
+      this.onPreviewHoldChanged();
+    }
+  }
+
+  private onSrChanged(): void {
+    if (!this.canUpdatePage()) { return; }
+    this.refreshGeometryMetrics();
+  }
+
   private readReturnState(): ImageReturnPageState {
     const state: ImageReturnPageState = new ImageReturnPageState();
     state.atRest = this.pageActive && this.isAtRest();
@@ -229,7 +293,7 @@ struct ZoomableImagePage {
   private onImageUrlChanged(): void {
     if (!this.canUpdatePage()) { return; }
     if (this.loadState === ImageLoadState.SUCCESS && this.loadedImageUrl.length > 0 &&
-      this.loadedImageUrl !== this.imageUrl) {
+      this.loadedImageUrl !== this.binding.imageUrl) {
       this.upgradePreview = this.loadedImageUrl;
     }
     ++this.imageLoadEpoch;
@@ -256,48 +320,21 @@ struct ZoomableImagePage {
     this.loadedImageUrl = '';
     this.sourceWidth = 0;
     this.sourceHeight = 0;
-  }
-
-  private readWindowSize(): void {
-    // 共享目标首帧就有可用宽高；真实窗口和全屏外层 onAreaChange 随后校正。
-    try {
-      const screen: display.Display = display.getDefaultDisplaySync();
-      if (screen.width > 0 && screen.height > 0) {
-        const ui = this.getUIContext();
-        this.containerWidth = ui.px2vp(screen.width);
-        this.containerHeight = ui.px2vp(screen.height);
-      }
-    } catch (_) { /* 无同步显示信息时仍可由窗口/布局回调提供尺寸。 */ }
-    const epoch: number = this.imageLoadEpoch;
-    try {
-      const ui = this.getUIContext();
-      const context = ui.getHostContext();
-      window.getLastWindow(context).then((win: window.Window) => {
-        if (!this.canUpdatePage() || epoch !== this.imageLoadEpoch) { return; }
-        const rect = win.getWindowProperties().windowRect;
-        this.containerWidth = rect.width > 0 ? ui.px2vp(rect.width) : this.containerWidth;
-        this.containerHeight = rect.height > 0 ? ui.px2vp(rect.height) : this.containerHeight;
-        this.topSafeVp = ui.px2vp(win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect.height);
-        this.clampOffsets();
-      }).catch(() => {
-        // onAreaChange 会提供更精确的组件尺寸；这里仅作为早期兜底。
-      });
-    } catch (err) {
-      // 不影响图片加载和手势。
-    }
+    this.lastReportedEligible = undefined;
   }
 
   private sourceForLoad(): string {
+    const baseUrl: string = this.binding.imageUrl;
     if (this.retryCount <= 0) {
-      return this.imageUrl;
+      return baseUrl;
     }
-    const separator: string = this.imageUrl.indexOf('?') >= 0 ? '&' : '?';
-    return `${this.imageUrl}${separator}preview_retry=${this.retryCount}`;
+    const separator: string = baseUrl.indexOf('?') >= 0 ? '&' : '?';
+    return `${baseUrl}${separator}preview_retry=${this.retryCount}`;
   }
 
   // ───────────────────────── 图像超分显示 ─────────────────────────
 
-  /** 当前显示的是不是增强图。**增强图与原图各自独立引用**，原图 URL 始终留着 */
+  /** 当前显示的是不是增强图。增强图与原图各自独立引用，原图 URL 始终留着 */
   private showingEnhanced(): boolean {
     return this.sr.status === SrStatus.ON && this.sr.pixelMap !== null;
   }
@@ -339,7 +376,7 @@ struct ZoomableImagePage {
 
   private primaryImageVisible(): boolean {
     return !this.hasSeparateTransitionPreview() ||
-      (!this.holdTransitionPreview && this.loadState === ImageLoadState.SUCCESS);
+      (!this.isHoldingPreview() && this.loadState === ImageLoadState.SUCCESS);
   }
 
   private transitionPreviewVisible(): boolean {
@@ -348,14 +385,14 @@ struct ZoomableImagePage {
 
   /** 大于零的比例只由正文完整图片提供；首页和旧图集仍使用原来的全屏共享框。 */
   private sourceContentAspectRatio(): number {
-    const ratio: number = this.returnId.length > 0 ? this.returnContentAspectRatio :
+    const ratio: number = this.binding.returnId.length > 0 ? this.binding.returnContentAspectRatio :
       (this.transitionCrop?.contentAspectRatio ?? 0);
     return Number.isFinite(ratio) && ratio > 0 ? ratio : 0;
   }
 
   private contentAspectRatio(): number {
     const sourceRatio: number = this.sourceContentAspectRatio();
-    if (sourceRatio === 0 || this.holdTransitionPreview || this.loadState !== ImageLoadState.SUCCESS) {
+    if (sourceRatio === 0 || this.isHoldingPreview() || this.loadState !== ImageLoadState.SUCCESS) {
       return sourceRatio;
     }
     const width: number = this.displayedSourceWidth();
@@ -404,7 +441,7 @@ struct ZoomableImagePage {
 
   private sharedGeometryId(): string {
     if (this.zoomScale !== MIN_SCALE || this.zoomAnimating || !this.contentAspectMatchesSource()) { return ''; }
-    return motionGeometryId(this.returnId.length > 0 ? this.returnId : this.transitionId);
+    return motionGeometryId(this.binding.returnId.length > 0 ? this.binding.returnId : this.binding.transitionId);
   }
 
   private imageContentTransition(): TransitionEffect {
@@ -413,24 +450,22 @@ struct ZoomableImagePage {
   }
 
   private imageFrameClipped(): boolean {
-    // 放大图可以越过正文的窄拟合框，但始终受外层全屏区域裁切。
+    // 放大图可以越过正文的窄拟合框，但始终受外层全屏区域裁切；下拉拖动时也开启裁切以呈现平滑圆角。
     return this.sourceContentAspectRatio() === 0 ||
+      this.dismissDragActive ||
       (this.zoomScale === MIN_SCALE && !this.zoomAnimating);
   }
 
-  private onPreviewHoldChanged(_propertyName: string): void {
+  private onPreviewHoldChanged(): void {
     if (!this.canUpdatePage()) { return; }
+    this.refreshGeometryMetrics();
     // 共享转场结束后才把长图挪到顶部，避免动画中途被平移打断。
-    if (!this.holdTransitionPreview) { this.applyInitialPan(); }
+    if (!this.isHoldingPreview()) { this.applyInitialPan(); }
     this.clampOffsets();
     this.reportReturnEligibility();
   }
 
-  /** 手势护栏：刚碰过超分按钮或右侧定位条的一小段时间内，不认"单击关闭 / 双击放大 / 长按导出" */
-  private srBlocked(): boolean {
-    return this.srTouchActive || Date.now() < this.srGuardUntil || this.minimapBlocked();
-  }
-
+  /** 手势护栏：刚碰过右侧定位条的一小段时间内，不认"单击关闭 / 双击放大 / 长按唤回" */
   private minimapBlocked(): boolean {
     return this.minimapScrubbing || Date.now() < this.minimapGuardUntil;
   }
@@ -471,175 +506,117 @@ struct ZoomableImagePage {
     this.syncMultiTouchState();
   }
 
-  private srIconColor(): ResourceColor {
-    if (this.sr.status === SrStatus.UNAVAILABLE) {
-      return '#80FFFFFF';
-    }
-    if (this.sr.status === SrStatus.ON) {
-      return AppTheme.ON_ACCENT;
-    }
-    return Color.White;
-  }
-
-  private srBaseColor(): ResourceColor {
-    if (this.sr.status === SrStatus.UNAVAILABLE) {
-      return '#33000000';
-    }
-    if (this.sr.status === SrStatus.ON) {
-      // 开启成功使用当前主题强调色的半透明底。
-      return AppTheme.SR_ACTIVE_BACKGROUND;
-    }
-    return '#66000000';
-  }
-
-  private srAccessibilityText(): string {
-    if (this.sr.status === SrStatus.PROCESSING) {
-      return '正在处理图像超分';
-    }
-    if (this.sr.status === SrStatus.ON) {
-      return '关闭图像超分';
-    }
-    if (this.sr.status === SrStatus.UNAVAILABLE) {
-      return '图像超分不可用';
-    }
-    if (this.sr.status === SrStatus.ERROR) {
-      return '图像超分失败，点击重试';
-    }
-    return '开启图像超分';
-  }
-
-  /**
-   * 按钮落点：以图片实际显示区域的右上角为锚、内缩 12vp，再夹进可操作区域。边界（小图/长图/满屏/放大拖动出屏）
-   * 由纯逻辑 `srButtonPosition()` 与 Node 侧用例钉住，这里只喂当前页的实时数值。
-   */
-  private srButtonBox(): SrButtonBox {
-    const fit: ImageSize = this.sourceImageSize();
-    return srButtonPosition(this.containerWidth, this.containerHeight, fit.width, fit.height,
-      this.zoomScale, this.panX, this.panY, SR_BUTTON_INSET, this.topSafeVp + SR_BUTTON_MARGIN);
-  }
-
-  @Builder
-  private SuperResolutionButton() {
-    Stack() {
-      Stack() {
-        if (this.sr.status === SrStatus.PROCESSING) {
-          LoadingProgress()
-            .width(SR_BUTTON_ICON)
-            .height(SR_BUTTON_ICON)
-            .color(Color.White)
-        } else {
-          // 两态与全站图标约定一致：未开启用线框、开启后用实心
-          SymbolGlyph(this.sr.status === SrStatus.ON
-            ? $r('sys.symbol.wand_and_stars_fill')
-            : $r('sys.symbol.wand_and_stars'))
-            .fontSize(SR_BUTTON_ICON)
-            .fontColor([this.srIconColor()])
-        }
-      }
-      .width(SR_BUTTON_BASE)
-      .height(SR_BUTTON_BASE)
-      .borderRadius(SR_BUTTON_BASE / 2)
-      .backgroundColor(this.srBaseColor())
-    }
-    .width(SR_BUTTON_TOUCH)
-    .height(SR_BUTTON_TOUCH)
-    .position({ x: this.srButtonBox().x, y: this.srButtonBox().y })
-    .opacity(this.dismissChromeOpacity * (1 - this.minimapOpacity))
-    .hitTestBehavior(this.minimapVisible ? HitTestMode.None : HitTestMode.Default)
-    .accessibilityText(this.srAccessibilityText())
-    .accessibilityLevel('yes')
-    .onTouch((event: TouchEvent) => {
-      if (event.type === TouchType.Down) {
-        this.srTouchActive = true;
-      } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-        this.srTouchActive = false;
-      }
-      this.srGuardUntil = Date.now() + 400;
-    })
-    .onClick(() => {
-      this.srGuardUntil = Date.now() + 400;
-      this.onSuperResolutionToggle(this.index);
-    })
-    .transition(imageFadeTransition())
-  }
-
-  private sourceImageSize(): ImageSize {
-    const result: ImageSize = new ImageSize();
+  /** 容器、图片像素尺寸、安全区或缩放倍率变化时统一重算几何派生值。 */
+  private refreshGeometryMetrics(): void {
     const frame: ImageSize = this.imageFrameSize();
     const widthPx: number = this.displayedSourceWidth();
     const heightPx: number = this.displayedSourceHeight();
-    if (widthPx <= 0 || heightPx <= 0) {
-      result.width = frame.width;
-      result.height = frame.height;
-      return result;
+    let fitW: number = frame.width;
+    let fitH: number = frame.height;
+    if (widthPx > 0 && heightPx > 0) {
+      const ui = this.getUIContext();
+      const imageWidth: number = ui.px2vp(widthPx);
+      const imageHeight: number = ui.px2vp(heightPx);
+      if (frame.width <= 0 || frame.height <= 0) {
+        fitW = imageWidth;
+        fitH = imageHeight;
+      } else {
+        const fitScale: number = Math.min(frame.width / imageWidth, frame.height / imageHeight);
+        fitW = imageWidth * fitScale;
+        fitH = imageHeight * fitScale;
+      }
     }
-    const ui = this.getUIContext();
-    const imageWidth: number = ui.px2vp(widthPx);
-    const imageHeight: number = ui.px2vp(heightPx);
-    if (frame.width <= 0 || frame.height <= 0) {
-      result.width = imageWidth;
-      result.height = imageHeight;
-      return result;
-    }
-    const fitScale: number = Math.min(frame.width / imageWidth, frame.height / imageHeight);
-    result.width = imageWidth * fitScale;
-    result.height = imageHeight * fitScale;
-    return result;
+    this.cachedFitWidth = fitW;
+    this.cachedFitHeight = fitH;
+    this.cachedMaxScale = viewerMaxScale(this.containerWidth, fitW);
+    this.cachedLimitX = viewerOffsetLimit(this.containerWidth, fitW, this.zoomScale);
+    this.cachedLimitY = viewerOffsetLimit(this.containerHeight, fitH, this.zoomScale);
+    this.syncMinimapFrame();
   }
 
   private effectiveMaxScale(): number {
-    const size: ImageSize = this.sourceImageSize();
-    return viewerMaxScale(this.containerWidth, size.width);
+    return this.cachedMaxScale;
   }
 
   private offsetLimitXFor(scale: number): number {
-    const size: ImageSize = this.sourceImageSize();
-    return viewerOffsetLimit(this.containerWidth, size.width, scale);
+    return viewerOffsetLimit(this.containerWidth, this.cachedFitWidth, scale);
   }
 
   private offsetLimitYFor(scale: number): number {
-    const size: ImageSize = this.sourceImageSize();
-    return viewerOffsetLimit(this.containerHeight, size.height, scale);
+    return viewerOffsetLimit(this.containerHeight, this.cachedFitHeight, scale);
   }
 
   private offsetLimitX(): number {
-    return this.offsetLimitXFor(this.zoomScale);
+    return this.cachedLimitX;
   }
 
   private offsetLimitY(): number {
-    return this.offsetLimitYFor(this.zoomScale);
+    return this.cachedLimitY;
+  }
+
+  private updatePanState(nextX: number, nextY: number): void {
+    this.panX = nextX;
+    this.panY = nextY;
+    this.syncMinimapIndicator();
   }
 
   private clampOffsets(): void {
-    const limitX: number = this.offsetLimitX();
-    const limitY: number = this.offsetLimitY();
-    this.panX = Math.max(-limitX, Math.min(limitX, this.panX));
-    this.panY = Math.max(-limitY, Math.min(limitY, this.panY));
+    const limitX: number = this.cachedLimitX;
+    const limitY: number = this.cachedLimitY;
+    const clampedX: number = Math.max(-limitX, Math.min(limitX, this.panX));
+    const clampedY: number = Math.max(-limitY, Math.min(limitY, this.panY));
+    if (clampedX !== this.panX || clampedY !== this.panY) {
+      this.updatePanState(clampedX, clampedY);
+    } else {
+      this.syncMinimapIndicator();
+    }
   }
 
-  /** 仅依赖容器/原图/缩放的静态定位条外框（不读 `panY`，避免滑动时触发 `Image` 重求值）。 */
-  private currentMinimapFrame(): LongMinimapLayout {
-    if (!longImageMinimapStore.enabled) { return new LongMinimapLayout(); }
-    const size: ImageSize = this.sourceImageSize();
-    return computeLongMinimap(
+  /** 仅在容器、原图尺寸、安全区或缩放倍率变化时更新定位条外框。 */
+  private syncMinimapFrame(): void {
+    if (!longImageMinimapStore.enabled) {
+      if (this.minimapFrame.visible) {
+        this.minimapFrame.visible = false;
+      }
+      return;
+    }
+    const layout: LongMinimapLayout = computeLongMinimap(
       this.containerWidth, this.containerHeight,
-      size.width, size.height,
-      this.displayedSourceWidth(), this.displayedSourceHeight(),
-      this.explicitLong, this.zoomScale, 0,
-      this.topSafeVp, this.bottomSafeVp
-    );
-  }
-
-  private currentMinimapLayout(): LongMinimapLayout {
-    if (!longImageMinimapStore.enabled) { return new LongMinimapLayout(); }
-    const size: ImageSize = this.sourceImageSize();
-    return computeLongMinimap(
-      this.containerWidth, this.containerHeight,
-      size.width, size.height,
+      this.cachedFitWidth, this.cachedFitHeight,
       this.displayedSourceWidth(), this.displayedSourceHeight(),
       this.explicitLong, this.zoomScale, this.panY,
-      this.topSafeVp, this.bottomSafeVp
+      this.sessionUi.topSafeVp, this.sessionUi.bottomSafeVp
     );
+    this.minimapFrame.applyFrame(layout);
+    if (layout.visible && Math.abs(this.minimapIndicator.windowTop - layout.windowTop) > 0.25) {
+      this.minimapIndicator.windowTop = layout.windowTop;
+    }
+  }
+
+  /** 120Hz 拖动与惯性滑行专用：零对象分配，仅更新单个 translateY。 */
+  private syncMinimapIndicator(): void {
+    if (!this.minimapFrame.visible) {
+      return;
+    }
+    const limitY: number = this.cachedLimitY;
+    const maxTop: number = Math.max(0, this.minimapFrame.stripHeight - this.minimapFrame.windowHeight);
+    const clampedPanY: number = Math.max(-limitY, Math.min(limitY, this.panY));
+    const progress: number = limitY > 0 ? Math.max(0, Math.min(1, (limitY - clampedPanY) / (2 * limitY))) : 0;
+    const nextTop: number = progress * maxTop;
+    if (Math.abs(this.minimapIndicator.windowTop - nextTop) > 0.25) {
+      this.minimapIndicator.windowTop = nextTop;
+    }
+  }
+
+  private syncMinimapOpacity(): void {
+    const nextOpacity: number = this.minimapOpacity * this.dismissChromeOpacity;
+    if (Math.abs(this.minimapFrame.opacity - nextOpacity) > 0.005) {
+      this.minimapFrame.opacity = nextOpacity;
+    }
+    const nextInteractive: boolean = this.minimapVisible && this.dismissChromeOpacity > 0.5;
+    if (this.minimapFrame.interactive !== nextInteractive) {
+      this.minimapFrame.interactive = nextInteractive;
+    }
   }
 
   private setMinimapReportedActive(active: boolean): void {
@@ -661,6 +638,7 @@ struct ZoomableImagePage {
     this.minimapScrubbing = false;
     this.minimapOpacity = 0;
     this.minimapVisible = false;
+    this.syncMinimapOpacity();
     this.setMinimapReportedActive(false);
   }
 
@@ -670,8 +648,10 @@ struct ZoomableImagePage {
     if (!scheduleHide && this.minimapVisible && this.minimapOpacity >= 0.99 && this.minimapHideTimer < 0) {
       return;
     }
-    const layout: LongMinimapLayout = this.currentMinimapLayout();
-    if (!layout.visible) {
+    if (!this.minimapFrame.visible) {
+      this.syncMinimapFrame();
+    }
+    if (!this.minimapFrame.visible) {
       this.hideMinimapImmediate();
       return;
     }
@@ -683,9 +663,11 @@ struct ZoomableImagePage {
       const duration: number = motionDuration(150);
       if (duration === 0) {
         this.minimapOpacity = 1;
+        this.syncMinimapOpacity();
       } else {
         this.getUIContext().animateTo({ duration: duration, curve: Curve.EaseOut }, (): void => {
           this.minimapOpacity = 1;
+          this.syncMinimapOpacity();
         });
       }
     }
@@ -708,6 +690,7 @@ struct ZoomableImagePage {
         if (duration === 0) {
           this.minimapOpacity = 0;
           this.minimapVisible = false;
+          this.syncMinimapOpacity();
           return;
         }
         this.getUIContext().animateTo({
@@ -716,12 +699,45 @@ struct ZoomableImagePage {
           onFinish: (): void => {
             if (!this.canUpdatePage() || epoch !== this.minimapFadeEpoch) { return; }
             this.minimapVisible = false;
+            this.syncMinimapOpacity();
           }
         }, (): void => {
           this.minimapOpacity = 0;
+          this.syncMinimapOpacity();
         });
       });
     }, MINIMAP_HIDE_DELAY_MS);
+  }
+
+  private handleMinimapScrubStart(localY: number): void {
+    if (!this.minimapVisible || !this.canUpdatePage()) { return; }
+    this.minimapGuardUntil = Date.now() + 450;
+    this.stopFlingMotion();
+    this.stoppedFlingOnDown = false;
+    this.minimapScrubbing = true;
+    this.panTouched = true;
+    this.showMinimap(false);
+    if (this.minimapFrame.visible) {
+      const targetPanY: number = minimapScrubPanY(
+        localY, this.minimapFrame.stripHeight, this.minimapFrame.windowHeight, this.cachedLimitY);
+      this.updatePanState(this.panX, targetPanY);
+    }
+  }
+
+  private handleMinimapScrubMove(localY: number): void {
+    if (!this.minimapVisible || !this.canUpdatePage() || !this.minimapScrubbing) { return; }
+    this.minimapGuardUntil = Date.now() + 450;
+    if (this.minimapFrame.visible) {
+      const targetPanY: number = minimapScrubPanY(
+        localY, this.minimapFrame.stripHeight, this.minimapFrame.windowHeight, this.cachedLimitY);
+      this.updatePanState(this.panX, targetPanY);
+    }
+  }
+
+  private handleMinimapScrubEnd(): void {
+    this.minimapGuardUntil = Date.now() + 450;
+    this.minimapScrubbing = false;
+    this.scheduleMinimapHide();
   }
 
   private stopFlingMotion(): void {
@@ -734,8 +750,8 @@ struct ZoomableImagePage {
   private startFlingMotion(vx: number, vy: number): void {
     this.stopFlingMotion();
     if (!this.canUpdatePage() || !this.panAllowed()) { return; }
-    const limitX: number = this.offsetLimitX();
-    const limitY: number = this.offsetLimitY();
+    const limitX: number = this.cachedLimitX;
+    const limitY: number = this.cachedLimitY;
     const overscrolled: boolean = Math.abs(this.panX) > limitX + 0.5 || Math.abs(this.panY) > limitY + 0.5;
     const moveOn: boolean = motionStore.effectiveMode() !== 'off';
     const springOn: boolean = motionStore.effectiveMode() === 'full';
@@ -754,13 +770,11 @@ struct ZoomableImagePage {
       this.scheduleMinimapHide();
       return;
     }
-    const state: FlingMotionState = new FlingMotionState();
-    state.panX = this.panX;
-    state.panY = this.panY;
-    state.velocityX = axisVx;
-    state.velocityY = axisVy;
-    state.settled = false;
-    this.flingState = state;
+    this.flingState.panX = this.panX;
+    this.flingState.panY = this.panY;
+    this.flingState.velocityX = axisVx;
+    this.flingState.velocityY = axisVy;
+    this.flingState.settled = false;
     this.flingLastMs = Date.now();
     this.showMinimap(false);
     const animator: AnimatorResult = this.getUIContext().createAnimator({
@@ -779,12 +793,9 @@ struct ZoomableImagePage {
       const now: number = Date.now();
       const dtSec: number = Math.max(0.001, Math.min(0.05, (now - this.flingLastMs) / 1000));
       this.flingLastMs = now;
-      const next: FlingMotionState = stepFlingMotion(
-        this.flingState, dtSec, this.offsetLimitX(), this.offsetLimitY(), springOn);
-      this.flingState = next;
-      this.panX = next.panX;
-      this.panY = next.panY;
-      if (next.settled) {
+      stepFlingMotionInPlace(this.flingState, dtSec, this.cachedLimitX, this.cachedLimitY, springOn);
+      this.updatePanState(this.flingState.panX, this.flingState.panY);
+      if (this.flingState.settled) {
         this.stopFlingMotion();
         this.clampOffsets();
         this.scheduleMinimapHide();
@@ -794,17 +805,20 @@ struct ZoomableImagePage {
   }
 
   private applyPanOffset(offsetX: number, offsetY: number): void {
-    const limitX: number = this.offsetLimitX();
-    const limitY: number = this.offsetLimitY();
+    const limitX: number = this.cachedLimitX;
+    const limitY: number = this.cachedLimitY;
     const rawX: number = limitX > 0.5 ? this.panBaseX + offsetX : 0;
     const rawY: number = limitY > 0.5 ? this.panBaseY + offsetY : 0;
+    let nextX: number = 0;
+    let nextY: number = 0;
     if (motionStore.effectiveMode() === 'full') {
-      this.panX = limitX > 0.5 ? applyEdgeResistance(rawX, limitX, this.containerWidth) : 0;
-      this.panY = limitY > 0.5 ? applyEdgeResistance(rawY, limitY, this.containerHeight) : 0;
+      nextX = limitX > 0.5 ? applyEdgeResistance(rawX, limitX, this.containerWidth) : 0;
+      nextY = limitY > 0.5 ? applyEdgeResistance(rawY, limitY, this.containerHeight) : 0;
     } else {
-      this.panX = Math.max(-limitX, Math.min(limitX, rawX));
-      this.panY = Math.max(-limitY, Math.min(limitY, rawY));
+      nextX = Math.max(-limitX, Math.min(limitX, rawX));
+      nextY = Math.max(-limitY, Math.min(limitY, rawY));
     }
+    this.updatePanState(nextX, nextY);
   }
 
   private resolveReleaseVelocity(eventVelocity: number, trackedVelocity: number, nowMs: number): number {
@@ -816,96 +830,9 @@ struct ZoomableImagePage {
     return Number.isFinite(trackedVelocity) ? trackedVelocity : 0;
   }
 
-  private minimapDecodeSize(): ImageSourceSize | undefined {
-    const frame: LongMinimapLayout = this.currentMinimapFrame();
-    if (!frame.visible || frame.stripWidth <= 0 || frame.stripHeight <= 0) { return undefined; }
-    return {
-      width: Math.max(16, Math.round(frame.stripWidth * 1.5)),
-      height: Math.max(32, Math.round(frame.stripHeight * 1.5))
-    };
-  }
-
-  @Builder
-  private LongMinimapOverlay() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Stack({ alignContent: Alignment.TopStart }) {
-        Image(this.displaySource())
-          .width('100%')
-          .height('100%')
-          .objectFit(ImageFit.Fill)
-          .autoResize(true)
-          .sourceSize(this.minimapDecodeSize())
-          .hitTestBehavior(HitTestMode.None)
-        Row()
-          .width('100%')
-          .height(this.currentMinimapLayout().topMaskHeight)
-          .backgroundColor('#A6000000')
-          .hitTestBehavior(HitTestMode.None)
-        Row()
-          .width('100%')
-          .height(this.currentMinimapLayout().bottomMaskHeight)
-          .position({ x: 0, y: this.currentMinimapLayout().bottomMaskTop })
-          .backgroundColor('#A6000000')
-          .hitTestBehavior(HitTestMode.None)
-        Row()
-          .width('100%')
-          .height(this.currentMinimapLayout().windowHeight)
-          .position({ x: 0, y: this.currentMinimapLayout().windowTop })
-          .border({ width: 1.5, color: Color.White })
-          .borderRadius(1)
-          .hitTestBehavior(HitTestMode.None)
-      }
-      .width(this.currentMinimapFrame().stripWidth)
-      .height(this.currentMinimapFrame().stripHeight)
-      .position({ x: MINIMAP_HIT_PAD, y: MINIMAP_HIT_PAD })
-      .backgroundColor('#CC000000')
-      .border({ width: 0.5, color: '#33FFFFFF' })
-      .borderRadius(3)
-      .clip(true)
-    }
-    .width(this.currentMinimapFrame().stripWidth + MINIMAP_HIT_PAD * 2)
-    .height(this.currentMinimapFrame().stripHeight + MINIMAP_HIT_PAD * 2)
-    .position({
-      x: this.currentMinimapFrame().stripX - MINIMAP_HIT_PAD,
-      y: this.currentMinimapFrame().stripY - MINIMAP_HIT_PAD
-    })
-    .opacity(this.minimapOpacity * this.dismissChromeOpacity)
-    .hitTestBehavior(this.minimapVisible ? HitTestMode.Block : HitTestMode.None)
-    .onTouch((event: TouchEvent): void => {
-      if (!this.minimapVisible || !this.canUpdatePage()) { return; }
-      event.stopPropagation();
-      this.minimapGuardUntil = Date.now() + 450;
-      const hasTouch: boolean = event.touches !== undefined && event.touches.length > 0;
-      const touchY: number = hasTouch ? event.touches[0].y - MINIMAP_HIT_PAD : 0;
-      if (event.type === TouchType.Down) {
-        this.stopFlingMotion();
-        this.stoppedFlingOnDown = false;
-        this.minimapScrubbing = true;
-        this.panTouched = true;
-        this.showMinimap(false);
-        if (hasTouch) {
-          const cur: LongMinimapLayout = this.currentMinimapLayout();
-          if (cur.visible) {
-            this.panY = minimapScrubPanY(touchY, cur.stripHeight, cur.windowHeight, this.offsetLimitY());
-          }
-        }
-      } else if (event.type === TouchType.Move) {
-        if (this.minimapScrubbing && hasTouch) {
-          const cur: LongMinimapLayout = this.currentMinimapLayout();
-          if (cur.visible) {
-            this.panY = minimapScrubPanY(touchY, cur.stripHeight, cur.windowHeight, this.offsetLimitY());
-          }
-        }
-      } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-        this.minimapScrubbing = false;
-        this.scheduleMinimapHide();
-      }
-    })
-  }
-
   /** 图片比容器高：宽度拟合后纵向溢出，需要靠拖动阅读。 */
   private verticalOverflow(): boolean {
-    return this.offsetLimitY() > 0.5;
+    return this.cachedLimitY > 0.5;
   }
 
   /** 允许单指拖动：已放大，或者长图在 1× 下本来就比屏幕高。 */
@@ -915,8 +842,8 @@ struct ZoomableImagePage {
 
   /** 允许上下拖动返回：1× 非溢出且无其他阻塞手势或菜单。 */
   private dismissDragAllowed(): boolean {
-    return this.canUpdatePage() && !this.holdTransitionPreview && !this.zoomAnimating &&
-      !this.dismissBlocked && !this.srBlocked() && !this.pinchBlocked() &&
+    return this.canUpdatePage() && !this.isHoldingPreview() && !this.zoomAnimating &&
+      !this.sessionUi.dismissBlocked && !this.minimapBlocked() && !this.pinchBlocked() &&
       this.zoomScale === MIN_SCALE && !this.verticalOverflow();
   }
 
@@ -927,7 +854,9 @@ struct ZoomableImagePage {
     this.dismissDragX = 0;
     this.dismissDragY = 0;
     this.dismissDragScale = 1;
+    this.dismissRadiusVp = 0;
     this.dismissChromeOpacity = 1;
+    this.syncMinimapOpacity();
   }
 
   private reboundDismissDrag(releaseVelocityY: number = 0): void {
@@ -939,7 +868,9 @@ struct ZoomableImagePage {
       this.dismissDragX = 0;
       this.dismissDragY = 0;
       this.dismissDragScale = 1;
+      this.dismissRadiusVp = 0;
       this.dismissChromeOpacity = 1;
+      this.syncMinimapOpacity();
       return;
     }
     const onFinish: () => void = (): void => {
@@ -951,7 +882,9 @@ struct ZoomableImagePage {
         this.dismissDragX = 0;
         this.dismissDragY = 0;
         this.dismissDragScale = 1;
+        this.dismissRadiusVp = 0;
         this.dismissChromeOpacity = 1;
+        this.syncMinimapOpacity();
       });
       return;
     }
@@ -967,13 +900,15 @@ struct ZoomableImagePage {
       this.dismissDragX = 0;
       this.dismissDragY = 0;
       this.dismissDragScale = 1;
+      this.dismissRadiusVp = 0;
       this.dismissChromeOpacity = 1;
+      this.syncMinimapOpacity();
     });
   }
 
   /** 1× 下的静息位置：长图停在顶部（图片顶对齐屏幕顶），普通图居中。 */
   private restPanY(): number {
-    return this.zoomScale === MIN_SCALE && this.verticalOverflow() ? -this.offsetLimitY() : 0;
+    return this.zoomScale === MIN_SCALE && this.verticalOverflow() ? -this.cachedLimitY : 0;
   }
 
   private isAtRest(): boolean {
@@ -983,18 +918,17 @@ struct ZoomableImagePage {
 
   /** 图片加载完、容器尺寸确定后把长图从中间拉到顶部；用户拖过就不再自动回位。 */
   private applyInitialPan(): void {
-    if (this.holdTransitionPreview || this.panTouched || this.zoomScale > MIN_SCALE) { return; }
-    this.panX = 0;
-    this.panY = this.restPanY();
+    if (this.isHoldingPreview() || this.panTouched || this.zoomScale > MIN_SCALE) { return; }
+    this.updatePanState(0, this.restPanY());
   }
 
   private setScale(value: number): void {
     if (!this.canUpdatePage()) { return; }
     const next: number = Math.max(MIN_SCALE, Math.min(this.effectiveMaxScale(), value));
     this.zoomScale = next;
+    this.refreshGeometryMetrics();
     if (next === MIN_SCALE) {
-      this.panX = 0;
-      this.panY = this.restPanY();
+      this.updatePanState(0, this.restPanY());
       this.hideMinimapImmediate();
     } else {
       this.clampOffsets();
@@ -1003,9 +937,11 @@ struct ZoomableImagePage {
   }
 
   private reportReturnEligibility(): void {
-    if (this.canUpdatePage()) {
-      this.onReturnEligibility(this.index, this.isAtRest());
-    }
+    if (!this.canUpdatePage()) { return; }
+    const eligible: boolean = this.isAtRest();
+    if (this.lastReportedEligible === eligible) { return; }
+    this.lastReportedEligible = eligible;
+    this.onReturnEligibility(this.index, eligible);
   }
 
   private animateZoom(action: () => void, durationMs: number = ANIMATION_DURATION): void {
@@ -1020,12 +956,15 @@ struct ZoomableImagePage {
       this.reportReturnEligibility();
       return;
     }
-    this.getUIContext().animateTo({ duration: duration, curve: Curve.EaseOut,
+    this.getUIContext().animateTo({
+      duration: duration,
+      curve: Curve.EaseOut,
       onFinish: (): void => {
         if (!this.canUpdatePage() || epoch !== this.zoomAnimationEpoch) { return; }
         this.zoomAnimating = false;
         this.reportReturnEligibility();
-      } }, action);
+      }
+    }, action);
   }
 
   private settleScale(): void {
@@ -1038,6 +977,7 @@ struct ZoomableImagePage {
     if (Math.abs(target - this.zoomScale) < 0.001 && !needPanClamp) {
       this.zoomScale = target;
       this.zoomAnimating = false;
+      this.refreshGeometryMetrics();
       this.clampOffsets();
       this.reportReturnEligibility();
       return;
@@ -1045,8 +985,7 @@ struct ZoomableImagePage {
     this.animateZoom(() => {
       this.setScale(target);
       if (target === MIN_SCALE) {
-        this.panX = 0;
-        this.panY = this.restPanY();
+        this.updatePanState(0, this.restPanY());
       }
     });
   }
@@ -1065,15 +1004,16 @@ struct ZoomableImagePage {
     const epoch: number = ++this.zoomAnimationEpoch;
     this.zoomAnimating = true;
     this.reportReturnEligibility();
-    this.getUIContext().animateTo({ duration: ANIMATION_DURATION,
+    this.getUIContext().animateTo({
+      duration: ANIMATION_DURATION,
       onFinish: (): void => {
         if (!this.canUpdatePage() || epoch !== this.zoomAnimationEpoch) { return; }
         this.zoomAnimating = false;
         this.reportReturnEligibility();
         this.onTapImage();
-      } }, (): void => {
-      this.panX = 0;
-      this.panY = this.restPanY();
+      }
+    }, (): void => {
+      this.updatePanState(0, this.restPanY());
     });
   }
 
@@ -1081,8 +1021,7 @@ struct ZoomableImagePage {
     if (!this.canUpdatePage()) { return; }
     this.stopFlingMotion();
     this.stoppedFlingOnDown = false;
-    const fit: ImageSize = this.sourceImageSize();
-    const targetScale: number = viewerDoubleTapScale(this.zoomScale, this.containerWidth, fit.width);
+    const targetScale: number = viewerDoubleTapScale(this.zoomScale, this.containerWidth, this.cachedFitWidth);
     let focalX: number = this.containerWidth / 2;
     let focalY: number = this.containerHeight / 2;
     if (event !== undefined && event.fingerList !== undefined && event.fingerList.length > 0) {
@@ -1093,15 +1032,15 @@ struct ZoomableImagePage {
       }
     }
     const target: ViewerTransform = zoomAroundPoint(
-      this.containerWidth, this.containerHeight, fit.width, fit.height,
+      this.containerWidth, this.containerHeight, this.cachedFitWidth, this.cachedFitHeight,
       this.zoomScale, targetScale, this.panX, this.panY, focalX, focalY);
     if (target.scale > MIN_SCALE) {
       this.panTouched = true;
     }
     this.animateZoom(() => {
       this.zoomScale = target.scale;
-      this.panX = target.panX;
-      this.panY = target.scale === MIN_SCALE ? this.restPanY() : target.panY;
+      this.refreshGeometryMetrics();
+      this.updatePanState(target.panX, target.scale === MIN_SCALE ? this.restPanY() : target.panY);
       this.reportReturnEligibility();
     }, DOUBLE_TAP_DURATION);
     if (target.scale > MIN_SCALE) {
@@ -1118,6 +1057,7 @@ struct ZoomableImagePage {
     this.loadState = ImageLoadState.LOADING;
     this.sourceWidth = 0;
     this.sourceHeight = 0;
+    this.refreshGeometryMetrics();
     this.clampOffsets();
     this.reportReturnEligibility();
   }
@@ -1126,82 +1066,93 @@ struct ZoomableImagePage {
     return this.canUpdatePage() && epoch === this.imageLoadEpoch && source === this.displaySource();
   }
 
-  private completeHandler(source: image.PixelMap | string, epoch: number): (event?: ImageCompleteInfo) => void {
-    return (event?: ImageCompleteInfo): void => {
-      if (!this.acceptsImageCallback(source, epoch) || event === undefined || event.loadingStatus !== 1 ||
-        !Number.isFinite(event.width) || !Number.isFinite(event.height) || event.width <= 0 || event.height <= 0) { return; }
-      const width: number = event.width;
-      const height: number = event.height;
-      // 缓存命中也可能同步回调；离开构建栈，再以 URI/PixelMap 身份和代次确认交接。
-      void Promise.resolve().then((): void => {
+  private handleImageComplete(source: image.PixelMap | string, epoch: number, event?: ViewerImageCompleteInfo): void {
+    if (!this.acceptsImageCallback(source, epoch) || event === undefined || event.loadingStatus !== 1 ||
+      !Number.isFinite(event.width) || !Number.isFinite(event.height) || event.width <= 0 || event.height <= 0) {
+      return;
+    }
+    const width: number = event.width;
+    const height: number = event.height;
+    // 缓存命中也可能同步回调；离开构建栈，再以 URI/PixelMap 身份和代次确认交接。
+    void Promise.resolve().then((): void => {
+      if (!this.acceptsImageCallback(source, epoch)) { return; }
+      this.getUIContext().runScopedTask((): void => {
         if (!this.acceptsImageCallback(source, epoch)) { return; }
-        this.getUIContext().runScopedTask((): void => {
-          if (!this.acceptsImageCallback(source, epoch)) { return; }
-          // 增强图的尺寸不能写进原图口径。
-          if (typeof source === 'string') {
-            this.sourceWidth = width;
-            this.sourceHeight = height;
-            this.loadedImageUrl = source;
-            this.onImageDecoded(this.index, width, height);
-          }
-          this.loadState = ImageLoadState.SUCCESS;
-          this.applyInitialPan();
-          this.clampOffsets();
-          this.reportReturnEligibility();
-        });
+        // 增强图的尺寸不能写进原图口径。
+        if (typeof source === 'string') {
+          this.sourceWidth = width;
+          this.sourceHeight = height;
+          this.loadedImageUrl = source;
+          this.onImageDecoded(this.index, width, height);
+        }
+        this.loadState = ImageLoadState.SUCCESS;
+        this.refreshGeometryMetrics();
+        this.applyInitialPan();
+        this.clampOffsets();
+        this.reportReturnEligibility();
       });
-    };
+    });
   }
 
-  private errorHandler(source: image.PixelMap | string, epoch: number): () => void {
-    return (): void => {
-      void Promise.resolve().then((): void => {
+  private handleImageError(source: image.PixelMap | string, epoch: number): void {
+    void Promise.resolve().then((): void => {
+      if (!this.acceptsImageCallback(source, epoch)) { return; }
+      this.getUIContext().runScopedTask((): void => {
         if (!this.acceptsImageCallback(source, epoch)) { return; }
-        this.getUIContext().runScopedTask((): void => {
-          if (!this.acceptsImageCallback(source, epoch)) { return; }
-          this.loadState = ImageLoadState.ERROR;
-          this.clampOffsets();
-          this.reportReturnEligibility();
-        });
+        this.loadState = ImageLoadState.ERROR;
+        this.refreshGeometryMetrics();
+        this.clampOffsets();
+        this.reportReturnEligibility();
       });
-    };
+    });
   }
 
   @Builder
-  private PreviewImage() {
-    if (this.contentAspectRatio() > 0) {
-      // 图片节点按原图比例排（宽度撑满、高度自己长）：转场中共享框宽高各自插值，若图片固定 100%×100% 再 Contain，
-      // 框变宽的那些帧会露出左右空白或拉伸画面。
-      Image(this.displaySource())
-        .objectFit(ImageFit.Contain)
-        .interpolation(this.zoomScale > MIN_SCALE ? ImageInterpolation.High : ImageInterpolation.Medium)
+  /** 缩放和平移由外层容器承接，内部 StaticViewerImage 不订阅高频变换，零闭包重建、零属性重刷。 */
+  private InteractiveImage() {
+    // 顶部对齐：转场中图片比共享框高时，露出的必须是图片顶部。
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.contentAspectRatio() > 0) {
+        Stack() {
+          StaticViewerImage({
+            imageUrl: this.sourceForLoad(),
+            sr: this.sr,
+            contentAspectRatio: this.contentAspectRatio(),
+            visible: this.primaryImageVisible(),
+            loadEpoch: this.imageLoadEpoch,
+            onImageComplete: (source: image.PixelMap | string, epoch: number, event?: ViewerImageCompleteInfo): void => {
+              this.handleImageComplete(source, epoch, event);
+            },
+            onImageError: (source: image.PixelMap | string, epoch: number): void => {
+              this.handleImageError(source, epoch);
+            }
+          })
+        }
         .width('100%')
         .aspectRatio(this.contentAspectRatio())
         .scale({ x: this.zoomScale, y: this.zoomScale })
         .translate({ x: this.panX, y: this.panY })
-        .opacity(this.primaryImageVisible() ? 1 : 0)
-        .onComplete(this.completeHandler(this.displaySource(), this.imageLoadEpoch))
-        .onError(this.errorHandler(this.displaySource(), this.imageLoadEpoch))
-    } else {
-      Image(this.displaySource())
-        .objectFit(ImageFit.Contain)
-        .interpolation(this.zoomScale > MIN_SCALE ? ImageInterpolation.High : ImageInterpolation.Medium)
+      } else {
+        Stack() {
+          StaticViewerImage({
+            imageUrl: this.sourceForLoad(),
+            sr: this.sr,
+            contentAspectRatio: 0,
+            visible: this.primaryImageVisible(),
+            loadEpoch: this.imageLoadEpoch,
+            onImageComplete: (source: image.PixelMap | string, epoch: number, event?: ViewerImageCompleteInfo): void => {
+              this.handleImageComplete(source, epoch, event);
+            },
+            onImageError: (source: image.PixelMap | string, epoch: number): void => {
+              this.handleImageError(source, epoch);
+            }
+          })
+        }
         .width('100%')
         .height('100%')
         .scale({ x: this.zoomScale, y: this.zoomScale })
         .translate({ x: this.panX, y: this.panY })
-        .opacity(this.primaryImageVisible() ? 1 : 0)
-        .onComplete(this.completeHandler(this.displaySource(), this.imageLoadEpoch))
-        .onError(this.errorHandler(this.displaySource(), this.imageLoadEpoch))
-    }
-  }
-
-  @Builder
-  /** 缩放始终使用同一棵图片子树，跨过1倍时不销毁/重建Image。 */
-  private InteractiveImage() {
-    // 顶部对齐：转场中图片比共享框高时，露出的必须是图片顶部。
-    Stack({ alignContent: Alignment.Top }) {
-      this.PreviewImage()
+      }
     }
     .width('100%')
     .height('100%')
@@ -1209,11 +1160,14 @@ struct ZoomableImagePage {
 
   private sharedCropEffect(): TransitionEffect {
     if (this.sharedGeometryId().length === 0) { return TransitionEffect.IDENTITY; }
-    if (this.returnId.length > 0) {
-      if (!this.returnCropUsable) { return TransitionEffect.IDENTITY; }
-      return TransitionEffect.scale({ x: this.returnCropScale, y: this.returnCropScale,
-        centerX: this.returnCropCenterX, centerY: this.returnCropCenterY })
-        .animation({ duration: imageSharedDuration(), curve: Curve.Friction });
+    if (this.binding.returnId.length > 0) {
+      if (!this.binding.returnCropUsable) { return TransitionEffect.IDENTITY; }
+      return TransitionEffect.scale({
+        x: this.binding.returnCropScale,
+        y: this.binding.returnCropScale,
+        centerX: this.binding.returnCropCenterX,
+        centerY: this.binding.returnCropCenterY
+      }).animation({ duration: imageSharedDuration(), curve: Curve.Friction });
     }
     const crop: ImageTransitionCrop | undefined = this.transitionCrop;
     if (crop === undefined || !crop.usable) { return TransitionEffect.IDENTITY; }
@@ -1225,7 +1179,10 @@ struct ZoomableImagePage {
   @Builder
   private PictureContent() {
     if (this.hasSeparateTransitionPreview()) {
-      Image(this.previewBackdrop()).width('100%').height('100%').objectFit(ImageFit.Contain)
+      Image(this.previewBackdrop())
+        .width('100%')
+        .height('100%')
+        .objectFit(ImageFit.Contain)
         .opacity(this.transitionPreviewVisible() ? 1 : 0)
     }
     this.InteractiveImage()
@@ -1234,26 +1191,31 @@ struct ZoomableImagePage {
   @Builder
   private LoadOverlay() {
     if (this.loadState === ImageLoadState.LOADING) {
-      Progress({ value: 0, total: 100, type: ProgressType.Ring })
-        .width(34)
-        .height(34)
-        .color(Color.White)
+      LoadingProgress()
+        .width(36)
+        .height(36)
+        .color('#E6FFFFFF')
         .transition(imageFadeTransition())
     } else if (this.loadState === ImageLoadState.ERROR) {
-      Column({ space: 10 }) {
+      Column({ space: 12 }) {
         Text('图片加载失败')
           .fontSize(15)
+          .fontColor('#E6FFFFFF')
+        Button('点击重试', { type: ButtonType.Capsule, stateEffect: true })
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
           .fontColor(Color.White)
-        Text('点击重试')
-          .fontSize(14)
-          .fontColor(AppTheme.MEDIA_ACCENT)
+          .backgroundColor(AppTheme.MEDIA_ACCENT)
+          .height(34)
+          .padding({ left: 18, right: 18 })
           .onClick(() => {
             this.retry();
           })
       }
-      .padding({ left: 18, right: 18, top: 14, bottom: 14 })
-      .borderRadius(10)
-      .backgroundColor('#99000000')
+      .padding({ left: 22, right: 22, top: 16, bottom: 16 })
+      .borderRadius(14)
+      .backgroundColor('#B31C1C1E')
+      .border({ width: 0.6, color: '#2EFFFFFF' })
       .transition(imageFadeTransition())
     }
   }
@@ -1271,6 +1233,7 @@ struct ZoomableImagePage {
           }
           .width(this.imageFrameWidth())
           .height(this.imageFrameHeight())
+          .borderRadius(this.dismissRadiusVp)
           .translate({ x: this.dismissDragX, y: this.dismissDragY })
           .scale({ x: this.dismissDragScale, y: this.dismissDragScale })
           .geometryTransition(this.sharedGeometryId())
@@ -1295,9 +1258,12 @@ struct ZoomableImagePage {
           }
         })
         .gesture(
-          PanGesture({ fingers: 1, distance: 3,
+          PanGesture({
+            fingers: 1,
+            distance: 3,
             // 1× 下只吃纵向拖动（长图滚动或上下拖动返回），横向留给 Swiper 翻页；放大后两个方向都归图片。
-            direction: this.zoomScale > MIN_SCALE ? PanDirection.All : PanDirection.Vertical })
+            direction: this.zoomScale > MIN_SCALE ? PanDirection.All : PanDirection.Vertical
+          })
             .tag('image-zoom-pan')
             .onActionStart((event: GestureEvent) => {
               const fingers: number = event.fingerList !== undefined ? event.fingerList.length : 1;
@@ -1324,12 +1290,14 @@ struct ZoomableImagePage {
                 this.activePanMode = 2;
                 ++this.dismissAnimationEpoch;
                 this.dismissDragActive = true;
-                // 首帧即应用位移与缩放，消除上下拖动关闭“慢半拍”。
+                // 首帧即应用位移、缩放与跟手圆角，消除上下拖动关闭“慢半拍”。
                 const frame: DismissDragFrame = evaluateDismissDrag(event.offsetX, event.offsetY, this.containerHeight);
                 this.dismissDragX = frame.translateX;
                 this.dismissDragY = frame.translateY;
                 this.dismissDragScale = frame.scale;
+                this.dismissRadiusVp = dismissCornerRadius(frame.progress, DISMISS_SOURCE_RADIUS);
                 this.dismissChromeOpacity = frame.chromeOpacity;
+                this.syncMinimapOpacity();
                 this.onDismissDragChange(true, frame.backdropOpacity, frame.chromeOpacity);
               } else {
                 this.activePanMode = 0;
@@ -1363,7 +1331,6 @@ struct ZoomableImagePage {
                   this.lastPanOffsetY = event.offsetY;
                   this.lastPanTimeMs = nowMs;
                 }
-
                 this.applyPanOffset(event.offsetX, event.offsetY);
                 this.showMinimap(false);
               } else if (this.activePanMode === 2 && this.dismissDragActive) {
@@ -1371,7 +1338,9 @@ struct ZoomableImagePage {
                 this.dismissDragX = frame.translateX;
                 this.dismissDragY = frame.translateY;
                 this.dismissDragScale = frame.scale;
+                this.dismissRadiusVp = dismissCornerRadius(frame.progress, DISMISS_SOURCE_RADIUS);
                 this.dismissChromeOpacity = frame.chromeOpacity;
+                this.syncMinimapOpacity();
                 this.onDismissDragChange(true, frame.backdropOpacity, frame.chromeOpacity);
               }
             })
@@ -1413,7 +1382,7 @@ struct ZoomableImagePage {
           }
           const pan: PanGestureEvent = event as PanGestureEvent;
           if (shouldYieldHorizontalSwipe(
-            this.zoomScale, this.panX, this.offsetLimitX(),
+            this.zoomScale, this.panX, this.cachedLimitX,
             pan.offsetX, pan.offsetY, pan.velocityX, pan.velocityY)) {
             return GestureJudgeResult.REJECT;
           }
@@ -1425,15 +1394,21 @@ struct ZoomableImagePage {
       .clip(true)
       .onAreaChange((_old: Area, area: Area): void => {
         if (!this.canUpdatePage()) { return; }
-        this.containerWidth = Number(area.width);
-        this.containerHeight = Number(area.height);
+        const nextW: number = Number(area.width);
+        const nextH: number = Number(area.height);
+        if (Math.abs(nextW - this.containerWidth) <= 0.25 && Math.abs(nextH - this.containerHeight) <= 0.25) {
+          return;
+        }
+        this.containerWidth = nextW;
+        this.containerHeight = nextH;
+        this.refreshGeometryMetrics();
         this.applyInitialPan();
         this.clampOffsets();
       })
       .parallelGesture(
         PinchGesture({ fingers: 2, distance: 2 })
           .onActionStart((event: GestureEvent) => {
-            if (!this.canUpdatePage() || this.holdTransitionPreview) { return; }
+            if (!this.canUpdatePage() || this.isHoldingPreview()) { return; }
             this.stopFlingMotion();
             this.stoppedFlingOnDown = false;
             this.pinchActive = true;
@@ -1455,7 +1430,7 @@ struct ZoomableImagePage {
               ? event.pinchCenterY : this.containerHeight / 2;
           })
           .onActionUpdate((event: GestureEvent) => {
-            if (!this.canUpdatePage() || this.holdTransitionPreview || !this.pinchActive) { return; }
+            if (!this.canUpdatePage() || this.isHoldingPreview() || !this.pinchActive) { return; }
             const maxScale: number = this.effectiveMaxScale();
             const rawScale: number = this.pinchBase * event.scale;
             let nextScale: number = rawScale;
@@ -1480,14 +1455,18 @@ struct ZoomableImagePage {
             const limitX: number = this.offsetLimitXFor(nextScale);
             const limitY: number = this.offsetLimitYFor(nextScale);
             this.zoomScale = nextScale;
+            this.cachedLimitX = limitX;
+            this.cachedLimitY = limitY;
             if (nextScale <= MIN_SCALE) {
-              this.panX = 0;
-              this.panY = 0;
+              this.updatePanState(0, 0);
+              this.syncMinimapFrame();
               this.hideMinimapImmediate();
             } else {
-              this.panX = Math.max(-limitX, Math.min(limitX, rawPanX));
-              this.panY = Math.max(-limitY, Math.min(limitY, rawPanY));
+              this.updatePanState(
+                Math.max(-limitX, Math.min(limitX, rawPanX)),
+                Math.max(-limitY, Math.min(limitY, rawPanY)));
               this.panTouched = true;
+              this.syncMinimapFrame();
               this.showMinimap(false);
             }
             this.reportReturnEligibility();
@@ -1496,7 +1475,7 @@ struct ZoomableImagePage {
             this.pinchActive = false;
             this.pinchCooldownUntil = Date.now() + 120;
             this.syncMultiTouchState();
-            if (!this.holdTransitionPreview) {
+            if (!this.isHoldingPreview()) {
               this.settleScale();
               if (this.zoomScale > MIN_SCALE) {
                 this.scheduleMinimapHide();
@@ -1509,7 +1488,7 @@ struct ZoomableImagePage {
             this.pinchActive = false;
             this.pinchCooldownUntil = Date.now() + 120;
             this.syncMultiTouchState();
-            if (!this.holdTransitionPreview) {
+            if (!this.isHoldingPreview()) {
               this.settleScale();
               if (this.zoomScale > MIN_SCALE) {
                 this.scheduleMinimapHide();
@@ -1523,11 +1502,11 @@ struct ZoomableImagePage {
         GestureGroup(GestureMode.Exclusive,
           LongPressGesture({ duration: 450 })
             .onAction((): void => {
-              if (!this.srBlocked() && !this.pinchBlocked() && !this.dismissDragActive) { this.onLongPressImage(); }
+              if (!this.minimapBlocked() && !this.pinchBlocked() && !this.dismissDragActive) { this.onLongPressImage(); }
             }),
           TapGesture({ count: 2 })
             .onAction((event: GestureEvent) => {
-              if (!this.holdTransitionPreview && !this.srBlocked() && !this.pinchBlocked() && !this.dismissDragActive) {
+              if (!this.isHoldingPreview() && !this.minimapBlocked() && !this.pinchBlocked() && !this.dismissDragActive) {
                 this.toggleDoubleTapZoom(event);
               }
             }),
@@ -1537,19 +1516,21 @@ struct ZoomableImagePage {
                 this.stoppedFlingOnDown = false;
                 return;
               }
-              if (this.canUpdatePage() && !this.dismissBlocked && !this.srBlocked() &&
+              if (this.canUpdatePage() && !this.sessionUi.dismissBlocked && !this.minimapBlocked() &&
                 !this.pinchBlocked() && !this.dismissDragActive) {
                 this.closeWithTopReset();
               }
             })
         )
       )
-      if (this.currentMinimapFrame().visible) {
-        this.LongMinimapOverlay()
-      }
-      if (smartReachStore.imageMenuLongPress && superResolutionStore.enabled) {
-        this.SuperResolutionButton()
-      }
+      LongImageMinimapOverlay({
+        imageUrl: this.sourceForLoad(),
+        frame: this.minimapFrame,
+        indicator: this.minimapIndicator,
+        onScrubStart: (localY: number): void => { this.handleMinimapScrubStart(localY); },
+        onScrubMove: (localY: number): void => { this.handleMinimapScrubMove(localY); },
+        onScrubEnd: (): void => { this.handleMinimapScrubEnd(); }
+      })
     }
     .width('100%').height('100%')
     .transition(TransitionEffect.IDENTITY)
@@ -1565,85 +1546,97 @@ export struct ImageViewer {
   initialIndex: number = 0;
   onBeforeClose: () => void = (): void => {};
   onClose: () => void = (): void => {};
+
   private viewerPolicy: ImageLoadPolicy = imageLoadStore.currentPolicy();
-  @State private originRequestedPages: number[] = [];
+  /** 打开时一次性规范化的不可变图集，避免 `build()` 中反复构造临时数组与对象。 */
+  private resolvedImages: ViewerImage[] = [];
+  private pageBindings: ViewerPageBinding[] = [];
+  private pageItems: ViewerPageItem[] = [];
+  private pageDataSource: ListDataSource<ViewerPageItem> = new ListDataSource<ViewerPageItem>();
+  private originRequestedPages: Set<number> = new Set<number>();
+
+  /** 会话级、浮层与底部工具栏状态：非 `@State`，精准下发避免根组件与 Swiper 级联重绘。 */
+  private sessionUi: ViewerSessionUiState = new ViewerSessionUiState();
+  private overlayState: ViewerOverlayState = new ViewerOverlayState();
+  private toolbarState: ViewerToolbarState = new ViewerToolbarState();
+
   private imageTransition: ImageTransitionSeed = new ImageTransitionSeed();
-  @State private holdTransitionPreview: boolean = false;
-  @State private cropReturnEligible: boolean = true;
-  @State private transitionAvailable: boolean = false;
+  private cropReturnEligible: boolean = true;
+  private transitionAvailable: boolean = false;
   private transitionAlive: boolean = false;
   private stopTransitionListener: () => void = (): void => {};
   private stopTransitionFinishedListener: () => void = (): void => {};
   private stopReturnPreparation: () => void = (): void => {};
   private returnStates: Map<number, () => ImageReturnPageState> = new Map<number, () => ImageReturnPageState>();
-  @State private returnTargetId: string = '';
-  @State private returnTargetIndex: number = -1;
-  @State private returnCropUsable: boolean = false;
-  @State private returnCropScale: number = 1;
-  @State private returnCropCenterX: string = '50%';
-  @State private returnCropCenterY: string = '50%';
-  @State private returnContentAspectRatio: number = 0;
+  private returnTargetIndex: number = -1;
 
   /** 当前选中图片：目标页确定后即同步页码、超分和导出，不等待弹簧尾段。 */
-  @State private currentIndex: number = 0;
+  private currentIndex: number = 0;
   /** 仅回写原生已落定的页，避免目标页状态在动画开始时再次驱动 Swiper。 */
   @State private settledIndex: number = 0;
+  @State private totalCount: number = 0;
   private swiperController: SwiperController = new SwiperController();
   private swipeDragging: boolean = false;
+  @State private holdTransitionPreview: boolean = false;
   @State private dismissDragging: boolean = false;
   @State private multiTouchActive: boolean = false;
-  @State private backdropOpacity: number = 1;
-  @State private chromeOpacity: number = 1;
-  @State private longMinimapActive: boolean = false;
-  @State private minimapMenuOpacity: number = 1;
+  /** 仅在保存/分享/收藏执行瞬间锁住 Swiper，避免把预取和超分状态带到根组件。 */
+  @State private exportBusyActive: boolean = false;
   private pendingDismissReset: (() => void) | null = null;
   private lastPreparedShared: boolean = false;
-  /** 底部安全区（系统手势条高度，vp）：页码贴底时用它把文字顶到手势条之上 */
-  @State private bottomSafeVp: number = 0;
-  @State private menuHidden: boolean = false;
-  @State private menuRevealed: boolean = false;
-  @State private viewerWidth: number = 0;
-  @State private viewerHeight: number = 0;
-  @State private exportOpen: boolean = false;
-  /** 导出准备状态：0 未开始｜1 下载中｜2 图片数据就绪｜3 失败 */
-  @State private exportState: number = 0;
-  /** 准备失败原因（原话展示，不吞） */
-  @State private exportError: string = '';
-  /** 正在执行的动作名（防重复点击，仅用于提示） */
-  @State private exportBusy: string = '';
-  /** 推动菜单重读当前图片的超分状态。 */
-  @State private srTick: number = 0;
 
-  /** 已下载的图片字节（非状态）；只有保存、分享时才创建导出临时文件。 */
+  /** 已下载的当前图片字节（非状态）；只有保存、分享时才创建导出临时文件。 */
   private exportBytes: Uint8Array | null = null;
+  private exportBytesUrl: string = '';
   /** 操作完成后一小段时间内忽略单击关闭 */
   private suppressCloseUntil: number = 0;
   private exportEpoch: number = 0;
+  private exportPrefetchTimer: number = -1;
   private emojiManager: SavedEmojiManagerVM = new SavedEmojiManagerVM();
 
   /** 本次看图会话的超分状态机（打开时建、关闭时 `close()` 释放） */
   private srSession: ImageSuperResolutionSession = new ImageSuperResolutionSession();
-  /** 与图片一一对应的状态对象：**按 URL 复用**，翻页回来仍是同一个对象 */
+  /** 与图片一一对应的状态对象：按 URL 复用，翻页回来仍是同一个对象 */
   private srStates: PageSuperResolutionState[] = [];
+
+  /** 打开看图时抓住的窗口对象：关闭时用它还原状态栏，不再重新取一次（组件已在销毁中） */
+  private viewerWindow: window.Window | null = null;
+  /** 打开前状态栏是否可见 —— 还原时按这个值走，不无脑点亮 */
+  private statusWasVisible: boolean = true;
+  /** 本次是否真的成功隐藏过（没隐藏过就不去"还原"） */
+  private statusHiddenByViewer: boolean = false;
 
   aboutToAppear(): void {
     this.viewerPolicy = imageLoadStore.currentPolicy();
-    this.originRequestedPages = [];
-    const items: ViewerImage[] = this.effectiveViewerImages();
-    this.currentIndex = this.clampedIndex(this.initialIndex, items.length);
+    this.originRequestedPages.clear();
+    this.resolvedImages = this.resolveInitialViewerImages();
+    this.totalCount = this.resolvedImages.length;
+    this.currentIndex = this.clampedIndex(this.initialIndex, this.resolvedImages.length);
     this.settledIndex = this.currentIndex;
+    this.toolbarState.totalCount = this.totalCount;
+    this.toolbarState.currentIndex = this.currentIndex;
+
     this.imageTransition = takeImageTransition(this.transitionKeyAt(this.currentIndex));
     this.transitionAlive = true;
     this.cropReturnEligible = true;
     this.transitionAvailable = this.imageTransition.id.length > 0 && !this.imageTransition.hasFinished();
     this.holdTransitionPreview = this.imageTransition.isOpening();
+    this.sessionUi.holdTransitionPreview = this.holdTransitionPreview;
+
+    this.buildPagesAndSrStates();
+    this.syncInitialTransitionId();
+    this.refreshOriginButtonLabel();
+
     const seed: ImageTransitionSeed = this.imageTransition;
     this.stopReturnPreparation = bindImageTransitionReturn(seed, (): ImageTransitionSeed | undefined =>
       this.prepareSharedReturn(), (ready: () => void): void => this.settleBeforeReturn(ready));
     this.stopTransitionListener = seed.bindOpeningFinished((): void => {
       if (!this.canUpdateViewer() || seed !== this.imageTransition) { return; }
       this.getUIContext().runScopedTask((): void => {
-        if (this.canUpdateViewer() && seed === this.imageTransition) { this.holdTransitionPreview = false; }
+        if (this.canUpdateViewer() && seed === this.imageTransition) {
+          this.holdTransitionPreview = false;
+          this.sessionUi.holdTransitionPreview = false;
+        }
       });
     });
     this.stopTransitionFinishedListener = seed.bindFinished((): void => {
@@ -1653,55 +1646,165 @@ export struct ImageViewer {
           // 源更换/失效后立即撤销旧配对，退场恢复普通淡化；正常关闭先撤监听。
           this.transitionAvailable = false;
           this.holdTransitionPreview = false;
+          this.sessionUi.holdTransitionPreview = false;
+          this.syncInitialTransitionId();
         }
       });
     });
-    this.buildSrStates(this.effectiveImageUrls());
-    this.readSafeArea();
-    this.hideSystemStatusBar();
-    smartReachStore.load(this.hostContext());
+
+    this.initViewportMetricsAndStatusBar();
     void longImageMinimapStore.load(this.hostContext());
-    this.openExport();
+    this.scheduleExportForCurrent(false);
   }
 
   aboutToDisappear(): void {
     this.transitionAlive = false;
+    this.clearExportPrefetchTimer();
     this.stopTransitionListener();
     this.stopTransitionFinishedListener();
     this.stopReturnPreparation();
     this.returnStates.clear();
     this.imageTransition.release();
-    // 会话结束：使在飞任务失效、清空增强图缓存、在安全时机释放分析器
+    // 会话结束：使在飞任务失效、清空增强图缓存与临时字节缓存、在安全时机释放分析器
     this.srSession.close();
     ++this.exportEpoch;
+    this.exportBytes = null;
+    this.exportBytesUrl = '';
+    clearImageBytesCache();
     this.emojiManager.dispose();
     this.restoreSystemStatusBar();
   }
 
-  /** 打开看图时抓住的窗口对象：关闭时用它还原状态栏，不再重新取一次（组件已在销毁中） */
-  private viewerWindow: window.Window | null = null;
-  /** 打开前状态栏是否可见 —— 还原时按这个值走，不无脑点亮 */
-  private statusWasVisible: boolean = true;
-  /** 本次是否真的成功隐藏过（没隐藏过就不去"还原"） */
-  private statusHiddenByViewer: boolean = false;
+  private resolveInitialViewerImages(): ViewerImage[] {
+    if (this.images.length > 0) {
+      return this.images.slice();
+    }
+    const urls: string[] = this.imageUrls.length > 0 ? this.imageUrls : (this.imageUrl.length > 0 ? [this.imageUrl] : []);
+    const out: ViewerImage[] = [];
+    for (let i: number = 0; i < urls.length; i++) {
+      const img: ViewerImage = new ViewerImage();
+      img.origin = urls[i];
+      img.high = urls[i];
+      img.thumb = urls[i];
+      img.fallback = urls[i];
+      out.push(img);
+    }
+    return out;
+  }
 
-  private hideSystemStatusBar(): void {
+  private buildPagesAndSrStates(): void {
+    const bindings: ViewerPageBinding[] = [];
+    const states: PageSuperResolutionState[] = [];
+    const entries: ViewerPageItem[] = [];
+    for (let i: number = 0; i < this.resolvedImages.length; i++) {
+      const item: ViewerImage = this.resolvedImages[i];
+      const url: string = this.displayUrlAt(i);
+      const binding: ViewerPageBinding = new ViewerPageBinding();
+      binding.imageUrl = url;
+      const srState: PageSuperResolutionState = this.srSession.stateFor(url);
+      const entry: ViewerPageItem = new ViewerPageItem();
+      entry.index = i;
+      // key 不能带 currentIndex 或切原图后的显示地址，否则翻页或切原图会重建页面。
+      entry.key = `${i}:${item.transitionKey()}`;
+      entry.explicitLong = item.isLong;
+      entry.binding = binding;
+      entry.sessionUi = this.sessionUi;
+      entry.sr = srState;
+      bindings.push(binding);
+      states.push(srState);
+      entries.push(entry);
+    }
+    this.pageBindings = bindings;
+    this.srStates = states;
+    this.pageItems = entries;
+    this.pageDataSource.sync(entries, (entry: ViewerPageItem): string => entry.key);
+    if (this.resolvedImages.length > 0) {
+      this.srSession.setCurrentKey(this.displayUrlAt(this.currentIndex));
+    }
+    this.syncToolbarSrStatus();
+  }
+
+  private syncInitialTransitionId(): void {
+    if (this.initialIndex < 0 || this.initialIndex >= this.pageBindings.length) { return; }
+    const nextId: string = this.transitionAvailable && this.currentIndex === this.initialIndex &&
+      this.cropReturnEligible ? this.imageTransition.id : '';
+    const binding: ViewerPageBinding = this.pageBindings[this.initialIndex];
+    if (binding.transitionId !== nextId) {
+      binding.transitionId = nextId;
+    }
+  }
+
+  private syncDismissBlocked(): void {
+    const blocked: boolean = this.toolbarState.exportBusy.length > 0;
+    if (this.sessionUi.dismissBlocked !== blocked) {
+      this.sessionUi.dismissBlocked = blocked;
+    }
+  }
+
+  private setExportBusy(action: string): void {
+    this.toolbarState.exportBusy = action;
+    const busy: boolean = action.length > 0;
+    if (this.exportBusyActive !== busy) {
+      this.exportBusyActive = busy;
+    }
+    this.syncDismissBlocked();
+  }
+
+  /** 合并全会话窗口尺寸、避让区与状态栏隐藏为单次窗口查询，避免多图页重复调用 getLastWindow。 */
+  private initViewportMetricsAndStatusBar(): void {
     try {
-      const context = this.getUIContext().getHostContext();
+      const screen: display.Display = display.getDefaultDisplaySync();
+      if (screen.width > 0 && screen.height > 0) {
+        const ui = this.getUIContext();
+        const widthVp: number = ui.px2vp(screen.width);
+        const heightVp: number = ui.px2vp(screen.height);
+        this.sessionUi.viewportWidth = widthVp;
+        this.sessionUi.viewportHeight = heightVp;
+        this.overlayState.viewportWidth = widthVp;
+        this.overlayState.viewportHeight = heightVp;
+      }
+    } catch (_) { /* 无同步显示信息时由窗口/布局回调兜底。 */ }
+    try {
+      const ui = this.getUIContext();
+      const context = ui.getHostContext();
       window.getLastWindow(context).then((win: window.Window) => {
+        if (!this.transitionAlive) { return; }
         this.viewerWindow = win;
-        const area: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
-        this.statusWasVisible = this.getUIContext().px2vp(area.topRect.height) > 0;
+        const rect = win.getWindowProperties().windowRect;
+        if (rect.width > 0) {
+          const widthVp: number = ui.px2vp(rect.width);
+          this.sessionUi.viewportWidth = widthVp;
+          this.overlayState.viewportWidth = widthVp;
+        }
+        if (rect.height > 0) {
+          const heightVp: number = ui.px2vp(rect.height);
+          this.sessionUi.viewportHeight = heightVp;
+          this.overlayState.viewportHeight = heightVp;
+        }
+        const systemArea: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+        const cutoutArea: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+        const topVp: number = ui.px2vp(systemArea.topRect.height);
+        const cutoutTopVp: number = ui.px2vp(cutoutArea.topRect.height);
+        const effectiveTopVp: number = Math.max(topVp, cutoutTopVp);
+        const systemBottom: number = ui.px2vp(systemArea.bottomRect.height);
+        const navBottom: number = ui.px2vp(
+          win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height);
+        const bottomVp: number = Math.max(systemBottom, navBottom);
+        this.sessionUi.topSafeVp = effectiveTopVp;
+        this.sessionUi.bottomSafeVp = bottomVp;
+        this.overlayState.topSafeVp = effectiveTopVp;
+        this.overlayState.bottomSafeVp = bottomVp;
+        this.statusWasVisible = topVp > 0;
         win.setSpecificSystemBarEnabled('status', false, true).then(() => {
           this.statusHiddenByViewer = true;
         }).catch(() => {
-          // 隐藏失败就照旧显示：看图不受影响，不弹错（用户一眼能看出状态栏还在）。
+          // 隐藏失败就照旧显示：看图不受影响。
         });
       }).catch(() => {
-        // 拿不到窗口对象：保持原样
+        // 拿不到窗口对象：保持原样。
       });
-    } catch (err) {
-      // 同上：不影响图片加载与手势
+    } catch (_) {
+      // 不影响预览主体。
     }
   }
 
@@ -1713,28 +1816,8 @@ export struct ImageViewer {
     this.statusHiddenByViewer = false;
     this.viewerWindow.setSpecificSystemBarEnabled('status', this.statusWasVisible, true)
       .catch(() => {
-        // 还原失败不阻断关闭：首页下一次滚动/回到前台会按自己的状态再设一次
+        // 还原失败不阻断关闭。
       });
-  }
-
-  /** 按当前图片列表准备每张图的状态对象，并把"当前是谁"告诉会话（用于切图失效判定） */
-  private buildSrStates(urls: string[]): void {
-    const states: PageSuperResolutionState[] = [];
-    for (let i: number = 0; i < urls.length; i++) {
-      states.push(this.srSession.stateFor(urls[i]));
-    }
-    this.srStates = states;
-    if (urls.length > 0) {
-      this.srSession.setCurrentKey(urls[this.clampedIndex(this.initialIndex, urls.length)]);
-    }
-  }
-
-  /** 当前页状态对象（`ForEach` 里取用）。列表在打开期间固定，这里只兜住越界 */
-  private srStateAt(index: number, url: string): PageSuperResolutionState {
-    if (index >= 0 && index < this.srStates.length) {
-      return this.srStates[index];
-    }
-    return this.srSession.stateFor(url);
   }
 
   /** 源图失效后仍可翻页；只有查看器离树或开始退场才冻结当前图片状态。 */
@@ -1743,33 +1826,36 @@ export struct ImageViewer {
   }
 
   private setLongMinimapActive(active: boolean): void {
-    if (!this.canUpdateViewer() || this.longMinimapActive === active) { return; }
-    this.longMinimapActive = active;
+    if (!this.canUpdateViewer() || this.overlayState.longMinimapActive === active) { return; }
+    this.overlayState.longMinimapActive = active;
     const duration: number = motionDuration(180);
     if (duration === 0) {
-      this.minimapMenuOpacity = active ? 0 : 1;
+      this.overlayState.minimapMenuOpacity = active ? 0 : 1;
       return;
     }
     this.getUIContext().animateTo({ duration: duration, curve: Curve.EaseOut }, (): void => {
-      this.minimapMenuOpacity = active ? 0 : 1;
+      this.overlayState.minimapMenuOpacity = active ? 0 : 1;
     });
   }
 
   private setCurrentPage(index: number): void {
     if (!this.canUpdateViewer() || !Number.isInteger(index) || index < 0 ||
-      index >= this.effectiveImageUrls().length || index === this.currentIndex) { return; }
+      index >= this.resolvedImages.length || index === this.currentIndex) { return; }
     this.currentIndex = index;
+    this.toolbarState.currentIndex = index;
     this.multiTouchActive = false;
     this.setLongMinimapActive(false);
     this.imageTransition.setReturnEnabled(index === this.initialIndex && this.cropReturnEligible);
+    this.syncInitialTransitionId();
+    this.refreshOriginButtonLabel();
     this.syncSrCurrent(index);
-    this.openExport();
+    this.scheduleExportForCurrent(false);
   }
 
   /** 动画结束或被打断时按实际页校准；重复通知不重复预取图片。 */
   private settleCurrentPage(index: number): void {
     if (!this.canUpdateViewer() || !Number.isInteger(index) || index < 0 ||
-      index >= this.effectiveImageUrls().length) { return; }
+      index >= this.resolvedImages.length) { return; }
     if (index !== this.currentIndex) { this.detachSharedReturn(); }
     this.swipeDragging = false;
     this.settledIndex = index;
@@ -1795,8 +1881,9 @@ export struct ImageViewer {
     const read: (() => ImageReturnPageState) | undefined = this.returnStates.get(this.currentIndex);
     const state: ImageReturnPageState | undefined = read === undefined ? undefined : read();
     const opening: ImageTransitionSeed = this.imageTransition;
-    if (!this.swipeDragging && this.transitionAvailable && this.currentIndex === this.initialIndex && this.cropReturnEligible &&
-      !opening.isReturnDetached() && !opening.hasFinished() && state !== undefined && state.atRest) {
+    if (!this.swipeDragging && this.transitionAvailable && this.currentIndex === this.initialIndex &&
+      this.cropReturnEligible && !opening.isReturnDetached() && !opening.hasFinished() &&
+      state !== undefined && state.atRest) {
       // 未切图沿用原始配对；原图仍在加载时，已显示的开场预览也能正常缩回。
       this.lastPreparedShared = opening.id.length > 0;
       return opening;
@@ -1807,7 +1894,11 @@ export struct ImageViewer {
         // 先注册源。原生按树深度构建，不保证一次 applySync 内源比 Viewer 先登记。
         UIUtils.applySync((): void => {
           this.transitionAvailable = false;
-          this.returnTargetId = '';
+          this.syncInitialTransitionId();
+          if (this.returnTargetIndex >= 0 && this.returnTargetIndex < this.pageBindings.length) {
+            this.pageBindings[this.returnTargetIndex].returnId = '';
+          }
+          this.returnTargetIndex = -1;
           if (this.swipeDragging || state === undefined || !state.atRest || !state.ready ||
             opening.gallery === undefined) { return; }
           const target: ImageTransitionTarget | undefined = opening.gallery.prepare(
@@ -1832,12 +1923,15 @@ export struct ImageViewer {
         if (seed.hasFinished()) { prepared.pop(); return; }
         UIUtils.applySync((): void => {
           this.returnTargetIndex = this.currentIndex;
-          this.returnCropUsable = seed.crop?.usable ?? false;
-          this.returnCropScale = seed.crop?.scale ?? 1;
-          this.returnCropCenterX = seed.crop?.centerX ?? '50%';
-          this.returnCropCenterY = seed.crop?.centerY ?? '50%';
-          this.returnContentAspectRatio = seed.crop?.contentAspectRatio ?? 0;
-          this.returnTargetId = seed.id;
+          if (this.currentIndex >= 0 && this.currentIndex < this.pageBindings.length) {
+            const targetBinding: ViewerPageBinding = this.pageBindings[this.currentIndex];
+            targetBinding.returnCropUsable = seed.crop?.usable ?? false;
+            targetBinding.returnCropScale = seed.crop?.scale ?? 1;
+            targetBinding.returnCropCenterX = seed.crop?.centerX ?? '50%';
+            targetBinding.returnCropCenterY = seed.crop?.centerY ?? '50%';
+            targetBinding.returnContentAspectRatio = seed.crop?.contentAspectRatio ?? 0;
+            targetBinding.returnId = seed.id;
+          }
         });
       });
     } catch (error) {
@@ -1853,30 +1947,33 @@ export struct ImageViewer {
   private handleDismissDragChange(active: boolean, backdropOpacity: number, chromeOpacity: number): void {
     if (!this.canUpdateViewer()) { return; }
     if (active) {
-      this.dismissDragging = true;
-      this.backdropOpacity = backdropOpacity;
-      this.chromeOpacity = chromeOpacity;
+      if (!this.dismissDragging) {
+        this.dismissDragging = true;
+      }
+      this.overlayState.backdropOpacity = backdropOpacity;
+      this.overlayState.chromeOpacity = chromeOpacity;
       return;
     }
-    this.dismissDragging = false;
-    const duration: number = Math.max(
-      motionDuration(ANIMATION_DURATION),
-      motionDuration(ANIMATION_DURATION)
-    );
+    if (this.dismissDragging) {
+      this.dismissDragging = false;
+    }
+    const duration: number = motionDuration(ANIMATION_DURATION);
     if (duration === 0) {
-      this.backdropOpacity = 1;
-      this.chromeOpacity = 1;
+      this.overlayState.backdropOpacity = 1;
+      this.overlayState.chromeOpacity = 1;
       return;
     }
     this.getUIContext().animateTo({ duration: duration, curve: Curve.EaseOut }, (): void => {
-      this.backdropOpacity = 1;
-      this.chromeOpacity = 1;
+      this.overlayState.backdropOpacity = 1;
+      this.overlayState.chromeOpacity = 1;
     });
   }
 
   private handleDismissCommit(resetForShared: () => void): void {
-    if (!this.canUpdateViewer() || this.exportBusy.length > 0) { return; }
-    this.dismissDragging = false;
+    if (!this.canUpdateViewer() || this.toolbarState.exportBusy.length > 0) { return; }
+    if (this.dismissDragging) {
+      this.dismissDragging = false;
+    }
     this.pendingDismissReset = resetForShared;
     this.lastPreparedShared = false;
     closeImageTransition(this.getUIContext(), (): void => {
@@ -1894,127 +1991,101 @@ export struct ImageViewer {
 
   /** 浏览期间解除初始配对；关闭时再按当前页注册信息建立自己的返回配对。 */
   private detachSharedReturn(): void {
-    if (!this.canUpdateViewer() || !this.transitionAvailable || this.effectiveImageUrls().length < 2) { return; }
+    if (!this.canUpdateViewer() || !this.transitionAvailable || this.resolvedImages.length < 2) { return; }
     this.getUIContext().runScopedTask((): void => {
       // 源端是 V2 @Local；同步提交解绑，避免快速返回把旧配对带入关闭动画。
       UIUtils.applySync((): void => {
         this.transitionAvailable = false;
+        this.syncInitialTransitionId();
         this.imageTransition.detachSharedReturn();
       });
     });
   }
 
+  private syncToolbarSrStatus(): void {
+    const index: number = this.currentIndex;
+    const nextStatus: number = (index >= 0 && index < this.srStates.length)
+      ? this.srStates[index].status : SrStatus.OFF;
+    if (this.toolbarState.srStatus !== nextStatus) {
+      this.toolbarState.srStatus = nextStatus;
+    }
+  }
+
   /** 翻页时同步"当前图"：切走会让在飞任务的**结果作废**（底层仍会跑完） */
   private syncSrCurrent(index: number): void {
-    const urls: string[] = this.effectiveImageUrls();
-    if (index < 0 || index >= urls.length) {
+    if (index < 0 || index >= this.resolvedImages.length) {
       return;
     }
-    this.srSession.setCurrentKey(urls[index]);
-    this.srTick += 1;
+    this.srSession.setCurrentKey(this.displayUrlAt(index));
+    this.syncToolbarSrStatus();
   }
 
   /** 页组件上报解码尺寸：尺寸不合规的图在点击前就灰显并给出原因 */
   private noteDecoded(index: number, width: number, height: number): void {
-    const urls: string[] = this.effectiveImageUrls();
-    if (index < 0 || index >= urls.length) {
+    if (index < 0 || index >= this.resolvedImages.length) {
       return;
     }
-    this.srSession.noteDecodedSize(urls[index], width, height);
+    this.srSession.noteDecodedSize(this.displayUrlAt(index), width, height);
+    if (index === this.currentIndex) {
+      this.syncToolbarSrStatus();
+    }
   }
 
-  /** 点击胶囊内超分图标；提示文案由会话决定，这里只负责原话展示 */
+  /** 点击底栏内超分图标；提示文案由会话决定，这里只负责原话展示 */
   private async toggleSuperResolution(index: number): Promise<void> {
-    const urls: string[] = this.effectiveImageUrls();
-    if (index < 0 || index >= urls.length) {
+    if (index < 0 || index >= this.resolvedImages.length) {
       return;
     }
+    const url: string = this.displayUrlAt(index);
     hilog.info(EXPORT_DOMAIN, EXPORT_TAG, 'sr toggle index=%{public}d url=%{public}s',
-      index, urls[index].slice(0, 60));
-    const pending: Promise<SrToggleResult> = this.srSession.toggle(urls[index]);
-    this.srTick += 1;
+      index, url.slice(0, 60));
+    const pending: Promise<SrToggleResult> = this.srSession.toggle(url);
+    this.syncToolbarSrStatus();
     const outcome: SrToggleResult = await pending;
-    this.srTick += 1;
+    if (!this.transitionAlive) { return; }
+    this.syncToolbarSrStatus();
     if (outcome.message.length > 0) {
       this.toast(outcome.message);
     }
   }
 
-  private effectiveViewerImages(): ViewerImage[] {
-    if (this.images.length > 0) {
-      return this.images;
-    }
-    const urls: string[] = this.imageUrls.length > 0 ? this.imageUrls : (this.imageUrl.length > 0 ? [this.imageUrl] : []);
-    const out: ViewerImage[] = [];
-    for (let i: number = 0; i < urls.length; i++) {
-      const img: ViewerImage = new ViewerImage();
-      img.origin = urls[i];
-      img.high = urls[i];
-      img.thumb = urls[i];
-      img.fallback = urls[i];
-      out.push(img);
-    }
-    return out;
-  }
-
   private transitionKeyAt(index: number): string {
-    const items: ViewerImage[] = this.effectiveViewerImages();
-    if (index < 0 || index >= items.length) { return ''; }
-    return items[index].transitionKey();
+    if (index < 0 || index >= this.resolvedImages.length) { return ''; }
+    return this.resolvedImages[index].transitionKey();
   }
 
   private displayUrlAt(index: number): string {
-    const items: ViewerImage[] = this.effectiveViewerImages();
-    if (index < 0 || index >= items.length) { return ''; }
-    return viewerSource(items[index], this.viewerPolicy, this.originRequestedPages.includes(index));
+    if (index < 0 || index >= this.resolvedImages.length) { return ''; }
+    return viewerSource(this.resolvedImages[index], this.viewerPolicy, this.originRequestedPages.has(index));
   }
 
-  private effectiveImageUrls(): string[] {
-    const items: ViewerImage[] = this.effectiveViewerImages();
-    const out: string[] = [];
-    for (let i: number = 0; i < items.length; i++) {
-      out.push(this.displayUrlAt(i));
+  private refreshOriginButtonLabel(): void {
+    if (this.currentIndex < 0 || this.currentIndex >= this.resolvedImages.length) {
+      this.toolbarState.originLabel = '';
+      return;
     }
-    return out;
+    const item: ViewerImage = this.resolvedImages[this.currentIndex];
+    if (!viewerCanLoadOrigin(item, this.viewerPolicy, this.originRequestedPages.has(this.currentIndex))) {
+      this.toolbarState.originLabel = '';
+      return;
+    }
+    this.toolbarState.originLabel = formatOriginBytes(item.originBytes);
   }
 
   private requestOriginForCurrent(): void {
     const idx: number = this.currentIndex;
-    if (this.originRequestedPages.includes(idx)) { return; }
+    if (idx < 0 || idx >= this.resolvedImages.length || this.originRequestedPages.has(idx)) { return; }
+    const oldUrl: string = this.displayUrlAt(idx);
     this.suppressCloseUntil = Date.now() + 700;
-    this.originRequestedPages = this.originRequestedPages.concat([idx]);
-    const url: string = this.displayUrlAt(idx);
-    if (idx >= 0 && idx < this.srStates.length) {
-      this.srStates[idx] = this.srSession.stateFor(url);
+    this.originRequestedPages.add(idx);
+    const newUrl: string = this.displayUrlAt(idx);
+    if (idx < this.pageBindings.length) {
+      this.pageBindings[idx].imageUrl = newUrl;
     }
+    this.srStates[idx] = this.srSession.rebindKey(oldUrl, newUrl);
+    this.refreshOriginButtonLabel();
     this.syncSrCurrent(idx);
-    this.openExport();
-  }
-
-  private currentOriginButtonLabel(): string {
-    const items: ViewerImage[] = this.effectiveViewerImages();
-    if (this.currentIndex < 0 || this.currentIndex >= items.length) { return ''; }
-    const item: ViewerImage = items[this.currentIndex];
-    if (!viewerCanLoadOrigin(item, this.viewerPolicy, this.originRequestedPages.includes(this.currentIndex))) {
-      return '';
-    }
-    return formatOriginBytes(item.originBytes);
-  }
-
-  private preloadAdjacentUrls(): string[] {
-    const items: ViewerImage[] = this.effectiveViewerImages();
-    if (items.length <= 1) { return []; }
-    const candidates: number[] = [this.currentIndex + 1, this.currentIndex - 1, this.currentIndex + 2];
-    const out: string[] = [];
-    for (let i: number = 0; i < candidates.length && out.length < 2; i++) {
-      const idx: number = candidates[i];
-      if (idx < 0 || idx >= items.length) { continue; }
-      const url: string = this.displayUrlAt(idx);
-      if (url.length > 0 && !out.includes(url)) {
-        out.push(url);
-      }
-    }
-    return out;
+    this.scheduleExportForCurrent(false);
   }
 
   private clampedIndex(index: number, count: number): number {
@@ -2024,511 +2095,246 @@ export struct ImageViewer {
     return index >= count ? count - 1 : index;
   }
 
-  private readSafeArea(): void {
-    try {
-      const context = this.getUIContext().getHostContext();
-      window.getLastWindow(context).then((win: window.Window) => {
-        const ui = this.getUIContext();
-        const systemBottom: number = ui.px2vp(win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).bottomRect.height);
-        const navBottom: number = ui.px2vp(
-          win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height);
-        this.bottomSafeVp = Math.max(systemBottom, navBottom);
-      }).catch(() => {
-        // 没有避让区信息时保持 0，页码仍有自身视觉间距。
-      });
-    } catch (err) {
-      // 不影响预览主体。
-    }
-  }
-
-  /**
-   * 底部浮层：查看原图胶囊按钮与页码提示，抬高避开底部手势区；深灰半透明底配细描边，在纯黑留白与纯白图片上均可辨。
-   */
-  @Builder
-  private PageBadge(count: number) {
-    if (count > 1 || this.currentOriginButtonLabel().length > 0) {
-      Column({ space: 10 }) {
-        if (this.currentOriginButtonLabel().length > 0) {
-          Button({ type: ButtonType.Capsule, stateEffect: true }) {
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.picture'))
-                .fontSize(15)
-                .fontColor([Color.White])
-              Text(this.currentOriginButtonLabel())
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontFeature('"tnum" 1')
-                .fontColor(Color.White)
-            }
-            .padding({ left: 16, right: 16 })
-          }
-          .height(36)
-          .backgroundColor('#CC26262A')
-          .border({ width: 0.8, color: '#59FFFFFF' })
-          .accessibilityText(this.currentOriginButtonLabel())
-          .onTouch((event: TouchEvent): void => {
-            event.stopPropagation();
-            this.suppressCloseUntil = Date.now() + 700;
-          })
-          .onClick((): void => {
-            this.requestOriginForCurrent();
-          })
-        }
-        if (count > 1) {
-          Row() {
-            Text(`${this.currentIndex + 1} / ${count}`)
-              .fontSize(13)
-              .fontFeature('"tnum" 1')
-              .fontColor(Color.White)
-          }
-          .padding({ left: 12, right: 12, top: 4, bottom: 4 })
-          .borderRadius(12)
-          .backgroundColor('#9926262A')
-          .border({ width: 0.6, color: '#33FFFFFF' })
-        }
-      }
-      .alignItems(HorizontalAlign.Center)
-      .margin({ bottom: Math.max(this.bottomSafeVp, 28) + 28 })
-      .opacity(this.chromeOpacity)
-      .transition(imageFadeTransition())
-    }
-  }
-
   // ───────────────────────── 当前图片准备与导出 ─────────────────────────
 
   private currentUrl(): string {
-    const urls: string[] = this.effectiveImageUrls();
-    if (urls.length === 0) {
+    if (this.resolvedImages.length === 0) {
       return this.imageUrl;
     }
-    const index: number = this.clampedIndex(this.currentIndex, urls.length);
-    return urls[index];
+    const index: number = this.clampedIndex(this.currentIndex, this.resolvedImages.length);
+    return this.displayUrlAt(index);
   }
 
   private hostContext(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
-  /** 打开或切图只预取原图字节，普通浏览不占用导出文件的保留额度。 */
-  private openExport(): void {
-    hilog.info(EXPORT_DOMAIN, EXPORT_TAG, 'openExport index=%{public}d url=%{public}s',
-      this.currentIndex, this.currentUrl().slice(0, 60));
-    this.suppressCloseUntil = Date.now() + 700;
-    this.exportOpen = true;
-    this.exportError = '';
-    this.exportBytes = null;
-    this.exportState = 1;
-    this.prepareExport();
-  }
-
-  private async prepareExport(notifyFailure: boolean = false): Promise<void> {
-    const url: string = this.currentUrl();
-    const mine: number = ++this.exportEpoch;
-    try {
-      const bytes: Uint8Array = await fetchImageBytes(url);
-      if (mine !== this.exportEpoch || !this.exportOpen) { return; }
-      this.exportBytes = bytes;
-      this.exportState = 2;
-      hilog.info(EXPORT_DOMAIN, EXPORT_TAG, 'prepare ok bytes=%{public}d', bytes.length);
-    } catch (err) {
-      if (mine !== this.exportEpoch || !this.exportOpen) { return; }
-      this.exportState = 3;
-      this.exportError = err instanceof Error ? err.message : String(err);
-      // 自动预取失败留在菜单中，只有主动重试失败才弹出原因。
-      if (notifyFailure) { this.toast(`图片准备失败：${this.exportError}`); }
-      hilog.error(EXPORT_DOMAIN, EXPORT_TAG, 'prepare failed: %{public}s', this.exportError);
+  private clearExportPrefetchTimer(): void {
+    if (this.exportPrefetchTimer >= 0) {
+      clearTimeout(this.exportPrefetchTimer);
+      this.exportPrefetchTimer = -1;
     }
   }
 
-  private closeExport(): void {
-    // 常显模式保留胶囊；长按模式完成操作后收起，下一次长按再显示。
-    if (smartReachStore.imageMenuLongPress) { this.menuRevealed = false; }
-    this.suppressCloseUntil = Date.now() + 400;
+  /**
+   * 复用 `ImageDownload.ets` 的会话级 LRU 内存缓存与并发去重调度导出字节准备：
+   * - 命中内存缓存则同步就绪，零网络重复请求；
+   * - 未命中时延迟 360ms 预取，躲开一镜到底 300ms 入场与连续快速翻页；
+   * - 用户提前点击保存/分享/收藏时，由 `ensureExportBytes` 立即合流同一在飞请求。
+   */
+  private scheduleExportForCurrent(immediate: boolean): void {
+    this.clearExportPrefetchTimer();
+    const url: string = this.currentUrl();
+    const epoch: number = ++this.exportEpoch;
+    this.toolbarState.exportError = '';
+    const cached: Uint8Array | null = peekCachedImageBytes(url);
+    if (cached !== null) {
+      this.exportBytes = cached;
+      this.exportBytesUrl = url;
+      this.toolbarState.exportState = 2;
+      return;
+    }
+    this.exportBytes = null;
+    this.exportBytesUrl = '';
+    this.toolbarState.exportState = 1;
+    if (immediate) {
+      void this.prepareExport(url, epoch, false);
+      return;
+    }
+    this.exportPrefetchTimer = setTimeout((): void => {
+      this.exportPrefetchTimer = -1;
+      if (!this.transitionAlive || epoch !== this.exportEpoch) { return; }
+      void this.prepareExport(url, epoch, false);
+    }, EXPORT_PREFETCH_DELAY_MS);
+  }
+
+  private async prepareExport(url: string, mine: number, notifyFailure: boolean = false): Promise<void> {
+    hilog.info(EXPORT_DOMAIN, EXPORT_TAG, 'prepareExport index=%{public}d url=%{public}s',
+      this.currentIndex, url.slice(0, 60));
+    try {
+      const bytes: Uint8Array = await fetchImageBytes(url);
+      if (!this.transitionAlive || mine !== this.exportEpoch) { return; }
+      this.exportBytes = bytes;
+      this.exportBytesUrl = url;
+      this.toolbarState.exportState = 2;
+      this.toolbarState.exportError = '';
+      hilog.info(EXPORT_DOMAIN, EXPORT_TAG, 'prepare ok bytes=%{public}d', bytes.length);
+    } catch (err) {
+      if (!this.transitionAlive || mine !== this.exportEpoch) { return; }
+      this.toolbarState.exportState = 3;
+      this.toolbarState.exportError = err instanceof Error ? err.message : String(err);
+      // 自动预取失败留在底栏重试胶囊中，只有主动重试失败才弹出原因。
+      if (notifyFailure) { this.toast(`图片准备失败：${this.toolbarState.exportError}`); }
+      hilog.error(EXPORT_DOMAIN, EXPORT_TAG, 'prepare failed: %{public}s', this.toolbarState.exportError);
+    }
+  }
+
+  /** 保存/分享/收藏统一取图入口：优先内存缓存，否则直接合流 `fetchImageBytes` 并发去重任务。 */
+  private async ensureExportBytes(): Promise<Uint8Array> {
+    const url: string = this.currentUrl();
+    if (this.exportBytes !== null && this.exportBytesUrl === url) {
+      return this.exportBytes;
+    }
+    const cached: Uint8Array | null = peekCachedImageBytes(url);
+    if (cached !== null) {
+      this.exportBytes = cached;
+      this.exportBytesUrl = url;
+      this.toolbarState.exportState = 2;
+      this.toolbarState.exportError = '';
+      return cached;
+    }
+    this.clearExportPrefetchTimer();
+    const mine: number = ++this.exportEpoch;
+    this.toolbarState.exportState = 1;
+    this.toolbarState.exportError = '';
+    try {
+      const bytes: Uint8Array = await fetchImageBytes(url);
+      if (this.transitionAlive && mine === this.exportEpoch) {
+        this.exportBytes = bytes;
+        this.exportBytesUrl = url;
+        this.toolbarState.exportState = 2;
+        this.toolbarState.exportError = '';
+      }
+      return bytes;
+    } catch (err) {
+      if (this.transitionAlive && mine === this.exportEpoch) {
+        this.toolbarState.exportState = 3;
+        this.toolbarState.exportError = err instanceof Error ? err.message : String(err);
+      }
+      throw (err instanceof Error ? err : new Error(String(err)));
+    }
   }
 
   private toast(message: string): void {
     this.getUIContext().getPromptAction().showToast({ message: message, duration: 2000 });
   }
 
-  /** 保存到相册：安全控件授权成功后直接保存到相册 */
+  /** 保存到相册：安全控件授权成功后复用去重缓存异步落盘并提交到媒体库，不卡主线程。 */
   private async saveToGallery(): Promise<void> {
-    if (this.exportBusy.length > 0) { return; }
-    const bytes: Uint8Array | null = this.exportBytes;
-    if (this.exportState !== 2 || bytes === null) {
-      hilog.warn(EXPORT_DOMAIN, EXPORT_TAG, 'save skipped state=%{public}d', this.exportState);
-      this.toast('图片还没准备好');
-      return;
-    }
-    this.exportBusy = 'save';
+    if (this.toolbarState.exportBusy.length > 0) { return; }
+    const targetUrl: string = this.currentUrl();
+    const targetIndex: number = this.currentIndex;
+    this.setExportBusy('save');
     try {
-      // 字节已预取；在 SaveButton 授权回调内写文件后立即提交，不等待网络。
+      const bytes: Uint8Array = await this.ensureExportBytes();
+      if (!this.transitionAlive) { return; }
       const context: common.UIAbilityContext = this.hostContext();
-      const uri: string = writeImageToCache(context, bytes, imageFileName(this.currentUrl(), this.currentIndex));
+      const uri: string = await writeImageToCacheAsync(context, bytes, imageFileName(targetUrl, targetIndex));
       await saveImageToGallery(context, uri);
       hilog.info(EXPORT_DOMAIN, EXPORT_TAG, 'save ok');
       this.toast('已保存到相册');
-      this.closeExport();
+      this.suppressCloseUntil = Date.now() + 400;
     } catch (err) {
       hilog.error(EXPORT_DOMAIN, EXPORT_TAG, 'save failed: %{public}s',
         err instanceof Error ? err.message : String(err));
       this.toast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      this.exportBusy = '';
-    }
-  }
-
-  private async shareImage(): Promise<void> {
-    if (this.exportBusy.length > 0) { return; }
-    const bytes: Uint8Array | null = this.exportBytes;
-    if (this.exportState !== 2 || bytes === null) {
-      hilog.warn(EXPORT_DOMAIN, EXPORT_TAG, 'share skipped state=%{public}d', this.exportState);
-      this.toast('图片还没准备好');
-      return;
-    }
-    this.exportBusy = 'share';
-    try {
-      const context: common.UIAbilityContext = this.hostContext();
-      const uri: string = writeImageToCache(context, bytes, imageFileName(this.currentUrl(), this.currentIndex));
-      await shareImageFile(context, uri, '贴吧图片');
-      hilog.info(EXPORT_DOMAIN, EXPORT_TAG, 'share panel shown');
-      this.closeExport();
-    } catch (err) {
-      hilog.error(EXPORT_DOMAIN, EXPORT_TAG, 'share failed: %{public}s',
-        err instanceof Error ? err.message : String(err));
-      this.toast(`分享失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      this.exportBusy = '';
+      this.setExportBusy('');
     }
   }
 
   private async collectImage(): Promise<void> {
-    const bytes: Uint8Array | null = this.exportBytes;
-    if (this.exportBusy.length > 0 || bytes === null || this.exportState !== 2) { return; }
-    this.exportBusy = 'emoji';
+    if (this.toolbarState.exportBusy.length > 0) { return; }
+    this.setExportBusy('emoji');
     let source: image.ImageSource | null = null;
     try {
-      source = image.createImageSource(bytes.buffer as ArrayBuffer);
+      const bytes: Uint8Array = await this.ensureExportBytes();
+      if (!this.transitionAlive) { return; }
+      const exact: ArrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      source = image.createImageSource(exact);
       const info: image.ImageInfo = await source.getImageInfo();
       const input: ImageUploadInput = new ImageUploadInput();
       input.bytes = bytes; input.width = info.size.width; input.height = info.size.height;
       input.forCollection = true;
       const added: boolean = await this.emojiManager.addImage(this.hostContext(), input);
       this.toast(added ? '已收藏到表情' : this.emojiManager.error || '未完成收藏，请重试');
-      if (added) { this.closeExport(); }
+      if (added) { this.suppressCloseUntil = Date.now() + 400; }
     } catch (err) {
-      this.toast('收藏失败，请重试');
+      this.toast(`收藏失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       if (source !== null) { source.release(); }
-      this.exportBusy = '';
+      this.setExportBusy('');
     }
   }
-
-  private menuReady(): boolean { return this.exportState === 2 && this.exportBusy.length === 0; }
 
   private retryExport(): void {
-    if (this.exportState === 3 && this.exportBusy.length === 0) {
-      this.exportState = 1;
-      this.exportError = '';
+    if ((this.toolbarState.exportState === 3 || this.toolbarState.exportState === 0) &&
+      this.toolbarState.exportBusy.length === 0) {
+      this.clearExportPrefetchTimer();
+      const url: string = this.currentUrl();
+      const epoch: number = ++this.exportEpoch;
+      this.toolbarState.exportState = 1;
+      this.toolbarState.exportError = '';
       this.toast('正在重新准备图片');
-      this.prepareExport(true);
+      void this.prepareExport(url, epoch, true);
     }
   }
 
-  @Builder
-  private MenuIcon(icon: Resource, label: string, kind: number) {
-    Stack() {
-      if (this.exportBusy === (kind === 0 ? 'save' : kind === 1 ? 'share' : 'emoji')) {
-        LoadingProgress().width(20).height(20).color(AppTheme.TEXT_MAIN)
-      } else {
-        SymbolGlyph(icon).fontSize(20).fontColor([AppTheme.TEXT_MAIN])
-      }
-    }
-    .width(36).height(36).backgroundColor(Color.Transparent)
-    .opacity(this.menuReady() ? 1 : 0.45)
-    .accessibilityText(label).accessibilityLevel('yes')
-    .onClick((): void => {
-      if (this.exportState === 3) { this.retryExport(); return; }
-      if (!this.menuReady()) { this.toast(this.exportBusy ? '正在处理，请稍候' : '图片准备中'); return; }
-      if (kind === 0) {
-        this.saveToGallery();
-      } else if (kind === 1) {
-        this.shareImage();
-      } else { this.collectImage(); }
-    })
-  }
-
-  @Builder
-  private SaveToGalleryButton() {
-    Row() {
-      SaveButton({ icon: SaveIconStyle.FULL_FILLED, text: SaveDescription.SAVE, buttonType: ButtonType.Normal })
-        .iconSize(22)
-        .iconColor(Color.White)
-        .fontSize(16)
-        .fontColor(Color.White)
-        .backgroundColor('#1C1C1E')
-        .width('100%')
-        .height(52)
-        .align(Alignment.Start)
-        .borderRadius(0)
-        .padding({ left: 20, right: 20 })
-        .textIconSpace(12)
-        .enabled(this.menuReady())
-        .onClick((event: ClickEvent, result: SaveButtonOnClickResult) => {
-          if (result !== SaveButtonOnClickResult.SUCCESS) {
-            hilog.warn(EXPORT_DOMAIN, EXPORT_TAG, 'save not authorized result=%{public}d', result);
-            this.toast('未获得保存授权');
-            return;
-          }
-          this.saveToGallery();
-        })
-    }.width('100%').height(52)
-  }
-
-  @Builder
-  private ExportRow(icon: Resource, label: string, kind: number) {
-    Row({ space: 12 }) {
-      SymbolGlyph(icon).fontSize(22).fontColor([this.exportRowColor(kind)])
-      Text(label)
-        .fontSize(16)
-        .fontColor(this.exportRowColor(kind))
-        .layoutWeight(1)
-    }
-    .width('100%')
-    .height(52)
-    .padding({ left: 20, right: 20 })
-    .onClick(() => {
-      this.runExportAction(kind);
-    })
-  }
-
-  /** 分享与表情收藏依赖原图就绪；处理中禁止重复操作。 */
-  private exportRowEnabled(kind: number): boolean {
-    if (this.exportBusy.length > 0) { return false; }
-    if (kind === 1 || kind === 6) {
-      return this.exportState === 2;
-    }
-    return true;
-  }
-
-  private exportRowColor(kind: number): ResourceColor {
-    return this.exportRowEnabled(kind) ? Color.White : '#66FFFFFF';
-  }
-
-  private runExportAction(kind: number): void {
-    if (!this.exportRowEnabled(kind)) {
-      hilog.warn(EXPORT_DOMAIN, EXPORT_TAG, 'row %{public}d ignored state=%{public}d',
-        kind, this.exportState);
-      this.toast('图片还没准备好');
-      return;
-    }
-    if (kind === 1) {
-      this.shareImage();
-    } else if (kind === 6) {
-      this.collectImage();
-
-    } else if (kind === 2) {
-      this.exportState = 1;
-      this.exportError = '';
-      this.prepareExport(true);
-    } else {
-      this.closeExport();
+  private toggleToolbarVisibility(): void {
+    const nextHidden: boolean = !this.toolbarState.toolbarHidden;
+    this.toolbarState.toolbarHidden = nextHidden;
+    haptics.tapLight();
+    this.suppressCloseUntil = Date.now() + 450;
+    if (!nextHidden && (this.toolbarState.exportState === 0 || this.toolbarState.exportState === 3)) {
+      this.scheduleExportForCurrent(true);
     }
   }
 
   // 当前图片的超分仅用于查看；保存、分享始终使用已下载原图。
 
-  private currentSrState(): PageSuperResolutionState | null {
-    const index: number = this.srTick >= 0 ? this.currentIndex : -1;
-    if (index < 0 || index >= this.srStates.length) {
-      return null;
-    }
-    return this.srStates[index];
-  }
-
-  @Builder
-  private BottomExportSheet() {
-    Column() {
-      // 遮罩：点它只关菜单，不关查看器
-      Column()
-        .width('100%')
-        .layoutWeight(1)
-        .onClick(() => {
-          this.closeExport();
-        })
-
-      Column({ space: 2 }) {
-        Row() {
-          Text('图片')
-            .fontSize(14)
-            .fontColor('#B3FFFFFF')
-          Blank()
-          if (this.exportState === 1) {
-            Row({ space: 6 }) {
-              LoadingProgress().width(16).height(16).color(Color.White)
-              Text('准备中…').fontSize(13).fontColor('#B3FFFFFF')
-            }
-          } else if (this.exportState === 3) {
-            Text('准备失败')
-              .fontSize(13)
-              .fontColor('#FF9A9A')
-          }
-        }
-        .width('100%')
-        .padding({ left: 20, right: 20, top: 12, bottom: 6 })
-
-        if (this.exportState === 3) {
-          Text(this.exportError)
-            .fontSize(13)
-            .fontColor('#FF9A9A')
-            .width('100%')
-            .padding({ left: 20, right: 20, bottom: 8 })
-          this.ExportRow($r('sys.symbol.exclamationmark_circle'), '重试', 2)
-        } else {
-          this.SaveToGalleryButton()
-          this.ExportRow($r('sys.symbol.arrow_up_right'), '分享', 1)
-          this.ExportRow($r('sys.symbol.face_smiling'), '收藏到表情', 6)
-        }
-      }
-      .width('100%')
-      .backgroundColor('#1C1C1E')
-      .borderRadius({ topLeft: 18, topRight: 18 })
-      // 底部留白至少 12vp：真机实测 `TYPE_SYSTEM` 避让区在查看器里可能返回 0
-      .padding({ bottom: Math.max(this.bottomSafeVp, 12) + 8 })
-    }
-    .width('100%')
-    .height('100%')
-    .id('image-bottom-menu')
-    // SaveButton 安全控件在父容器做 OPACITY 过渡时会触发系统重绘闪烁，改用纯底部滑入滑出。
-    .transition(motionConfig.transition(TransitionEffect.move(TransitionEdge.BOTTOM))
-      .animation({ duration: motionDuration(180),
-        curve: Curve.EaseOut }))
-  }
-
-  @Builder
-  private CapsuleBacking() { Row().width('100%').height('100%') }
-
-  @Builder
-  private CapsuleContent() {
-    Column({ space: 2 }) {
-      SaveButton({ icon: SaveIconStyle.LINES, buttonType: ButtonType.Circle })
-        .iconSize(20).iconColor(AppTheme.TEXT_MAIN)
-        // 安全控件背景alpha低于0x1a会强制变成不透明，使用系统允许的最低值。
-        .backgroundColor('#1A000000').width(36).height(36).padding(8)
-        .enabled(this.menuReady())
-        .onClick((_event: ClickEvent, result: SaveButtonOnClickResult): void => {
-          if (!this.menuReady()) { return; }
-          if (result !== SaveButtonOnClickResult.SUCCESS) { this.toast('未获得保存授权'); return; }
-          this.saveToGallery();
-        })
-      this.MenuIcon($r('sys.symbol.arrow_up_right'), '分享图片', 1)
-      this.MenuIcon($r('sys.symbol.face_smiling'), '添加到表情收藏', 2)
-      if (superResolutionStore.enabled) {
-        Stack() {
-          if (this.currentSrState()?.status === SrStatus.PROCESSING) {
-            LoadingProgress().width(20).height(20).color(AppTheme.TEXT_MAIN)
-          } else {
-            SymbolGlyph(this.currentSrState()?.status === SrStatus.ON
-              ? $r('sys.symbol.wand_and_stars_fill') : $r('sys.symbol.wand_and_stars'))
-              .fontSize(20).fontColor([this.currentSrState()?.status === SrStatus.ON ? AppTheme.ACCENT : AppTheme.TEXT_MAIN])
-          }
-        }.width(36).height(36).backgroundColor(Color.Transparent)
-          .opacity(this.currentSrState()?.status === SrStatus.UNAVAILABLE ? 0.45 : 1)
-          .accessibilityText(this.currentSrState()?.status === SrStatus.ON ? '关闭图像超分' : '开启图像超分')
-          .accessibilityLevel('yes')
-          .onClick((): void => {
-            if (this.exportBusy.length > 0) { this.toast('正在处理，请稍候'); return; }
-            this.toggleSuperResolution(this.currentIndex);
-          })
-      }
-      Stack() {
-        SymbolGlyph($r('sys.symbol.eye_slash')).fontSize(20).fontColor([AppTheme.TEXT_MAIN])
-      }.width(36).height(36).accessibilityText('本次查看隐藏菜单').accessibilityLevel('yes')
-        .onClick((): void => { this.menuHidden = true; this.suppressCloseUntil = Date.now() + 400; })
-    }.padding(6).width(48).height(superResolutionStore.enabled ? 200 : 162)
-  }
-
-  @Builder
-  private ExportSheet() {
-    Stack() {
-        MaterialTabs({ slot: MaterialSlot.SHEET, barHeight: superResolutionStore.enabled ? 200 : 162, barWidth: 48,
-        barContent: (): void => { this.CapsuleBacking(); } })
-        .width(48).height(superResolutionStore.enabled ? 200 : 162).hitTestBehavior(HitTestMode.None)
-        this.CapsuleContent()
-      }
-      .width(48).height(superResolutionStore.enabled ? 200 : 162).borderRadius(24).clip(false)
-
-      .id('image-action-capsule')
-  }
-
   build() {
-    // `Bottom` 对齐：页码提示贴底。`Swiper` 自身 100%×100%，不受对齐方式影响。
+    // `Bottom` 对齐：底部一体化底栏贴底。`Swiper` 自身 100%×100%，不受对齐方式影响。
     Stack({ alignContent: Alignment.Bottom }) {
-      // 只淡化独立黑底；共享图片不再继承整个 Viewer 的 opacity 动画。
-      Stack() {}
-        .width('100%').height('100%')
-        .backgroundColor(Color.Black)
-        .opacity(this.backdropOpacity)
-        .hitTestBehavior(HitTestMode.None)
-        .transition(imageFadeTransition())
-      if (this.effectiveViewerImages().length > 0) {
+      // 独立纯黑遮罩层：只订阅 overlayState.backdropOpacity，下拉期间零波及 Swiper。
+      ViewerBackdropLayer({ overlayState: this.overlayState })
+      if (this.totalCount > 0) {
         Swiper(this.swiperController) {
-          ForEach(this.effectiveViewerImages(), (item: ViewerImage, index: number) => {
+          LazyForEach(this.pageDataSource, (entry: ViewerPageItem) => {
             ZoomableImagePage({
-              imageUrl: this.displayUrlAt(index),
-              transitionId: this.transitionAvailable && index === this.initialIndex &&
-                this.currentIndex === this.initialIndex && this.cropReturnEligible
-                ? this.imageTransition.id : '',
-              transitionPreview: index === this.initialIndex ? this.imageTransition.preview : '',
-              returnId: index === this.returnTargetIndex ? this.returnTargetId : '',
-              returnCropUsable: this.returnCropUsable,
-              returnCropScale: this.returnCropScale,
-              returnCropCenterX: this.returnCropCenterX,
-              returnCropCenterY: this.returnCropCenterY,
-              returnContentAspectRatio: this.returnContentAspectRatio,
+              index: entry.index,
+              isInitialPage: entry.index === this.initialIndex,
+              explicitLong: entry.explicitLong,
+              transitionPreview: entry.index === this.initialIndex ? this.imageTransition.preview : '',
+              transitionCrop: entry.index === this.initialIndex ? this.imageTransition.crop : undefined,
+              binding: entry.binding,
+              sessionUi: entry.sessionUi,
+              sr: entry.sr,
               canUpdateSession: (): boolean => this.canUpdateViewer(),
               onRegisterReturnState: (pageIndex: number, read: () => ImageReturnPageState): (() => void) =>
                 this.registerReturnState(pageIndex, read),
-              transitionCrop: index === this.initialIndex ? this.imageTransition.crop : undefined,
-              holdTransitionPreview: index === this.initialIndex && this.holdTransitionPreview,
               onReturnEligibility: (pageIndex: number, eligible: boolean): void => {
-                if (!this.canUpdateViewer() || pageIndex !== this.initialIndex || this.imageTransition.crop === undefined) { return; }
+                if (!this.canUpdateViewer() || pageIndex !== this.initialIndex || this.imageTransition.crop === undefined) {
+                  return;
+                }
                 this.cropReturnEligible = eligible;
                 this.imageTransition.setReturnEnabled(eligible && this.currentIndex === this.initialIndex);
-              },
-              index: index,
-              sr: this.srStateAt(index, this.displayUrlAt(index)),
-              onSuperResolutionToggle: (index: number): void => {
-                if (this.canUpdateViewer() && this.exportBusy.length === 0) { this.toggleSuperResolution(index); }
+                this.syncInitialTransitionId();
               },
               onImageDecoded: (decoded: number, width: number, height: number): void => {
                 if (this.canUpdateViewer()) { this.noteDecoded(decoded, width, height); }
               },
               onLongPressImage: (): void => {
-                if (this.canUpdateViewer() && smartReachStore.imageMenuLongPress && this.exportBusy.length === 0) {
-                  this.menuRevealed = true; this.suppressCloseUntil = Date.now() + 700;
+                if (this.canUpdateViewer() && this.toolbarState.toolbarHidden) {
+                  this.toggleToolbarVisibility();
                 }
               },
               onTapImage: (): void => {
                 // 操作完成后的短时间内忽略冒泡单击，避免误关查看器
-                if (this.exportBusy.length > 0 || Date.now() < this.suppressCloseUntil) {
+                if (this.toolbarState.exportBusy.length > 0 || Date.now() < this.suppressCloseUntil) {
                   return;
-                }
-                if (smartReachStore.imageMenuLongPress && this.menuRevealed) {
-                  this.menuRevealed = false; return;
                 }
                 closeImageTransition(this.getUIContext(), (): void => { this.onClose(); },
                   (): void => { this.onBeforeClose(); });
               },
-              dismissBlocked: this.exportBusy.length > 0 || this.menuRevealed,
-              explicitLong: item.isLong,
-              bottomSafeVp: this.bottomSafeVp,
               onMinimapActiveChange: (pageIndex: number, active: boolean): void => {
                 if (this.canUpdateViewer() && pageIndex === this.currentIndex) {
                   this.setLongMinimapActive(active);
                 }
               },
               onMultiTouchChange: (active: boolean): void => {
-                if (this.canUpdateViewer()) { this.multiTouchActive = active; }
+                if (this.canUpdateViewer() && this.multiTouchActive !== active) {
+                  this.multiTouchActive = active;
+                }
               },
               onDismissDragChange: (active: boolean, backdropOpacity: number, chromeOpacity: number): void => {
                 this.handleDismissDragChange(active, backdropOpacity, chromeOpacity);
@@ -2537,15 +2343,13 @@ export struct ImageViewer {
                 this.handleDismissCommit(resetForShared);
               }
             })
-          },
-          // key **不能带 `this.currentIndex` 或切换原图后的显示地址**：否则翻页或切原图会重建页面。
-          (item: ViewerImage, index: number) => `${index}:${item.transitionKey()}`)
+          }, (entry: ViewerPageItem): string => entry.key)
         }
         .index(this.settledIndex)
-        .cachedCount(this.effectiveViewerImages().length > 1 ? 2 : 1)
+        .cachedCount(this.totalCount > 1 ? 1 : 0)
         .itemSpace(12)
         .indicator(false)
-        .disableSwipe(this.exportBusy.length > 0 || this.holdTransitionPreview || this.dismissDragging || this.multiTouchActive)
+        .disableSwipe(this.exportBusyActive || this.holdTransitionPreview || this.dismissDragging || this.multiTouchActive)
         .loop(false)
         .effectMode(motionEdgeEffect())
         .duration(motionDuration(280, 180))
@@ -2559,7 +2363,7 @@ export struct ImageViewer {
         })
         .onAnimationStart((index: number, targetIndex: number, _event: SwiperAnimationEvent): void => {
           if (!this.canUpdateViewer() || !Number.isInteger(targetIndex) || targetIndex < 0 ||
-            targetIndex >= this.effectiveImageUrls().length) { return; }
+            targetIndex >= this.resolvedImages.length) { return; }
           this.swipeDragging = false;
           if (index !== targetIndex) { this.detachSharedReturn(); }
           this.setCurrentPage(targetIndex);
@@ -2575,35 +2379,64 @@ export struct ImageViewer {
         .height('100%')
         .transition(TransitionEffect.IDENTITY)
       }
-      // 借用 ArkUI 官方图片缓存提前预取相邻 ±1/+2 张图，减少连续翻图等待；不新增独立磁盘缓存。
-      ForEach(this.preloadAdjacentUrls(), (url: string) => {
-        Image(url)
-          .width(1)
-          .height(1)
-          .opacity(0)
-          .hitTestBehavior(HitTestMode.None)
-          .accessibilityLevel('no')
-      }, (url: string): string => `preload:${url}`)
-      if (!smartReachStore.imageMenuLongPress || !this.menuRevealed) {
-        this.PageBadge(this.effectiveImageUrls().length)
-      }
-      // 常显小胶囊只接住自身触摸；长图右侧定位条显示期间自动淡出避让。
-      // 通用属性收进组件内部，避免 ArkUI 为自定义组件套上底部居中的包裹节点，把 .position() 顶出屏幕。
-      if (this.exportOpen && !this.menuHidden && !smartReachStore.imageMenuLongPress) {
-        ImageMenuPosition({ viewportWidth: this.viewerWidth, viewportHeight: this.viewerHeight,
-          capsuleHeight: superResolutionStore.enabled ? 200 : 162, bottomInset: this.bottomSafeVp,
-          busy: this.exportBusy.length > 0, contentOpacity: this.chromeOpacity * this.minimapMenuOpacity,
-          interactive: !this.longMinimapActive, content: (): void => { this.ExportSheet() } })
-      }
-      if (smartReachStore.imageMenuLongPress && this.menuRevealed) {
-        this.BottomExportSheet()
-      }
+      // 底部极简暗幕底栏：左下角三角角标控制整栏（含页码）显隐，右侧放置核心圆钮；长图定位条活跃期间自动淡出避让。
+      ViewerBottomDock({
+        overlayState: this.overlayState,
+        toolbarState: this.toolbarState,
+        onTouchBar: (): void => {
+          this.suppressCloseUntil = Date.now() + 500;
+        },
+        onRequestOrigin: (): void => {
+          this.requestOriginForCurrent();
+        },
+        onRetryExport: (): void => {
+          this.retryExport();
+        },
+        onSaveClick: (result: SaveButtonOnClickResult): void => {
+          if (this.toolbarState.exportBusy.length > 0) {
+            this.toast('正在处理，请稍候');
+            return;
+          }
+          if (result !== SaveButtonOnClickResult.SUCCESS) {
+            hilog.warn(EXPORT_DOMAIN, EXPORT_TAG, 'save not authorized result=%{public}d', result);
+            this.toast('未获得保存授权');
+            return;
+          }
+          void this.saveToGallery();
+        },
+        onCollectClick: (): void => {
+          if (this.toolbarState.exportBusy.length > 0) {
+            this.toast('正在处理，请稍候');
+            return;
+          }
+          void this.collectImage();
+        },
+        onToggleSr: (): void => {
+          if (this.toolbarState.exportBusy.length > 0) {
+            this.toast('正在处理，请稍候');
+            return;
+          }
+          void this.toggleSuperResolution(this.currentIndex);
+        },
+        onToggleToolbar: (): void => {
+          this.toggleToolbarVisibility();
+        }
+      })
     }
     .width('100%')
     .height('100%')
     .onAreaChange((_old: Area, area: Area): void => {
       if (!this.canUpdateViewer()) { return; }
-      this.viewerWidth = Number(area.width); this.viewerHeight = Number(area.height);
+      const nextW: number = Number(area.width);
+      const nextH: number = Number(area.height);
+      if (nextW > 0 && Math.abs(this.sessionUi.viewportWidth - nextW) > 0.25) {
+        this.sessionUi.viewportWidth = nextW;
+        this.overlayState.viewportWidth = nextW;
+      }
+      if (nextH > 0 && Math.abs(this.sessionUi.viewportHeight - nextH) > 0.25) {
+        this.sessionUi.viewportHeight = nextH;
+        this.overlayState.viewportHeight = nextH;
+      }
     })
     // 留住整棵退场子树直到共享几何与黑底淡化结束，避免只剩下列表内的源图在缩回。
     .transition(imageLayerRetentionTransition())

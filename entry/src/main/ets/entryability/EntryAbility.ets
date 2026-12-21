@@ -45,6 +45,7 @@ import { launchDisclaimerStore } from '../utils/LaunchDisclaimerStore';
 import { commentRiskWarningStore } from '../utils/CommentRiskWarningStore';
 import { closeSharedHttpSession } from '../net/HttpClient';
 import { startPostConsentServices, stopPostConsentServices } from '../viewmodel/AppStartup';
+import { externalLinkRouter } from '../navigation/ExternalLinkRouter';
 
 const DOMAIN = 0x0000;
 
@@ -102,6 +103,12 @@ export default class EntryAbility extends UIAbility {
     homeNavigationHideStore.load(this.context).catch(() => {});
 
     materialAdapter.probeSystemMaterialTypes();
+    externalLinkRouter.handleWant(want, launchDisclaimerStore.accepted);
+  }
+
+  onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    hilog.info(DOMAIN, 'TiebaArk', '%{public}s', 'Ability onNewWant');
+    externalLinkRouter.handleWant(want, launchDisclaimerStore.accepted);
   }
 
   onDestroy(): void {

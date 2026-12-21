@@ -1,12 +1,13 @@
 /**
  * 全工程统一的时间格式化工具模块（单一出口，纯函数，无页面状态或全局定时器依赖）。
  *
- * 5 类语义入口：
+ * 6 类语义入口：
  * - `formatFeedTime`        帖子流 / 通知卡片：刚刚 → X分钟前 → X小时前 → 昨天 → MM-dd → yyyy-MM-dd
  * - `formatCommentTime`     帖子正文 / 楼层 / 楼中楼：刚刚 → X分钟前 → X小时前 → 昨天 HH:mm → MM-dd → yyyy-MM-dd
  * - `formatChatListTime`    私信会话列表：HH:mm → 昨天 → MM-dd → yyyy-MM-dd
  * - `formatChatDividerTime` 私信聊天内页分割线：HH:mm → 昨天 HH:mm → MM-dd HH:mm → yyyy-MM-dd HH:mm
  * - `formatFullTime`        精确兜底 / 提示 / 截止时间：yyyy-MM-dd HH:mm
+ * - `formatDateYmd`         固定日期分组标签：yyyy-MM-dd（用于浏览历史按天分割等）
  */
 
 export type TimeInput = number | string | null | undefined;
@@ -163,6 +164,31 @@ export function formatFullTime(input: TimeInput): string {
   }
   const targetDate: Date = new Date(targetMs);
   return `${formatYmd(targetDate)} ${formatHm(targetDate)}`;
+}
+
+/** 固定日期格式：`yyyy-MM-dd`（用于按天分组的浏览历史日期分割等）。 */
+export function formatDateYmd(input: TimeInput): string {
+  const targetMs: number = normalizeTimestamp(input);
+  if (!Number.isFinite(targetMs)) {
+    return '';
+  }
+  return formatYmd(new Date(targetMs));
+}
+
+/** 按有序时间戳计算每日首条的日期分割标签（`yyyy-MM-dd`）；同一天仅首条返回日期，无效时间留空且不打断当前分组。 */
+export function resolveDateDividers(timestamps: TimeInput[]): string[] {
+  const result: string[] = [];
+  let lastDate: string = '';
+  for (let i: number = 0; i < timestamps.length; i++) {
+    const date: string = formatDateYmd(timestamps[i]);
+    if (date.length === 0 || date === lastDate) {
+      result.push('');
+    } else {
+      lastDate = date;
+      result.push(date);
+    }
+  }
+  return result;
 }
 
 /** 过滤空项后拼接元信息（如 `楼层 · 时间 · IP属地`），避免时间为空时残留孤立分隔符。 */

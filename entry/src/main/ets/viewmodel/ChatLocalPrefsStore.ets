@@ -8,10 +8,12 @@
 
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
+import { parseChatRemovedWatermarks, serializeChatRemovedWatermarks } from '../model/Chat';
 
 const STORE: string = 'tieba_chat_local_prefs';
 const PINNED_KEY: string = 'pinned_groups';
 const REMOVED_KEY: string = 'removed_groups';
+const REMOVED_WATERMARKS_KEY: string = 'removed_watermarks';
 const MUTED_KEY: string = 'muted_groups';
 const READ_WATERMARKS_KEY: string = 'read_watermarks';
 
@@ -20,6 +22,7 @@ export class ChatLocalPrefsStore {
   @Trace pinned: string[] = [];
   @Trace removed: string[] = [];
   @Trace muted: string[] = [];
+  private removedWatermarks: Map<string, bigint> = new Map<string, bigint>();
   private readWatermarks: Map<string, bigint> = new Map<string, bigint>();
   /** 当前内存内容所属账号；换号则整体重读，旧账号的标记不进新账号。 */
   private account: string = '';
@@ -30,25 +33,50 @@ export class ChatLocalPrefsStore {
     return this.account.length > 0 ? `${base}:${this.account}` : base;
   }
 
+  isLoadedFor(account: string): boolean {
+    return this.loaded && account.length > 0 && this.account === account;
+  }
+
+  removedWatermarkMap(): Map<string, bigint> {
+    return this.removedWatermarks;
+  }
+
   async load(context: common.UIAbilityContext, account: string): Promise<void> {
     if (this.loaded && this.account === account) { return; }
+    const sameAccount: boolean = this.account === account;
     this.account = account;
-    this.pinned = [];
-    this.removed = [];
-    this.muted = [];
-    this.readWatermarks = new Map<string, bigint>();
+    if (!sameAccount) {
+      this.pinned = [];
+      this.removed = [];
+      this.muted = [];
+      this.removedWatermarks = new Map<string, bigint>();
+      this.readWatermarks = new Map<string, bigint>();
+    }
     this.loaded = false;
     if (account.length === 0) { return; }
     try {
       const store: preferences.Preferences = await preferences.getPreferences(context, STORE);
-      const pinned: string = String(await store.get(this.scoped(PINNED_KEY), ''));
-      const removed: string = String(await store.get(this.scoped(REMOVED_KEY), ''));
-      const muted: string = String(await store.get(this.scoped(MUTED_KEY), ''));
-      const watermarks: string = String(await store.get(this.scoped(READ_WATERMARKS_KEY), ''));
-      this.pinned = ChatLocalPrefsStore.split(pinned);
-      this.removed = ChatLocalPrefsStore.split(removed);
-      this.muted = ChatLocalPrefsStore.split(muted);
-      this.readWatermarks = ChatLocalPrefsStore.parseWatermarks(watermarks);
+      const pinnedRaw: string = String(await store.get(this.scoped(PINNED_KEY), ''));
+      const removedRaw: string = String(await store.get(this.scoped(REMOVED_KEY), ''));
+      const removedWatermarksRaw: string = String(await store.get(this.scoped(REMOVED_WATERMARKS_KEY), ''));
+      const mutedRaw: string = String(await store.get(this.scoped(MUTED_KEY), ''));
+      const watermarksRaw: string = String(await store.get(this.scoped(READ_WATERMARKS_KEY), ''));
+      if (this.account !== account) { return; }
+      const mergedRemoved: Map<string, bigint> = parseChatRemovedWatermarks(removedRaw, removedWatermarksRaw);
+      // 保留同账号在加载前已写入内存的删除水位，避免并发删除在 load() 期间被旧盘覆盖
+      if (sameAccount) {
+        this.removedWatermarks.forEach((value: bigint, key: string): void => {
+          const prev: bigint | undefined = mergedRemoved.get(key);
+          if (prev === undefined || value > prev) {
+            mergedRemoved.set(key, value);
+          }
+        });
+      }
+      this.pinned = ChatLocalPrefsStore.split(pinnedRaw);
+      this.removedWatermarks = mergedRemoved;
+      this.removed = Array.from(mergedRemoved.keys());
+      this.muted = ChatLocalPrefsStore.split(mutedRaw);
+      this.readWatermarks = ChatLocalPrefsStore.parseWatermarks(watermarksRaw);
       this.loaded = true;
     } catch (_) {
       // 读取失败按空处理，本次会话仍可置顶/删除（只是重启后可能恢复）
@@ -90,7 +118,90 @@ export class ChatLocalPrefsStore {
   }
 
   isRemoved(key: string): boolean {
-    return this.removed.indexOf(key) >= 0;
+    return this.removedWatermarks.has(key);
+  }
+
+  removedWatermark(key: string): bigint | undefined {
+    return this.removedWatermarks.get(key);
+  }
+
+  hasZeroRemovedWatermark(keys: string[]): boolean {
+    for (let i = 0; i < keys.length; i++) {
+      const wm: bigint | undefined = this.removedWatermarks.get(keys[i]);
+      if (wm !== undefined && wm <= BigInt(0)) { return true; }
+    }
+    return false;
+  }
+
+  /** 同步写入内存删除水位（在任何 await 之前拦截并发同步/联系人回包）。 */
+  markRemovedInMemory(keys: string[], msgId: bigint): void {
+    const normalized: bigint = msgId > BigInt(0) ? msgId : BigInt(0);
+    let changed: boolean = false;
+    for (let i = 0; i < keys.length; i++) {
+      const key: string = keys[i];
+      if (key.length === 0) { continue; }
+      const existing: bigint | undefined = this.removedWatermarks.get(key);
+      if (existing === undefined || normalized > existing) {
+        this.removedWatermarks.set(key, normalized);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.removed = Array.from(this.removedWatermarks.keys());
+    }
+  }
+
+  async setRemovedWatermarks(context: common.UIAbilityContext, keys: string[], msgId: bigint): Promise<void> {
+    this.markRemovedInMemory(keys, msgId);
+    await this.saveRemovedState(context);
+  }
+
+  /**
+   * 仅针对“旧版/零水位”删除记录：当实时推送或主动发信带来确定新消息 `newMsgId` 时，
+   * 把零水位推进到 `newMsgId - 1`（或移除），让新消息能在重启后保留、而更早的旧消息继续隐藏。
+   */
+  async advanceZeroRemovedWatermark(context: common.UIAbilityContext, keys: string[],
+    newMsgId: bigint): Promise<void> {
+    let changed: boolean = false;
+    for (let i = 0; i < keys.length; i++) {
+      const key: string = keys[i];
+      const existing: bigint | undefined = this.removedWatermarks.get(key);
+      if (existing === undefined || existing > BigInt(0)) { continue; }
+      if (newMsgId > BigInt(1)) {
+        this.removedWatermarks.set(key, newMsgId - BigInt(1));
+      } else {
+        this.removedWatermarks.delete(key);
+      }
+      changed = true;
+    }
+    if (!changed) { return; }
+    this.removed = Array.from(this.removedWatermarks.keys());
+    await this.saveRemovedState(context);
+  }
+
+  async setRemoved(context: common.UIAbilityContext, key: string, value: boolean): Promise<void> {
+    if (key.length === 0) { return; }
+    if (value) {
+      await this.setRemovedWatermarks(context, [key], BigInt(0));
+      return;
+    }
+    if (!this.removedWatermarks.delete(key)) { return; }
+    this.removed = Array.from(this.removedWatermarks.keys());
+    await this.saveRemovedState(context);
+  }
+
+  private async saveRemovedState(context: common.UIAbilityContext): Promise<void> {
+    if (this.account.length === 0) { return; }
+    try {
+      const store: preferences.Preferences = await preferences.getPreferences(context, STORE);
+      const keys: string[] = Array.from(this.removedWatermarks.keys());
+      const watermarks: string[] = serializeChatRemovedWatermarks(this.removedWatermarks);
+      await store.put(this.scoped(REMOVED_KEY), keys.join('\n'));
+      await store.put(this.scoped(REMOVED_WATERMARKS_KEY), watermarks.join('\n'));
+      await store.flush();
+    } catch (_) {
+      // 保存失败只影响下次启动的隐藏结果
+    }
   }
 
   isMuted(key: string): boolean {
@@ -116,13 +227,6 @@ export class ChatLocalPrefsStore {
     if (value) { next.push(key); }
     this.pinned = next;
     await this.save(context, PINNED_KEY, next);
-  }
-
-  async setRemoved(context: common.UIAbilityContext, key: string, value: boolean): Promise<void> {
-    const next: string[] = this.removed.filter((one: string): boolean => one !== key);
-    if (value) { next.push(key); }
-    this.removed = next;
-    await this.save(context, REMOVED_KEY, next);
   }
 
   async setMuted(context: common.UIAbilityContext, key: string, value: boolean): Promise<void> {

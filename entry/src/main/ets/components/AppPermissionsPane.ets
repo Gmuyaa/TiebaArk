@@ -64,7 +64,7 @@ export struct AppPermissionsPane {
       case 'ohos.permission.VIBRATE':
         return '用于点赞、收藏、下拉刷新及滑块调节时的轻震反馈。';
       case 'ohos.permission.DETECT_GESTURE':
-        return '用于感知单手握持方向，自动将首页发帖按钮、吧页排序按钮与看图工具栏调整至顺手一侧。';
+        return '用于感知单手握持方向，自动将首页发帖按钮与吧页排序按钮调整至顺手一侧。';
       case 'ohos.permission.READ_IMAGEVIDEO':
         return '更换头像、发帖选图与保存图片均通过系统安全选择器按需完成，无需授予全盘相册读写权限。';
       case 'ohos.permission.CAMERA':

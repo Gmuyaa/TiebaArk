@@ -215,8 +215,8 @@ export function applyEdgeResistance(rawOffset: number, limit: number, viewportEx
   return offset >= 0 ? safeLimit + resisted : -(safeLimit + resisted);
 }
 
-function stepAxis(pos: number, vel: number, limit: number, dt: number, springEnabled: boolean): AxisStepResult {
-  const out: AxisStepResult = new AxisStepResult();
+function stepAxisInto(out: AxisStepResult, pos: number, vel: number, limit: number, dt: number,
+  springEnabled: boolean): void {
   const safeLimit: number = Math.max(0, finiteOrZero(limit));
   const curPos: number = finiteOrZero(pos);
   const curVel: number = clamp(finiteOrZero(vel), -VIEWER_MAX_FLING_VELOCITY, VIEWER_MAX_FLING_VELOCITY);
@@ -226,7 +226,7 @@ function stepAxis(pos: number, vel: number, limit: number, dt: number, springEna
       out.pos = curPos;
       out.vel = 0;
       out.settled = true;
-      return out;
+      return;
     }
     const decay: number = Math.exp(-FLING_DECEL * dt);
     const nextPos: number = curPos + curVel * (1 - decay) / FLING_DECEL;
@@ -235,14 +235,14 @@ function stepAxis(pos: number, vel: number, limit: number, dt: number, springEna
       out.pos = nextPos;
       out.vel = Math.abs(nextVel) <= VIEWER_STOP_FLING_VELOCITY ? 0 : nextVel;
       out.settled = out.vel === 0;
-      return out;
+      return;
     }
     const boundary: number = nextPos > safeLimit ? safeLimit : -safeLimit;
     if (!springEnabled) {
       out.pos = boundary;
       out.vel = 0;
       out.settled = true;
-      return out;
+      return;
     }
     // 撞边时立即按系数吸收冲击动量，后续帧由临界阻尼弹簧平滑收回边界。
     const dampedVel: number = nextVel * EDGE_IMPACT_DAMPING;
@@ -250,7 +250,7 @@ function stepAxis(pos: number, vel: number, limit: number, dt: number, springEna
     out.pos = boundary + overshoot;
     out.vel = dampedVel;
     out.settled = false;
-    return out;
+    return;
   }
 
   const boundary: number = curPos > safeLimit ? safeLimit : -safeLimit;
@@ -258,7 +258,7 @@ function stepAxis(pos: number, vel: number, limit: number, dt: number, springEna
     out.pos = boundary;
     out.vel = 0;
     out.settled = true;
-    return out;
+    return;
   }
   const disp: number = curPos - boundary;
   const exp: number = Math.exp(-EDGE_SPRING_OMEGA * dt);
@@ -269,12 +269,32 @@ function stepAxis(pos: number, vel: number, limit: number, dt: number, springEna
     out.pos = boundary;
     out.vel = 0;
     out.settled = true;
-    return out;
+    return;
   }
   out.pos = boundary + nextDisp;
   out.vel = nextVel;
   out.settled = false;
-  return out;
+}
+
+const SCRATCH_AXIS_X: AxisStepResult = new AxisStepResult();
+const SCRATCH_AXIS_Y: AxisStepResult = new AxisStepResult();
+
+/** 原地推进一帧惯性滑行，供 120Hz 动画回调零对象分配使用。 */
+export function stepFlingMotionInPlace(
+  state: FlingMotionState,
+  dtSec: number,
+  limitX: number,
+  limitY: number,
+  springEnabled: boolean
+): void {
+  const dt: number = clamp(Number.isFinite(dtSec) && dtSec > 0 ? dtSec : 1 / 60, 0.001, 0.05);
+  stepAxisInto(SCRATCH_AXIS_X, state.panX, state.velocityX, limitX, dt, springEnabled);
+  stepAxisInto(SCRATCH_AXIS_Y, state.panY, state.velocityY, limitY, dt, springEnabled);
+  state.panX = SCRATCH_AXIS_X.pos;
+  state.panY = SCRATCH_AXIS_Y.pos;
+  state.velocityX = SCRATCH_AXIS_X.vel;
+  state.velocityY = SCRATCH_AXIS_Y.vel;
+  state.settled = SCRATCH_AXIS_X.settled && SCRATCH_AXIS_Y.settled;
 }
 
 /** 推进一帧惯性滑行或边缘弹簧回弹；`dtSec` 被夹紧在 `(0, 0.05]` 内以免疫掉帧尖刺。 */
@@ -285,15 +305,13 @@ export function stepFlingMotion(
   limitY: number,
   springEnabled: boolean
 ): FlingMotionState {
-  const dt: number = clamp(Number.isFinite(dtSec) && dtSec > 0 ? dtSec : 1 / 60, 0.001, 0.05);
-  const x: AxisStepResult = stepAxis(state.panX, state.velocityX, limitX, dt, springEnabled);
-  const y: AxisStepResult = stepAxis(state.panY, state.velocityY, limitY, dt, springEnabled);
   const next: FlingMotionState = new FlingMotionState();
-  next.panX = x.pos;
-  next.panY = y.pos;
-  next.velocityX = x.vel;
-  next.velocityY = y.vel;
-  next.settled = x.settled && y.settled;
+  next.panX = state.panX;
+  next.panY = state.panY;
+  next.velocityX = state.velocityX;
+  next.velocityY = state.velocityY;
+  next.settled = state.settled;
+  stepFlingMotionInPlace(next, dtSec, limitX, limitY, springEnabled);
   return next;
 }
 

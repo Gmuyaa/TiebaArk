@@ -1,7 +1,7 @@
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { AppTheme } from '../theme/Theme';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
-import { PaperLayout } from '../common/appearance/VisualTheme';
+import { FONT_SCALE_MAX_CHROME } from '../common/appearance/FontSizeScale';
 
 /** 首页频道与搜索分类共用的文字标签：字重与标记表达选中，纸境使用短线、经典保留圆点。 */
 @ComponentV2
@@ -11,7 +11,6 @@ export struct TopLabelItem {
   @Event onTap: () => void = (): void => {};
 
   private labelFontSize(): number {
-    if (visualThemeStore.isPaper) { return PaperLayout.CHANNEL_LABEL_SIZE; }
     return this.selected ? 17 : 16;
   }
   private labelColor(): ResourceColor {
@@ -24,6 +23,7 @@ export struct TopLabelItem {
     Stack({ alignContent: Alignment.Center }) {
       Row({ space: 4 }) {
         Text(this.label).fontSize(this.labelFontSize())
+          .maxFontScale(FONT_SCALE_MAX_CHROME)
           .fontWeight(this.selected ? FontWeight.Bold : FontWeight.Normal)
           .fontColor(this.labelColor()).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)

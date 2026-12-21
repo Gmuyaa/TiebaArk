@@ -4,19 +4,29 @@ import { PageState, ListFooter } from '../components/PageState';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
 
 import { common } from '@kit.AbilityKit';
+import { ContainerReader, Size } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AvatarComponent } from '../components/AvatarComponent';
+import { ForumAvatarImage } from '../components/ForumAvatarImage';
 import { OfficialBannerImage } from '../components/OfficialBannerImage';
 import { FeedListCardShell } from '../components/FeedListCardShell';
 import { GlassCircleButton } from '../components/GlassCircleButton';
 import { PageHeader } from '../components/PageHeader';
+import { PostContentInline } from '../components/PostContentInline';
+import { PostLikeButton } from '../components/PostLikeButton';
 import { NotifyAuthor, NotifyItem, NotifyKind } from '../model/Notify';
 import { SettingsPane } from '../model/SettingsModel';
 import { ListDataSource } from '../model/ListDataSource';
+import { ContentPiece, portraitUrl } from '../model/ThreadDetail';
 import { formatFeedTime } from '../model/TimeFormatter';
 import { NavigationService, NotifyListParams } from '../navigation/AppNavigation';
+import { openContentPiece } from '../navigation/ContentNavigation';
 import { AppTheme } from '../theme/Theme';
+import {
+  FEED_CONTAINER_BREAKPOINTS, containerReadingMaxWidth, resolveContainerWidthVp
+} from '../common/appearance/ContainerLayout';
 import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
@@ -30,16 +40,17 @@ import { authSession, AuthSession } from '../auth/AuthSession';
 const OFFICIAL_THUMB_SIZE: number = 96;
 const OFFICIAL_IMAGE_RADIUS: number = 10;
 
-/** kind → 页面标题（也是唯一被消费的文案真值源） */
+/** kind → 页面标题（与消息页快捷入口文案保持一致） */
 export function notifyPageTitle(kind: NotifyKind): string {
   if (kind === 'at') { return '@我的'; }
-  return kind === 'reply' ? '回复我的' : '赞我的';
+  return kind === 'reply' ? '回复我的' : '收到的赞';
 }
 
 @ComponentV2
 export struct NotifyListPage {
   @Local pullRefreshDragging: boolean = false;
   private refreshHapticFired: boolean = false;
+  private officialRefreshHapticFired: boolean = false;
   @Param routeParams: NotifyListParams | undefined = undefined;
   /** kind 只在 aboutToAppear 解析一次（同 MyListPage 的 parseKind 约定） */
   @Local kind: NotifyKind = 'reply';
@@ -50,15 +61,28 @@ export struct NotifyListPage {
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
   @Local refreshing: boolean = false;
   @Local auth: AuthSession = authSession;
+  @Local private containerSize: Size = { width: 0, height: 0 };
+  @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
+
+  private notifyRenderKey(item: NotifyItem): string {
+    return `${item.key()}-${item.forumAvatar}-${item.targetAuthor.avatar}-${item.targetAuthor.displayName()}-${item.targetAgreeCount}-${item.targetHasAgree}-${item.contextLoaded}`;
+  }
+
   @Monitor('auth.snapshot')
   onAccountChanged(): void {
     if (this.isOfficial) { this.official.reset(); }
     void this.reload();
   }
+
   @Monitor('vm.items')
   syncNotifySource(): void {
-    this.notifySource.sync(this.vm.items, (item: NotifyItem): string => item.key());
+    this.notifySource.sync(
+      this.vm.items,
+      (item: NotifyItem): string => this.notifyRenderKey(item),
+      (item: NotifyItem): string => item.key()
+    );
   }
+
   private scroller: ListScroller = new ListScroller();
 
   private context(): common.UIAbilityContext {
@@ -98,6 +122,35 @@ export struct NotifyListPage {
         params: { pane: SettingsPane.OFFICIAL_MESSAGES }
       });
     } catch (_) {}
+  }
+
+  private effectiveContainerWidth(): number {
+    return resolveContainerWidthVp(this.containerSize.width, windowBreakpoint.widthVp);
+  }
+
+  private readingMaxWidth(): Length {
+    return containerReadingMaxWidth(this.effectiveContainerWidth());
+  }
+
+  private isFullBleed(): boolean {
+    return visualThemeStore.isPaper || feedCardStyleStore.isFullBleed;
+  }
+
+  private quoteBgColor(): ResourceColor {
+    if (visualThemeStore.isPaper) {
+      return AppTheme.SURFACE_MUTED;
+    }
+    return themeModeStore.isDark ? '#1E2128' : '#F4F5F7';
+  }
+
+  private forumLabel(name: string): string {
+    return name.endsWith('吧') ? name : `${name}吧`;
+  }
+
+  private emptyMessage(): string {
+    if (this.kind === 'reply') { return '还没有收到新的回复'; }
+    if (this.kind === 'agree') { return '还没有收到新的赞'; }
+    return '还没有收到 @ 提醒';
   }
 
   @Builder
@@ -144,17 +197,30 @@ export struct NotifyListPage {
     NavigationService.openUser({ uid: item.userId, portrait: item.portrait, name: item.displayName() });
   }
 
+  private openForum(forumName: string): void {
+    const trimmed: string = forumName.trim();
+    if (trimmed.length === 0) { return; }
+    NavigationService.openForum({ forumName: trimmed });
+  }
+
   /** 通知行主文案：谁、做了什么、在哪（不编造：字段缺失就少显示一段） */
   private lineOf(item: NotifyItem): string {
     const parts: string[] = [];
     if (item.excerpt.length > 0) { parts.push(item.excerpt); }
     else if (item.quoteContent.length > 0) { parts.push(item.quoteContent); }
-    if (item.forumName.length > 0) { parts.push(`来自 ${item.forumName}吧`); }
+    if (item.forumName.length > 0) { parts.push(`来自 ${this.forumLabel(item.forumName)}`); }
     return parts.join('  ');
   }
 
-  private isFullBleed(): boolean {
-    return visualThemeStore.isPaper || feedCardStyleStore.isFullBleed;
+  private handleRefreshState(state: RefreshStatus, fired: boolean): boolean {
+    this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+    if (state === RefreshStatus.OverDrag) {
+      if (!fired) {
+        haptics.refreshThreshold();
+      }
+      return true;
+    }
+    return false;
   }
 
   @Builder
@@ -162,41 +228,81 @@ export struct NotifyListPage {
 
   build() {
     HdsNavDestination() {
+      ContainerReader({
+        size: this.containerSize!!,
+        widthBreakpoint: this.containerWidthBp!!
+      }) {
+        Column() {
+          PageHeader({
+            title: this.isOfficial ? '系统通知' : notifyPageTitle(this.kind),
+            onBack: (): void => { NavigationService.back(); },
+            actions: (): void => { this.HeaderActions(); }
+          })
+          if (this.isOfficial) {
+            this.OfficialBody()
+          } else {
+            this.NotifyBody()
+          }
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ top: this.statusBarH })
+        .backgroundColor(AppTheme.BG)
+      }
+      .breakpointConfig({ width: FEED_CONTAINER_BREAKPOINTS })
+      .width('100%')
+      .height('100%')
+    }.hideTitleBar(true)
+  }
+
+  @Builder
+  NotifyBody() {
+    Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
       Column() {
-        PageHeader({
-          title: this.isOfficial ? '系统通知' : notifyPageTitle(this.kind),
-          onBack: (): void => { NavigationService.back(); },
-          actions: (): void => { this.HeaderActions(); }
-        })
-        if (this.isOfficial) {
-          this.OfficialBody()
+        if (!this.vm.loadedOnce && this.vm.loading && !this.vm.hasItems()) {
+          PageState({ fillRemaining: true, loading: true, message: '正在加载…' })
+            .layoutWeight(1)
+        } else if (!this.vm.hasItems() && this.vm.error.length > 0) {
+          PageState({
+            fillRemaining: true,
+            title: '加载失败',
+            message: this.vm.error,
+            actionLabel: '重试',
+            onAction: (): void => { void this.reload(); }
+          }).layoutWeight(1)
+        } else if (!this.vm.hasItems()) {
+          PageState({
+            fillRemaining: true,
+            message: this.emptyMessage(),
+            actionLabel: '刷新',
+            onAction: (): void => { void this.reload(); }
+          }).layoutWeight(1)
         } else {
-        Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
-          List({ space: this.isFullBleed() ? 0 : ThreadCardLayout.LIST_GAP, scroller: this.scroller }) {
-            if (this.vm.error.length > 0) {
-              ListItem() {
-                PageState({ compact: true, title: '加载失败', message: this.vm.error, actionLabel: '重试',
-                  onAction: (): void => { void this.reload(); } })
-              }
-            }
-            if (!this.vm.loadedOnce && this.vm.loading) {
-              ListItem() { PageState({ loading: true, message: '正在加载…' }) }
-            } else {
-              LazyForEach(this.notifySource, (item: NotifyItem) => {
-                ListItem() { this.NotifyRow(item) }
-              }, (item: NotifyItem) => item.key())
-              if (!this.vm.hasItems() && this.vm.error.length === 0) {
-                ListItem() { PageState({ message: '还没有通知' }) }
-              }
-              ListItem() { this.PageFooter() }
-            }
+          if (this.vm.error.length > 0) {
+            PageState({
+              compact: true,
+              title: '刷新失败',
+              message: this.vm.error,
+              actionLabel: '重试',
+              onAction: (): void => { void this.reload(); }
+            })
+          }
+          List({ space: this.isFullBleed() ? 0 : 12, scroller: this.scroller }) {
+            LazyForEach(this.notifySource, (item: NotifyItem) => {
+              ListItem() { this.NotifyRow(item) }
+            }, (item: NotifyItem) => this.notifyRenderKey(item))
+            ListItem() { this.PageFooter() }
           /*
            * 底部**不留**安全区留白（全站列表同口径，见 AGENTS.md）。
            */
-          }.width('100%').height('100%').constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
-          .alignSelf(ItemAlign.Center).padding({
-            left: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
-            right: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .constraintSize({ maxWidth: this.readingMaxWidth() })
+          .alignSelf(ItemAlign.Center)
+          .padding({
+            left: this.isFullBleed() ? 0 : 12,
+            right: this.isFullBleed() ? 0 : 12,
             top: this.isFullBleed() ? 0 : 8
           })
           .cachedCount(4)
@@ -205,30 +311,30 @@ export struct NotifyListPage {
           .onReachEnd(() => {
             if (this.vm.loadMoreError.length === 0) { void this.vm.loadMore(this.context()); }
           })
-        }.refreshOffset(PULL_REFRESH_OFFSET)
-        .onStateChange((state: RefreshStatus) => {
-          this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
-          if (state === RefreshStatus.OverDrag) {
-            if (!this.refreshHapticFired) {
-              this.refreshHapticFired = true;
-              haptics.refreshThreshold();
-            }
-          } else {
-            this.refreshHapticFired = false;
-          }
-        }).layoutWeight(1).onRefreshing(() => {
-          void this.reload();
-        })
         }
-      }.width('100%').height('100%').padding({ top: this.statusBarH }).backgroundColor(AppTheme.BG)
-    }.hideTitleBar(true)
+      }
+      .width('100%')
+      .height('100%')
+    }
+    .refreshOffset(PULL_REFRESH_OFFSET)
+    .onStateChange((state: RefreshStatus) => {
+      this.refreshHapticFired = this.handleRefreshState(state, this.refreshHapticFired);
+    })
+    .layoutWeight(1)
+    .onRefreshing(() => {
+      void this.reload();
+    })
   }
 
   @Builder
   PageFooter() {
     if (this.vm.hasItems()) {
-      ListFooter({ loading: this.vm.loadingMore, error: this.vm.loadMoreError, hasMore: this.vm.hasMore,
-        onRetry: (): void => { void this.vm.loadMore(this.context()); } })
+      ListFooter({
+        loading: this.vm.loadingMore,
+        error: this.vm.loadMoreError,
+        hasMore: this.vm.hasMore,
+        onRetry: (): void => { void this.vm.loadMore(this.context()); }
+      })
     }
   }
 
@@ -248,16 +354,16 @@ export struct NotifyListPage {
         .layoutWeight(1)
     } else {
       Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
-        List({ space: ThreadCardLayout.LIST_GAP, scroller: this.scroller }) {
+        List({ space: this.isFullBleed() ? 0 : ThreadCardLayout.LIST_GAP, scroller: this.scroller }) {
           ForEach(this.official.items, (item: OfficialNoticeItem) => {
             ListItem() { this.OfficialRow(item) }
           }, (item: OfficialNoticeItem) => item.key)
           ListItem() { this.OfficialFooter() }
         }
-        .width('100%').height('100%').constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
+        .width('100%').height('100%').constraintSize({ maxWidth: this.readingMaxWidth() })
         .alignSelf(ItemAlign.Center).padding({
-          left: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
-          right: this.isFullBleed() ? 0 : ThreadCardLayout.CARD_OUTER_MARGIN,
+          left: this.isFullBleed() ? 0 : 12,
+          right: this.isFullBleed() ? 0 : 12,
           top: this.isFullBleed() ? 0 : 8
         })
         .cachedCount(4)
@@ -265,7 +371,7 @@ export struct NotifyListPage {
         .scrollBar(BarState.Off)
       }.refreshOffset(PULL_REFRESH_OFFSET)
       .onStateChange((state: RefreshStatus): void => {
-        this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
+        this.officialRefreshHapticFired = this.handleRefreshState(state, this.officialRefreshHapticFired);
       })
       .layoutWeight(1)
       .onRefreshing((): void => { void this.reload(); })
@@ -312,7 +418,7 @@ export struct NotifyListPage {
           .fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_SUB)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         if (item.timeMs > 0) {
-          Text(this.timeText(item.timeMs)).fontSize(11).fontColor(AppTheme.TEXT_MUTED)
+          Text(this.timeText(item.timeMs)).fontSize(11).fontFeature('"tnum" 1').fontColor(AppTheme.TEXT_MUTED)
         }
       }.width('100%').alignItems(VerticalAlign.Center)
       if (item.title.length > 0) {
@@ -325,7 +431,7 @@ export struct NotifyListPage {
       }
       if (item.images.length > 0) { this.OfficialImages(item) }
       if (item.forumName.length > 0) {
-        Text(item.forumName.endsWith('吧') ? item.forumName : item.forumName + '吧')
+        Text(this.forumLabel(item.forumName))
           .fontSize(11).fontColor(AppTheme.TEXT_MUTED).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
       }
@@ -380,92 +486,389 @@ export struct NotifyListPage {
 
   private ownName(): string { return authSession.snapshot.nickname || authSession.snapshot.userName || '我'; }
 
+  private selfAvatarUrl(): string {
+    return portraitUrl(authSession.snapshot.portrait, authSession.avatarRevision);
+  }
+
+  private showToast(message: string): void {
+    if (message.length > 0) {
+      this.getUIContext().getPromptAction().showToast({ message });
+    }
+  }
+
   private openAuthor(author: NotifyAuthor): void {
     if (author.userId <= 0 && author.portrait.length === 0) { return; }
     NavigationService.openUser({ uid: author.userId, portrait: author.portrait, name: author.displayName() });
   }
 
-  @Builder
-  NotifyRow(item: NotifyItem) {
-    if (item.kind === 'at') { this.MentionRow(item) }
-    else { this.InteractionCard(item) }
+  private replyActionLabel(item: NotifyItem): string {
+    return item.isFloor === 1 ? '回复了你的评论' : '评论了你的帖子';
+  }
+
+  private agreeActionLabel(item: NotifyItem): string {
+    if (item.hasPost) { return '赞了你的回复'; }
+    return item.threadId > 0 ? '赞了你的帖子' : '赞了你的内容';
+  }
+
+  private hasDistinctQuote(item: NotifyItem): boolean {
+    return item.quoteContent.trim().length > 0;
+  }
+
+  /** 解析灰色区域「当前层级」的作者身份（后台补齐优先，其次协议自带，缺失时按自属内容兜底） */
+  private currentLayerAuthor(item: NotifyItem): NotifyAuthor {
+    if (item.targetAuthor.displayName().length > 0 || item.targetAuthor.avatar.length > 0) {
+      return item.targetAuthor;
+    }
+    if (item.kind === 'agree') {
+      return item.hasPost ? item.postAuthor : item.threadAuthor;
+    }
+    return this.hasDistinctQuote(item) ? item.quoteAuthor : item.threadAuthor;
+  }
+
+  private currentLayerAuthorName(item: NotifyItem): string {
+    const author: NotifyAuthor = this.currentLayerAuthor(item);
+    if (author.displayName().length > 0) { return author.displayName(); }
+    if (item.kind === 'agree' || this.hasDistinctQuote(item)) {
+      return this.ownName();
+    }
+    return '贴吧用户';
+  }
+
+  private currentLayerAuthorAvatar(item: NotifyItem): string {
+    const author: NotifyAuthor = this.currentLayerAuthor(item);
+    if (author.avatar.length > 0) { return author.avatar; }
+    const name: string = author.displayName().trim();
+    const selfName: string = this.ownName().trim();
+    if (name.length === 0 || (selfName.length > 0 && name === selfName)) {
+      if (item.kind === 'agree' || this.hasDistinctQuote(item)) {
+        return this.selfAvatarUrl();
+      }
+    }
+    return '';
+  }
+
+  private currentLayerContent(item: NotifyItem): string {
+    if (item.kind === 'agree') {
+      if (item.hasPost) {
+        if (item.excerpt.trim().length > 0) { return item.excerpt.trim(); }
+        return item.title.trim().length > 0 ? item.title.trim() : '查看被赞回复';
+      }
+      if (item.title.trim().length > 0) { return item.title.trim(); }
+      return item.excerpt.trim().length > 0 ? item.excerpt.trim() : '查看原帖';
+    }
+    if (this.hasDistinctQuote(item)) {
+      return item.quoteContent.trim();
+    }
+    return item.title.trim().length > 0 ? item.title.trim() : '查看原帖';
+  }
+
+  private isCurrentLayerThread(item: NotifyItem): boolean {
+    if (item.kind === 'agree') { return !item.hasPost; }
+    return !this.hasDistinctQuote(item);
   }
 
   @Builder
-  InteractionCard(item: NotifyItem) {
+  NotifyRow(item: NotifyItem) {
+    if (item.kind === 'at') {
+      this.MentionRow(item)
+    } else if (item.kind === 'agree') {
+      this.AgreeCard(item)
+    } else {
+      this.ReplyCard(item)
+    }
+  }
+
+  @Builder
+  ReplyCard(item: NotifyItem) {
     FeedListCardShell({
       onTap: (): void => { this.openTarget(item); },
-      content: (): void => { this.InteractionCardBody(item); }
+      content: (): void => { this.ReplyCardBody(item); }
     })
   }
 
   @Builder
-  InteractionCardBody(item: NotifyItem) {
-    Column({ space: 14 }) {
-      Row({ space: 10 }) {
-        AvatarComponent({ url: item.avatar, avatarSize: 42, fallbackName: item.displayName() })
-          .onClick(() => { this.openUser(item); })
-        Column({ space: 4 }) {
-          Text(item.displayName()).fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .onClick(() => { this.openUser(item); })
-          if (item.timeMs > 0) {
-            Text(this.timeText(item.timeMs)).fontSize(11).fontColor(AppTheme.TEXT_MUTED)
-          }
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      }.width('100%')
-
-      if (item.kind === 'agree') {
-        Column({ space: 8 }) {
-          Text(item.hasPost ? '赞了你的回复' : item.threadId > 0 ? '赞了你的帖子' : '赞了你的内容')
-            .fontSize(14).fontColor(AppTheme.TEXT_MAIN).width('100%')
-          if (item.excerpt.length > 0) {
-            Text(`${item.postAuthor.displayName() || this.ownName()}：${item.excerpt}`)
-              .fontSize(14).fontColor(AppTheme.TEXT_SUB).lineHeight(22)
-              .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-              .padding({ left: 10, top: 8, right: 10, bottom: 8 })
-              .backgroundColor(AppTheme.SURFACE_MUTED).borderRadius(8)
-          }
-        }.width('100%').alignItems(HorizontalAlign.Start)
-        .onClick(() => { this.openTarget(item); })
-      } else {
-        Text(item.replyText(this.ownName()))
-          .fontSize(15).fontColor(AppTheme.TEXT_MAIN).lineHeight(24)
-          .maxLines(5).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-          .onClick(() => { this.openTarget(item); })
-      }
-      if (item.deleted) {
-        Text(item.kind === 'reply' ? '原帖已删除' : '原内容已删除').fontSize(12).fontColor(AppTheme.TEXT_MUTED)
-      }
-      this.ThreadContext(item)
-    }.width('100%').alignItems(HorizontalAlign.Start)
+  AgreeCard(item: NotifyItem) {
+    FeedListCardShell({
+      onTap: (): void => { this.openTarget(item); },
+      content: (): void => { this.AgreeCardBody(item); }
+    })
   }
 
+  /** 「回复我的」卡片：动作人头 + 富文本回复正文 + 单层引用/原帖灰框 + 吧与时间底栏 */
   @Builder
-  ThreadContext(item: NotifyItem) {
-    Column({ space: 8 }) {
-      if (item.threadAuthor.displayName().length > 0 || item.threadAuthor.avatar.length > 0) {
-        Row({ space: 8 }) {
-          AvatarComponent({ url: item.threadAuthor.avatar, avatarSize: 24,
-            fallbackName: item.threadAuthor.displayName() })
-          if (item.threadAuthor.displayName().length > 0) {
-            Text(item.threadAuthor.displayName()).fontSize(12).fontColor(AppTheme.TEXT_SUB)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+  ReplyCardBody(item: NotifyItem) {
+    Column() {
+      // 1. 顶部：回复人头像 + 昵称与精准动作副标 + 右侧快捷回复入口
+      Row({ space: 10 }) {
+        AvatarComponent({ url: item.avatar, avatarSize: 34, fallbackName: item.displayName() })
+          .onClick(() => { this.openUser(item); })
+
+        Column({ space: 2 }) {
+          Text(item.displayName())
+            .fontSize(14.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(AppTheme.TEXT_MAIN)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .onClick(() => { this.openUser(item); })
+          Text(this.replyActionLabel(item))
+            .fontSize(12)
+            .fontColor(AppTheme.TEXT_MUTED)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        if (!item.deleted && item.threadId > 0) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.message'))
+              .fontSize(12.5)
+              .maxFontScale(1)
+              .fontColor([AppTheme.TEXT_SUB])
+            Text('回复')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(AppTheme.TEXT_SUB)
           }
-        }.width('100%').onClick(() => { this.openAuthor(item.threadAuthor); })
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(14)
+          .backgroundColor(this.quoteBgColor())
+          .alignItems(VerticalAlign.Center)
+          .flexShrink(0)
+          .accessibilityGroup(true)
+          .accessibilityText(`查看并回复 ${item.displayName()}`)
+          .onClick(() => { this.openTarget(item); })
+        }
       }
-      Text(item.title || '查看原帖')
-        .fontSize(14).fontWeight(FontWeight.Medium)
-        .fontColor(item.kind === 'reply' && item.deleted ? AppTheme.TEXT_MUTED : AppTheme.TEXT_MAIN).lineHeight(22)
-        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-      if (item.forumName.length > 0) {
-        Text(item.forumName.endsWith('吧') ? item.forumName : `${item.forumName}吧`)
-          .fontSize(12).fontColor(AppTheme.TEXT_MUTED).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      // 2. 对方的回复正文（支持贴吧表情、话题与链接行内渲染）
+      if (item.replyBodyText(this.ownName()).length > 0) {
+        Text() {
+          PostContentInline({
+            pieces: ContentPiece.splitTextAndEmoji(item.replyBodyText(this.ownName())),
+            emojiSize: 18,
+            textColor: AppTheme.TEXT_MAIN,
+            accentColor: AppTheme.ACCENT,
+            onActivate: (piece: ContentPiece): void => { openContentPiece(piece, this.getUIContext()); }
+          })
+        }
+        .fontSize(15)
+        .lineHeight(22)
+        .fontColor(AppTheme.TEXT_MAIN)
+        .maxLines(5)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+        .margin({ top: 10 })
+        .onClick(() => { this.openTarget(item); })
+      } else {
+        Text('查看回复详情')
+          .fontSize(14)
+          .fontColor(AppTheme.TEXT_MUTED)
+          .width('100%')
+          .margin({ top: 10 })
+          .onClick(() => { this.openTarget(item); })
       }
-    }.alignItems(HorizontalAlign.Start).width('100%').padding(12)
-    .borderRadius(10).backgroundColor(AppTheme.SURFACE_MUTED)
-    .onClick(() => { this.openTarget(item, true); })
+
+      // 3. 当前层级灰框（只显示被回复的那条评论或那篇帖子：头像 + 昵称 + 点赞数 + 内容）
+      this.CurrentLayerQuoteBox(item)
+
+      // 4. 底部通栏：左下角吧头像与吧名（点进吧），右下角时间
+      this.NotifyCardFooter(item)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 「收到的赞」卡片：点赞人头（含赞角标） + 当前被赞层级灰框 + 吧与时间底栏 */
+  @Builder
+  AgreeCardBody(item: NotifyItem) {
+    Column() {
+      // 1. 顶部：点赞人头像（右下角精致赞徽标）+ 昵称与动作副标
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.BottomEnd }) {
+          AvatarComponent({ url: item.avatar, avatarSize: 34, fallbackName: item.displayName() })
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.hand_thumbsup_fill'))
+              .fontSize(8.5)
+              .maxFontScale(1)
+              .fontColor([AppTheme.ON_EMPHASIS])
+          }
+          .width(15)
+          .height(15)
+          .borderRadius(7.5)
+          .backgroundColor(AppTheme.EMPHASIS)
+          .border({ width: 1.5, color: this.isFullBleed() ? AppTheme.BG : AppTheme.CARD })
+          .offset({ x: 2, y: 2 })
+          .accessibilityLevel('no')
+        }
+        .width(34)
+        .height(34)
+        .clip(false)
+        .onClick(() => { this.openUser(item); })
+
+        Column({ space: 2 }) {
+          Text(item.displayName())
+            .fontSize(14.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(AppTheme.TEXT_MAIN)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .onClick(() => { this.openUser(item); })
+          Text(this.agreeActionLabel(item))
+            .fontSize(12)
+            .fontColor(AppTheme.TEXT_MUTED)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      // 2. 当前被赞层级灰框（只显示被点赞的回复或被点赞的帖子：头像 + 昵称 + 点赞数 + 内容）
+      this.CurrentLayerQuoteBox(item)
+
+      // 3. 底部通栏：左下角吧头像与吧名（点进吧），右下角时间
+      this.NotifyCardFooter(item)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 当前层级引用灰框：统一展示头像 + 昵称 + 点赞按钮 + 内容（对齐 MyListPage.MyReplyBox 风格） */
+  @Builder
+  CurrentLayerQuoteBox(item: NotifyItem) {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Row({ space: 6 }) {
+          AvatarComponent({
+            url: this.currentLayerAuthorAvatar(item),
+            avatarSize: 20,
+            fallbackName: this.currentLayerAuthorName(item)
+          })
+          Text(this.currentLayerAuthorName(item))
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(AppTheme.TEXT_SUB)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        .layoutWeight(1)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          const author: NotifyAuthor = this.currentLayerAuthor(item);
+          if (author.userId > 0 || author.portrait.length > 0) {
+            this.openAuthor(author);
+          } else {
+            this.openTarget(item, this.isCurrentLayerThread(item));
+          }
+        })
+
+        if (!item.deleted) {
+          Row() {
+            PostLikeButton({
+              liked: this.vm.isTargetLiked(item),
+              count: this.vm.targetAgreeCount(item),
+              resetKey: `notify-target:${item.key()}`,
+              iconSize: 14,
+              textSize: 12,
+              minTapHeight: 24,
+              buttonPadding: { left: 6, right: 2, top: 2, bottom: 2 },
+              onToggle: (): void => {
+                void this.vm.toggleTargetLike(this.context(), item)
+                  .then((msg: string): void => { this.showToast(msg); });
+              }
+            })
+          }
+          .onClick((): void => {
+            // 阻止事件穿透到引用灰框与卡片点击
+          })
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Text() {
+        PostContentInline({
+          pieces: ContentPiece.splitTextAndEmoji(this.currentLayerContent(item)),
+          emojiSize: 17,
+          textColor: item.deleted ? AppTheme.TEXT_MUTED : AppTheme.TEXT_MAIN,
+          accentColor: AppTheme.ACCENT,
+          onActivate: (piece: ContentPiece): void => { openContentPiece(piece, this.getUIContext()); }
+        })
+      }
+      .fontSize(13.5)
+      .lineHeight(19.5)
+      .fontWeight(this.isCurrentLayerThread(item) ? FontWeight.Medium : FontWeight.Normal)
+      .fontColor(item.deleted ? AppTheme.TEXT_MUTED : AppTheme.TEXT_MAIN)
+      .maxLines(3)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .width('100%')
+    }
+    .width('100%')
+    .padding(10)
+    .margin({ top: 10, bottom: 10 })
+    .borderRadius(10)
+    .backgroundColor(this.quoteBgColor())
+    .alignItems(HorizontalAlign.Start)
+    .onClick(() => { this.openTarget(item, this.isCurrentLayerThread(item)); })
+  }
+
+  /** 底部通栏：与 MyListPage / MyLikedPage 保持一致，左下角吧头像+吧名（可点进吧），右下角时间 */
+  @Builder
+  NotifyCardFooter(item: NotifyItem) {
+    Row({ space: 12 }) {
+      if (item.deleted) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
+            .fontSize(14)
+            .maxFontScale(1)
+            .fontColor([AppTheme.TEXT_MUTED])
+          Text(item.kind === 'reply' ? '原帖已删除' : '原内容已删除')
+            .fontSize(12.5)
+            .fontColor(AppTheme.TEXT_MUTED)
+            .maxLines(1)
+        }
+        .alignItems(VerticalAlign.Center)
+        .padding({ top: 2, bottom: 2, right: 4 })
+      } else if (item.forumName.length > 0) {
+        Row({ space: 6 }) {
+          ForumAvatarImage({
+            url: item.forumAvatar,
+            forumName: item.forumName,
+            avatarSize: 18,
+            radius: 5,
+            fontSize: 10,
+            onLoadError: (): void => { void this.vm.retryAvatar(this.context(), item.forumName); }
+          })
+          Text(this.forumLabel(item.forumName))
+            .fontSize(12.5)
+            .fontColor(AppTheme.TEXT_SUB)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 160 })
+        }
+        .alignItems(VerticalAlign.Center)
+        .padding({ top: 2, bottom: 2, right: 4 })
+        .onClick(() => { this.openForum(item.forumName); })
+      }
+
+      Blank().layoutWeight(1)
+
+      if (item.timeMs > 0) {
+        Text(this.timeText(item.timeMs))
+          .fontSize(12)
+          .fontFeature('"tnum" 1')
+          .fontColor(AppTheme.TEXT_MUTED)
+      }
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -479,16 +882,16 @@ export struct NotifyListPage {
   @Builder
   MentionRowBody(item: NotifyItem) {
     Row({ space: 12 }) {
-      AvatarComponent({ url: item.avatar, avatarSize: 42, fallbackName: item.displayName() })
+      AvatarComponent({ url: item.avatar, avatarSize: 38, fallbackName: item.displayName() })
         .onClick(() => { this.openUser(item); })
       Column({ space: 5 }) {
         Row({ space: 6 }) {
           Text(item.displayName())
-            .fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
+            .fontSize(14.5).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             .onClick(() => { this.openUser(item); })
           Text(item.kind === 'agree' ? '赞了你的内容' : item.kind === 'at' ? '提到了你' : '回复了你')
-            .fontSize(13).fontColor(AppTheme.TEXT_SUB)
+            .fontSize(12.5).fontColor(AppTheme.TEXT_SUB)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
         }
@@ -497,17 +900,34 @@ export struct NotifyListPage {
           Text('原内容已删除').fontSize(13).fontColor(AppTheme.TEXT_SUB)
         }
         if (item.title.length > 0) {
-          Text(item.title).fontSize(14).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
-            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          Text() {
+            PostContentInline({
+              pieces: ContentPiece.splitTextAndEmoji(item.title),
+              emojiSize: 16,
+              textColor: AppTheme.TEXT_MAIN,
+              accentColor: AppTheme.ACCENT,
+              onActivate: (): void => {}
+            })
+          }
+          .fontSize(14).fontWeight(FontWeight.Medium).fontColor(AppTheme.TEXT_MAIN)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         }
         if (this.lineOf(item).length > 0) {
-          Text(this.lineOf(item))
-            .fontSize(13).fontColor(AppTheme.TEXT_MAIN).maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          Text() {
+            PostContentInline({
+              pieces: ContentPiece.splitTextAndEmoji(this.lineOf(item)),
+              emojiSize: 16,
+              textColor: AppTheme.TEXT_MAIN,
+              accentColor: AppTheme.ACCENT,
+              onActivate: (): void => {}
+            })
+          }
+          .fontSize(13.5).fontColor(AppTheme.TEXT_MAIN).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         }
         if (item.timeMs > 0) {
           Text(this.timeText(item.timeMs))
-            .fontSize(11).fontColor(AppTheme.TEXT_MUTED)
+            .fontSize(11.5).fontFeature('"tnum" 1').fontColor(AppTheme.TEXT_MUTED)
         }
         if (item.quoteContent.length > 0 && item.excerpt.length > 0 && item.quoteContent !== item.excerpt) {
           Text(`我的内容：${item.quoteContent}`).fontSize(12).fontColor(AppTheme.TEXT_SUB)

@@ -121,6 +121,12 @@ export class BrowseItem {
 
   coverUrl: string = '';
   coverIsGif: boolean = false;
+  /** 帖子首楼摘要（新记录保存，旧记录为空串） */
+  summary: string = '';
+  /** 帖子首楼图片总数（用于缩略图 +N 角标，0 表示未知或无图） */
+  imageCount: number = 0;
+  /** 浏览时的回复数快照（-1 表示旧记录未采集） */
+  replyCount: number = -1;
   /** 吧头像完整地址（详情响应 `forum.avatar` 就是完整 URL，见 `model/ThreadDetail.ets`） */
   forumAvatar: string = '';
   /** 记录时服务端就没给标题与吧名 → 帖子已删除/屏蔽。本地记录事后无法再问服务端 */
@@ -154,6 +160,9 @@ interface RawBrowseItem {
   timeMs?: number;
   coverUrl?: string;
   coverIsGif?: boolean;
+  summary?: string;
+  imageCount?: number;
+  replyCount?: number;
   forumAvatar?: string;
   isDeleted?: boolean;
   lastFloor?: number;
@@ -186,6 +195,9 @@ export async function loadBrowseHistory(context: common.UIAbilityContext,
       out.timeMs = item.timeMs ?? 0;
       out.coverUrl = item.coverUrl ?? '';
       out.coverIsGif = item.coverIsGif === true;
+      out.summary = typeof item.summary === 'string' ? item.summary : '';
+      out.imageCount = typeof item.imageCount === 'number' && item.imageCount > 0 ? Math.floor(item.imageCount) : 0;
+      out.replyCount = typeof item.replyCount === 'number' && item.replyCount >= 0 ? Math.floor(item.replyCount) : -1;
       out.forumAvatar = item.forumAvatar ?? '';
       out.isDeleted = item.isDeleted ?? false;
       out.lastFloor = typeof item.lastFloor === 'number' && item.lastFloor > 0 ? Math.floor(item.lastFloor) : 0;
@@ -207,6 +219,9 @@ export function mergeBrowseEntry(existing: BrowseItem, incoming: BrowseItem): Br
   out.forumName = incoming.forumName.length > 0 ? incoming.forumName : existing.forumName;
   out.coverUrl = incoming.coverUrl.length > 0 ? incoming.coverUrl : existing.coverUrl;
   out.coverIsGif = incoming.coverUrl.length > 0 ? incoming.coverIsGif : existing.coverIsGif;
+  out.summary = incoming.summary.length > 0 ? incoming.summary : existing.summary;
+  out.imageCount = incoming.imageCount > 0 ? incoming.imageCount : existing.imageCount;
+  out.replyCount = incoming.replyCount >= 0 ? incoming.replyCount : existing.replyCount;
   out.forumAvatar = incoming.forumAvatar.length > 0 ? incoming.forumAvatar : existing.forumAvatar;
   out.isDeleted = incoming.title.length > 0 ? false : (incoming.isDeleted || existing.isDeleted);
   out.lastFloor = incoming.lastFloor > 0 ? incoming.lastFloor : existing.lastFloor;

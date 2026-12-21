@@ -5,10 +5,15 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { authSession } from '../auth/AuthSession';
 import { TiebaApi, UserPostsResponse } from '../api/TiebaApi';
 import { ApiResult } from '../api/ApiResult';
+import { DirectoryResponse, SubPostResponse, ThreadDetailResponse } from '../api/ApiResponses';
 import { mergeUserReplies, StoredThread, UserPostItem, userReplyKey } from '../model/MyContent';
-import { ContentPiece } from '../model/ThreadDetail';
+import {
+  ContentKind, ContentPiece, PostItem, ReplySortType, SubPostItem, SubPostPage, ThreadDetail
+} from '../model/ThreadDetail';
 import { UserProfileInfo } from '../model/UserProfile';
-import { TiebaDevice, TiebaSession } from '../net/TiebaParams';
+import { AgreeObjType, TiebaDevice, TiebaSession } from '../net/TiebaParams';
+import { AgreeActionVM, AgreeState, AgreeTarget } from './AgreeActionVM';
+import { threadLikeStore } from './ThreadLikeStore';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import {
   addBrowseHistory, BrowseItem, clearBrowseHistory, loadBrowseHistory, markBrowseDeleted
@@ -20,7 +25,7 @@ import {
   evictLocalForumAvatar, lookupLocalForumAvatar, warmLocalForumAvatar, warmLocalForumAvatarIndex
 } from '../utils/ForumAvatarDiskCache';
 import { backfillForumAvatars, ForumAvatarBackfillPlan, ForumAvatarNeed } from '../utils/ForumAvatarBackfill';
-import { formatFeedTime } from '../model/TimeFormatter';
+import { formatFeedTime, resolveDateDividers } from '../model/TimeFormatter';
 import { noteContentDeleted } from './ContentDeletionRevision';
 
 
@@ -58,8 +63,11 @@ export class MyListItem {
   isComment: boolean = false;
   tid: number = 0;
   title: string = '';
-  /** 帖子/回复正文摘要，收藏与历史为空。 */
+  /** 回帖场景下的原帖摘要（服务端 field 15 下发且与标题不重复时有值） */
+  threadSummary: string = '';
+  /** 帖子/回复正文摘要（回帖、帖子、以及带摘要的历史记录有值） */
   content: string = '';
+  authorName: string = '';
   forumName: string = '';
   forumId: number = 0;
   postedTime: string = '';
@@ -70,11 +78,36 @@ export class MyListItem {
   shareCount: number = -1;
   /** 吧头像完整地址；收藏的 JSON 信封不带，由 VM 按吧名懒解析补上 */
   forumAvatar: string = '';
-  /** 封面图（收藏有、浏览历史新记录有，其余为空 → 界面显示占位） */
+  /** 封面图（收藏、浏览历史、带图回帖有值，其余为空） */
   coverUrl: string = '';
   coverIsGif: boolean = false;
+  /** 缩略图对应的总图数（>1 时在缩略图右下角显示 +N 角标） */
+  imageCount: number = 0;
   /** 副信息：回复数 / 浏览时间，由 VM 拼好 */
   meta: string = '';
+  /** 浏览历史按天分组的日期标签（`yyyy-MM-dd`），仅当天首条有值 */
+  dateHeader: string = '';
+  /** 该条是否位于列表首位且带日期标签（用于区分首条与跨天卡片空隙的顶部间距） */
+  dateHeaderFirst: boolean = false;
+  /** 回帖卡片：被回复的父楼层 pid（楼中楼时有值） */
+  parentPid: number = 0;
+  /** 回帖卡片：上层“原回复/原帖”的定位 pid（主帖为 mainPostId，楼中楼为父楼层 pid） */
+  originPid: number = 0;
+  /** 回帖卡片：上层是否是主帖（true=主帖，false=某层原回复） */
+  originIsThread: boolean = true;
+  /** 回帖卡片：上层“原回复/原帖”作者昵称与头像 */
+  originAuthorName: string = '';
+  originAuthorAvatar: string = '';
+  /** 回帖卡片：上层“原回复/原帖”正文或清理前缀后的原帖标题 */
+  originContent: string = '';
+  /** 回帖卡片：上层“原回复/原帖”点赞数（-1 表示尚未取到）与点赞态 */
+  originAgreeCount: number = -1;
+  originHasAgree: boolean = false;
+  /** 回帖卡片：“我的回复”点赞数（-1 表示尚未取到）与点赞态 */
+  myAgreeCount: number = -1;
+  myHasAgree: boolean = false;
+  /** 回帖卡片：上下文是否已补齐 */
+  replyContextLoaded: boolean = false;
   /**
    * 帖子已被删除（收藏端点 `is_deleted="1"`；浏览历史在**记录时**判定：服务端没给标题）。
    * 界面据此灰显标题 + 左下角换「该帖子已被删除」。
@@ -123,8 +156,160 @@ export class MyListVM {
   private replyPage: number = 0;
   private replyRequest: number = 0;
   private replyItems: UserPostItem[] = [];
+  private agreeActions: AgreeActionVM = new AgreeActionVM();
+  private agreeStates: Map<string, AgreeState> = new Map();
+  @Trace private agreeStateVersion: number = 0;
 
   private api: TiebaApi = new TiebaApi();
+
+  private static forumMetaById: Map<number, ForumMetaCache> = new Map();
+  private static replyContextCache: Map<string, ReplyContextSnapshot> = new Map();
+
+  private static stripReplyPrefix(title: string): string {
+    const trimmed: string = title.trim();
+    if (trimmed.startsWith('回复：')) {
+      return trimmed.substring(3).trim();
+    }
+    if (trimmed.startsWith('回复:')) {
+      return trimmed.substring(3).trim();
+    }
+    return trimmed;
+  }
+
+  private static summarizePieces(pieces: ContentPiece[], maxLen: number = 140): string {
+    let out: string = '';
+    for (let i: number = 0; i < pieces.length && out.length < maxLen; i++) {
+      const piece: ContentPiece = pieces[i];
+      if (piece.kind === ContentKind.TEXT || piece.kind === ContentKind.REPLY_TARGET ||
+        piece.kind === ContentKind.LINK || piece.kind === ContentKind.TOPIC) {
+        out += piece.text;
+      } else if (piece.kind === ContentKind.EMOJI) {
+        if (piece.emojiName.length > 0) {
+          out += piece.emojiName.startsWith('#(')
+            ? piece.emojiName
+            : (piece.emojiName.startsWith('(') ? `#${piece.emojiName}` : `#(${piece.emojiName})`);
+        }
+      } else if (piece.kind === ContentKind.IMAGE) {
+        out += '[图片]';
+      } else if (piece.kind === ContentKind.VOICE) {
+        out += '[语音]';
+      }
+    }
+    return out.replace(/\s+/g, ' ').trim().slice(0, maxLen);
+  }
+
+  private syncAgreeState(stateKey: string, liked: boolean, count: number): void {
+    const existing: AgreeState | undefined = this.agreeStates.get(stateKey);
+    const safeCount: number = Math.max(0, count);
+    if (existing === undefined) {
+      this.agreeStates.set(stateKey, new AgreeState(liked, safeCount));
+      this.agreeStateVersion++;
+    } else if (!existing.pending) {
+      existing.isAgreed = liked;
+      existing.count = safeCount;
+      existing.toggled = false;
+      this.agreeStateVersion++;
+    }
+  }
+
+  isOriginLiked(item: MyListItem): boolean {
+    const _v: number = this.agreeStateVersion;
+    if (_v < 0) { return false; }
+    if (item.originIsThread && item.tid > 0) {
+      return threadLikeStore.liked(item.tid);
+    }
+    const state: AgreeState | undefined = this.agreeStates.get(`origin:${item.key}`);
+    return state !== undefined ? state.liked() : item.originHasAgree;
+  }
+
+  originAgreeCount(item: MyListItem): number {
+    const _v: number = this.agreeStateVersion;
+    if (_v < 0) { return 0; }
+    if (item.originIsThread && item.tid > 0) {
+      return threadLikeStore.displayCount(item.tid, Math.max(0, item.originAgreeCount));
+    }
+    const state: AgreeState | undefined = this.agreeStates.get(`origin:${item.key}`);
+    if (state !== undefined) {
+      return state.displayCount();
+    }
+    return item.originAgreeCount >= 0 ? item.originAgreeCount : 0;
+  }
+
+  async toggleOriginLike(context: common.UIAbilityContext, item: MyListItem): Promise<string> {
+    if (item.tid <= 0) {
+      return '帖子身份无效，无法点赞';
+    }
+    if (item.originIsThread) {
+      return threadLikeStore.toggleCardLike(context, item.tid, Math.max(0, item.originAgreeCount));
+    }
+    if (item.originPid <= 0) {
+      return '原回复信息加载中，请稍后再试';
+    }
+    const stateKey: string = `origin:${item.key}`;
+    let state: AgreeState | undefined = this.agreeStates.get(stateKey);
+    if (state === undefined) {
+      state = new AgreeState(item.originHasAgree, Math.max(0, item.originAgreeCount));
+      this.agreeStates.set(stateKey, state);
+      this.agreeStateVersion++;
+    }
+    const gen: number = this.replyRequest;
+    const owner: string = this.listOwner;
+    const target: AgreeTarget = {
+      tid: item.tid,
+      pid: item.originPid,
+      forumId: item.forumId,
+      objType: AgreeObjType.POST,
+      parentPid: 0,
+      generation: gen
+    };
+    return this.agreeActions.toggle(context, target, state,
+      (): boolean => !this.disposed && gen === this.replyRequest && owner === authSession.sessionKey());
+  }
+
+  isMyReplyLiked(item: MyListItem): boolean {
+    const _v: number = this.agreeStateVersion;
+    if (_v < 0) { return false; }
+    const state: AgreeState | undefined = this.agreeStates.get(`mine:${item.key}`);
+    return state !== undefined ? state.liked() : item.myHasAgree;
+  }
+
+  myReplyAgreeCount(item: MyListItem): number {
+    const _v: number = this.agreeStateVersion;
+    if (_v < 0) { return 0; }
+    const state: AgreeState | undefined = this.agreeStates.get(`mine:${item.key}`);
+    if (state !== undefined) {
+      return state.displayCount();
+    }
+    return item.myAgreeCount >= 0 ? item.myAgreeCount : 0;
+  }
+
+  async toggleMyReplyLike(context: common.UIAbilityContext, item: MyListItem): Promise<string> {
+    if (item.tid <= 0 || item.pid <= 0) {
+      return '回复身份无效，无法点赞';
+    }
+    if (item.isComment && item.parentPid <= 0) {
+      return '回复信息加载中，请稍后再试';
+    }
+    const stateKey: string = `mine:${item.key}`;
+    let state: AgreeState | undefined = this.agreeStates.get(stateKey);
+    if (state === undefined) {
+      state = new AgreeState(item.myHasAgree, Math.max(0, item.myAgreeCount));
+      this.agreeStates.set(stateKey, state);
+      this.agreeStateVersion++;
+    }
+    const gen: number = this.replyRequest;
+    const owner: string = this.listOwner;
+    const target: AgreeTarget = {
+      tid: item.tid,
+      pid: item.pid,
+      forumId: item.forumId,
+      objType: item.isComment ? AgreeObjType.SUB_POST : AgreeObjType.POST,
+      parentPid: item.isComment ? item.parentPid : 0,
+      generation: gen
+    };
+    return this.agreeActions.toggle(context, target, state,
+      (): boolean => !this.disposed && gen === this.replyRequest && owner === authSession.sessionKey());
+  }
 
   async load(context: common.UIAbilityContext): Promise<void> {
     if (this.disposed || this.threadPendingTid > 0) { return; }
@@ -475,9 +660,13 @@ export class MyListVM {
       }
       const oldCount: number = this.replyItems.length;
       this.replyItems = more ? mergeUserReplies(this.replyItems, res.data) : res.data;
-      this.items = MyListVM.fromUserPosts(this.replyItems, false);
+      const mapped: MyListItem[] = MyListVM.fromUserPosts(this.replyItems, false);
+      this.hydrateRepliesFromCache(context, owner, mapped);
+      this.items = mapped;
       this.replyPage = page;
       this.hasMore = res.hasMore && (!more || this.replyItems.length > oldCount);
+      this.resolveForumsById(context, request, owner).catch(() => {});
+      this.enrichReplyContexts(context, request, owner).catch(() => {});
       this.resolveAvatars(context).catch(() => {});
     } catch (err) {
       if (current()) {
@@ -503,8 +692,10 @@ export class MyListVM {
       warmLocalForumAvatarIndex(context);
       const history: BrowseItem[] = await loadBrowseHistory(context);
       const nowMs: number = Date.now();
+      const dateHeaders: string[] = resolveDateDividers(history.map((it: BrowseItem): number => it.timeMs));
       const out: MyListItem[] = [];
-      for (const item of history) {
+      for (let i: number = 0; i < history.length; i++) {
+        const item: BrowseItem = history[i];
         const row: MyListItem = new MyListItem();
         row.tid = item.tid;
         row.title = item.title.length > 0 ? item.title : `帖子 ${item.tid}`;
@@ -521,7 +712,12 @@ export class MyListVM {
         }
         row.coverUrl = item.coverUrl;
         row.coverIsGif = item.coverIsGif;
-        row.meta = formatFeedTime(item.timeMs, Date.now());
+        row.content = item.summary;
+        row.imageCount = item.imageCount;
+        row.replyCount = item.replyCount;
+        row.meta = formatFeedTime(item.timeMs, nowMs);
+        row.dateHeader = dateHeaders[i];
+        row.dateHeaderFirst = i === 0 && row.dateHeader.length > 0;
         /*
          * 旧记录（加 `isDeleted` 字段之前存的）没有这个标记，但当时若帖子已不在，标题也是空的
          * → 这里补判一次，让老数据也能灰显。
@@ -554,7 +750,8 @@ export class MyListVM {
    */
   static async record(context: common.UIAbilityContext, tid: number, title: string,
     forumName: string, coverUrl: string, forumAvatar: string,
-    isDeleted: boolean = false, forumId: number = 0, coverIsGif: boolean = false): Promise<void> {
+    isDeleted: boolean = false, forumId: number = 0, coverIsGif: boolean = false,
+    summary: string = '', imageCount: number = 0, replyCount: number = -1): Promise<void> {
     if (tid <= 0) {
       return;
     }
@@ -564,6 +761,9 @@ export class MyListVM {
     item.forumName = forumName;
     item.coverUrl = coverUrl;
     item.coverIsGif = coverIsGif;
+    item.summary = summary;
+    item.imageCount = imageCount > 0 ? imageCount : (coverUrl.length > 0 ? 1 : 0);
+    item.replyCount = replyCount >= 0 ? replyCount : -1;
     item.forumAvatar = forumAvatar;
     item.isDeleted = isDeleted;
     item.timeMs = Date.now();
@@ -636,6 +836,293 @@ export class MyListVM {
   }
 
   private static readonly MAX_AVATAR_FETCH: number = 20;
+
+  /** 用进程缓存先同步回填已解析过的吧名/吧头像和原回复上下文，避免切回页面闪烁。 */
+  private hydrateRepliesFromCache(context: common.UIAbilityContext, owner: string, rows: MyListItem[]): void {
+    warmLocalForumAvatarIndex(context);
+    for (const row of rows) {
+      if (row.forumId > 0) {
+        const cachedForum: ForumMetaCache | undefined = MyListVM.forumMetaById.get(row.forumId);
+        if (cachedForum !== undefined) {
+          if (row.forumName.length === 0 && cachedForum.name.length > 0) {
+            row.forumName = cachedForum.name;
+          }
+          if (row.forumAvatar.length === 0 && cachedForum.avatar.length > 0) {
+            row.forumAvatar = cachedForum.avatar;
+          }
+        }
+      }
+      if (row.forumAvatar.length === 0 && row.forumName.length > 0) {
+        const local: string = lookupLocalForumAvatar(context, row.forumName);
+        if (local.length > 0) {
+          row.forumAvatar = local;
+        }
+      }
+      const snap: ReplyContextSnapshot | undefined = MyListVM.replyContextCache.get(`${owner}:${row.key}`);
+      if (snap !== undefined) {
+        this.applyReplySnapshot(row, snap);
+      }
+    }
+  }
+
+  private applyReplySnapshot(row: MyListItem, snap: ReplyContextSnapshot): void {
+    row.parentPid = snap.parentPid;
+    row.originPid = snap.originPid;
+    row.originIsThread = snap.originIsThread;
+    row.originAuthorName = snap.originAuthorName;
+    row.originAuthorAvatar = snap.originAuthorAvatar;
+    if (snap.originContent.length > 0) {
+      row.originContent = snap.originContent;
+    }
+    if (snap.coverUrl.length > 0 && row.coverUrl.length === 0) {
+      row.coverUrl = snap.coverUrl;
+      row.imageCount = snap.imageCount;
+    }
+    row.originAgreeCount = snap.originAgreeCount;
+    row.originHasAgree = snap.originHasAgree;
+    row.myAgreeCount = snap.myAgreeCount;
+    row.myHasAgree = snap.myHasAgree;
+    if (snap.forumName.length > 0 && row.forumName.length === 0) {
+      row.forumName = snap.forumName;
+    }
+    if (snap.forumAvatar.length > 0 && row.forumAvatar.length === 0) {
+      row.forumAvatar = snap.forumAvatar;
+    }
+    row.replyContextLoaded = true;
+    if (row.originIsThread && row.tid > 0 && row.originAgreeCount >= 0) {
+      threadLikeStore.syncFromServer(row.tid, row.originPid, row.forumId, row.originHasAgree, row.originAgreeCount);
+    } else if (!row.originIsThread && row.originAgreeCount >= 0) {
+      this.syncAgreeState(`origin:${row.key}`, row.originHasAgree, row.originAgreeCount);
+    }
+    if (row.myAgreeCount >= 0) {
+      this.syncAgreeState(`mine:${row.key}`, row.myHasAgree, row.myAgreeCount);
+    }
+  }
+
+  /**
+   * `userpost(is_thread=0)` 实测会返回非零 `forum_id` 但将 `forum_name` 置空；
+   * 这里按 `forumId` 去重走轻量 `getforumdetail` 一次补齐吧名与吧头像。
+   */
+  private async resolveForumsById(context: common.UIAbilityContext, request: number, owner: string): Promise<void> {
+    const fids: number[] = [];
+    const seen: Set<number> = new Set<number>();
+    for (const item of this.items) {
+      if (item.forumId <= 0 || seen.has(item.forumId)) { continue; }
+      if (item.forumName.length > 0 && item.forumAvatar.length > 0) { continue; }
+      seen.add(item.forumId);
+      fids.push(item.forumId);
+      if (fids.length >= 16) { break; }
+    }
+    if (fids.length === 0) { return; }
+    const device: TiebaDevice = await DeviceIdentity.ensure(context);
+    const session: TiebaSession = authSession.session();
+    let cursor: number = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < fids.length) {
+        if (this.disposed || request !== this.replyRequest || owner !== authSession.sessionKey()) { return; }
+        const fid: number = fids[cursor++];
+        try {
+          const res: DirectoryResponse = await this.api.fetchDirectory(device, session, 'forum', fid);
+          if (this.disposed || request !== this.replyRequest || owner !== authSession.sessionKey()) { return; }
+          if (!res.ok) { continue; }
+          const name: string = res.data.forum.name.trim();
+          const avatar: string = res.data.forum.avatar.trim();
+          if (name.length === 0 && avatar.length === 0) { continue; }
+          MyListVM.forumMetaById.set(fid, { name: name, avatar: avatar });
+          if (name.length > 0 && avatar.length > 0) {
+            putForumAvatar(name, avatar, fid);
+            warmLocalForumAvatar(context, name, avatar);
+          }
+          let touched: boolean = false;
+          for (const row of this.items) {
+            if (row.forumId !== fid) { continue; }
+            if (name.length > 0 && row.forumName.length === 0) {
+              row.forumName = name;
+              touched = true;
+            }
+            if (avatar.length > 0 && row.forumAvatar.length === 0) {
+              row.forumAvatar = avatar;
+              touched = true;
+            }
+          }
+          if (touched) {
+            this.refreshItems();
+          }
+        } catch {
+          // 单个吧失败不阻断其余条目
+        }
+      }
+    };
+    const workers: Promise<void>[] = [];
+    const poolSize: number = Math.min(3, fids.length);
+    for (let i: number = 0; i < poolSize; i++) {
+      workers.push(worker());
+    }
+    await Promise.all(workers);
+  }
+
+  /**
+   * 补齐回帖列表的「原回复/原帖作者、正文、赞」及「我的回复赞」：
+   * - 楼中楼回复通过 `fetchSubPostsBySpid` 反查父楼层与本条子回复；
+   * - 普通回帖通过 `fetchThreadDetail` 定位原帖作者与本条回帖（同帖并发去重）。
+   */
+  private async enrichReplyContexts(context: common.UIAbilityContext, request: number, owner: string): Promise<void> {
+    const targets: MyListItem[] = [];
+    for (const item of this.items) {
+      if (!item.replyContextLoaded && item.tid > 0 && item.pid > 0) {
+        targets.push(item);
+        if (targets.length >= 20) { break; }
+      }
+    }
+    if (targets.length === 0) { return; }
+    const device: TiebaDevice = await DeviceIdentity.ensure(context);
+    const session: TiebaSession = authSession.session();
+    const detailMemo: Map<string, Promise<ThreadDetail | undefined>> = new Map();
+    const loadDetail = (tid: number, targetPid: number): Promise<ThreadDetail | undefined> => {
+      const memoKey: string = `${tid}:${targetPid}`;
+      const existing: Promise<ThreadDetail | undefined> | undefined = detailMemo.get(memoKey);
+      if (existing !== undefined) { return existing; }
+      const pending: Promise<ThreadDetail | undefined> = this.api
+        .fetchThreadDetail(device, session, tid, 1, 15, ReplySortType.ASC, targetPid)
+        .then((res: ThreadDetailResponse): ThreadDetail | undefined => res.ok ? res.data : undefined)
+        .catch((): ThreadDetail | undefined => undefined);
+      detailMemo.set(memoKey, pending);
+      return pending;
+    };
+
+    const recordForum = (fid: number, name: string, avatar: string): void => {
+      if (fid <= 0 || (name.length === 0 && avatar.length === 0)) { return; }
+      const prev: ForumMetaCache | undefined = MyListVM.forumMetaById.get(fid);
+      const mergedName: string = name.length > 0 ? name : (prev?.name ?? '');
+      const mergedAvatar: string = avatar.length > 0 ? avatar : (prev?.avatar ?? '');
+      MyListVM.forumMetaById.set(fid, { name: mergedName, avatar: mergedAvatar });
+      if (mergedName.length > 0 && mergedAvatar.length > 0) {
+        putForumAvatar(mergedName, mergedAvatar, fid);
+        warmLocalForumAvatar(context, mergedName, mergedAvatar);
+      }
+    };
+
+    let cursor: number = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < targets.length) {
+        if (this.disposed || request !== this.replyRequest || owner !== authSession.sessionKey()) { return; }
+        const item: MyListItem = targets[cursor++];
+        try {
+          const snap: ReplyContextSnapshot = new ReplyContextSnapshot();
+          if (item.isComment) {
+            const subRes: SubPostResponse = await this.api.fetchSubPostsBySpid(device, session, item.tid, item.pid, 0, 20);
+            if (this.disposed || request !== this.replyRequest || owner !== authSession.sessionKey()) { return; }
+            if (subRes.ok) {
+              const page: SubPostPage = subRes.data;
+              snap.parentPid = page.parentPid;
+              snap.forumName = page.forumName;
+              snap.forumAvatar = page.forumAvatar;
+              const mine: SubPostItem | undefined = page.subPosts.find((s: SubPostItem): boolean => s.pid === item.pid);
+              if (mine !== undefined) {
+                snap.myAgreeCount = mine.agreeCount;
+                snap.myHasAgree = mine.isAgreed;
+              }
+              const parent: PostItem | undefined = page.parentPost;
+              if (parent !== undefined && parent.pid > 0 &&
+                (parent.author.displayName.length > 0 || parent.contents.length > 0)) {
+                snap.originIsThread = false;
+                snap.originPid = parent.pid;
+                snap.originAuthorName = parent.author.displayName;
+                snap.originAuthorAvatar = parent.author.portraitUrl;
+                snap.originContent = MyListVM.summarizePieces(parent.contents);
+                snap.originAgreeCount = parent.agreeCount;
+                snap.originHasAgree = parent.isAgreed;
+              }
+              if ((snap.originAuthorName.length === 0 || snap.forumName.length === 0) && page.parentPid > 0) {
+                const detail: ThreadDetail | undefined = await loadDetail(item.tid, page.parentPid);
+                if (this.disposed || request !== this.replyRequest || owner !== authSession.sessionKey()) { return; }
+                if (detail !== undefined) {
+                  if (snap.forumName.length === 0) { snap.forumName = detail.forumName; }
+                  if (snap.forumAvatar.length === 0) { snap.forumAvatar = detail.forumAvatar; }
+                  const matchedParent: PostItem | undefined = detail.posts.find((p: PostItem): boolean => p.pid === page.parentPid);
+                  if (matchedParent !== undefined) {
+                    snap.originIsThread = false;
+                    snap.originPid = matchedParent.pid;
+                    if (snap.originAuthorName.length === 0) { snap.originAuthorName = matchedParent.author.displayName; }
+                    if (snap.originAuthorAvatar.length === 0) { snap.originAuthorAvatar = matchedParent.author.portraitUrl; }
+                    if (snap.originContent.length === 0) { snap.originContent = MyListVM.summarizePieces(matchedParent.contents); }
+                    if (snap.originAgreeCount < 0) {
+                      snap.originAgreeCount = matchedParent.agreeCount;
+                      snap.originHasAgree = matchedParent.isAgreed;
+                    }
+                  } else if (snap.originAuthorName.length === 0) {
+                    snap.originIsThread = true;
+                    snap.originPid = detail.mainPostId;
+                    snap.originAuthorName = detail.author.displayName;
+                    snap.originAuthorAvatar = detail.author.portraitUrl;
+                    snap.originContent = MyListVM.stripReplyPrefix(detail.title);
+                    snap.originAgreeCount = detail.agreeCount;
+                    snap.originHasAgree = detail.isAgreed;
+                  }
+                }
+              }
+            }
+          } else {
+            const detail: ThreadDetail | undefined = await loadDetail(item.tid, item.pid);
+            if (this.disposed || request !== this.replyRequest || owner !== authSession.sessionKey()) { return; }
+            if (detail !== undefined) {
+              snap.originIsThread = true;
+              snap.originPid = detail.mainPostId;
+              snap.originAuthorName = detail.author.displayName;
+              snap.originAuthorAvatar = detail.author.portraitUrl;
+              snap.originAgreeCount = detail.agreeCount;
+              snap.originHasAgree = detail.isAgreed;
+              snap.forumName = detail.forumName;
+              snap.forumAvatar = detail.forumAvatar;
+              const cleanedTitle: string = MyListVM.stripReplyPrefix(detail.title);
+              snap.originContent = cleanedTitle;
+              const firstFloor: PostItem | undefined = detail.posts.find((p: PostItem): boolean => p.floor === 1);
+              if (firstFloor !== undefined) {
+                if (snap.originContent.length === 0) {
+                  snap.originContent = MyListVM.summarizePieces(firstFloor.contents);
+                }
+                let imgCount: number = 0;
+                for (const piece of firstFloor.contents) {
+                  if (piece.kind !== ContentKind.IMAGE) { continue; }
+                  const url: string = piece.imageUrl.length > 0 ? piece.imageUrl : piece.originImageUrl;
+                  if (url.length > 0) {
+                    if (snap.coverUrl.length === 0) { snap.coverUrl = url; }
+                    imgCount++;
+                  }
+                }
+                snap.imageCount = imgCount;
+              }
+              const myPost: PostItem | undefined = detail.posts.find((p: PostItem): boolean => p.pid === item.pid);
+              if (myPost !== undefined) {
+                snap.myAgreeCount = myPost.agreeCount;
+                snap.myHasAgree = myPost.isAgreed;
+              }
+            }
+          }
+          recordForum(item.forumId, snap.forumName, snap.forumAvatar);
+          MyListVM.replyContextCache.set(`${owner}:${item.key}`, snap);
+          this.applyReplySnapshot(item, snap);
+          if (snap.forumName.length > 0 || snap.forumAvatar.length > 0) {
+            for (const sibling of this.items) {
+              if (sibling.forumId === item.forumId && item.forumId > 0) {
+                if (snap.forumName.length > 0 && sibling.forumName.length === 0) { sibling.forumName = snap.forumName; }
+                if (snap.forumAvatar.length > 0 && sibling.forumAvatar.length === 0) { sibling.forumAvatar = snap.forumAvatar; }
+              }
+            }
+          }
+          this.refreshItems();
+        } catch {
+          // 单条补齐失败保留基础展示，不阻断其它条目
+        }
+      }
+    };
+    const workers: Promise<void>[] = [];
+    const poolSize: number = Math.min(3, targets.length);
+    for (let i: number = 0; i < poolSize; i++) {
+      workers.push(worker());
+    }
+    await Promise.all(workers);
+  }
 
   /** 正在重取的吧（图片加载失败自愈用，避免同一吧并发重取） */
   private retrying: Set<string> = new Set<string>();
@@ -752,13 +1239,18 @@ export class MyListVM {
 
   private static fromStored(list: StoredThread[]): MyListItem[] {
     const out: MyListItem[] = [];
+    const nowMs: number = Date.now();
     for (const it of list) {
       const row: MyListItem = new MyListItem();
       row.tid = it.tid;
       row.title = it.title.length > 0 ? it.title : `帖子 ${it.tid}`;
+      row.authorName = it.authorName;
       row.forumName = it.forumName;
       row.coverUrl = it.coverUrl;
       row.coverIsGif = it.coverIsGif;
+      row.imageCount = it.imageCount > 0 ? it.imageCount : (it.coverUrl.length > 0 ? 1 : 0);
+      row.replyCount = it.replyNum;
+      row.postedTime = formatFeedTime(it.createTimeMs, nowMs);
       row.isDeleted = it.isDeleted;
       row.meta = it.authorName.length > 0 ? `${it.authorName}  ${it.replyNum} 回复`
         : `${it.replyNum} 回复`;
@@ -769,6 +1261,7 @@ export class MyListVM {
 
   private static fromUserPosts(list: UserPostItem[], isThread: boolean): MyListItem[] {
     const out: MyListItem[] = [];
+    const nowMs: number = Date.now();
     for (const it of list) {
       const row: MyListItem = new MyListItem();
       row.tid = it.tid;
@@ -777,17 +1270,24 @@ export class MyListVM {
       row.pieces = it.pieces;
       row.isComment = !isThread && it.isComment;
       // 回复正文与来源帖标题分开，不把正文伪装成标题。
-      row.title = it.title;
+      row.title = isThread ? it.title : MyListVM.stripReplyPrefix(it.title);
+      row.originIsThread = !row.isComment;
+      row.originContent = row.title;
+      const trimmedSummary: string = it.threadSummary.trim();
+      row.threadSummary = trimmedSummary.length > 0 && trimmedSummary !== row.title.trim() ? trimmedSummary : '';
       row.content = it.content;
+      row.authorName = it.authorName;
       row.forumName = it.forumName;
-      if (isThread) {
-        row.forumId = it.forumId;
-        row.postedTime = formatFeedTime(it.createTimeMs, Date.now());
-        row.images = it.images;
-        row.originImages = it.originImages;
-        row.agreeCount = it.agreeNum;
-        row.replyCount = it.replyNum;
-        row.shareCount = it.shareNum;
+      row.forumId = it.forumId;
+      row.postedTime = formatFeedTime(it.createTimeMs, nowMs);
+      row.images = it.images;
+      row.originImages = it.originImages;
+      row.agreeCount = it.agreeNum;
+      row.replyCount = it.replyNum;
+      row.shareCount = it.shareNum;
+      if (!isThread && it.images.length > 0) {
+        row.coverUrl = it.images[0];
+        row.imageCount = it.images.length;
       }
       const parts: string[] = [];
       if (isThread && it.authorName.length > 0) {
@@ -796,7 +1296,7 @@ export class MyListVM {
       if (isThread && it.replyNum > 0) {
         parts.push(`${it.replyNum} 回复`);
       }
-      const timeText: string = formatFeedTime(it.createTimeMs, Date.now());
+      const timeText: string = row.postedTime;
       if (timeText.length > 0) {
         parts.push(timeText);
       }
@@ -806,4 +1306,26 @@ export class MyListVM {
     }
     return out;
   }
+}
+
+interface ForumMetaCache {
+  name: string;
+  avatar: string;
+}
+
+class ReplyContextSnapshot {
+  parentPid: number = 0;
+  originPid: number = 0;
+  originIsThread: boolean = true;
+  originAuthorName: string = '';
+  originAuthorAvatar: string = '';
+  originContent: string = '';
+  coverUrl: string = '';
+  imageCount: number = 0;
+  originAgreeCount: number = -1;
+  originHasAgree: boolean = false;
+  myAgreeCount: number = -1;
+  myHasAgree: boolean = false;
+  forumName: string = '';
+  forumAvatar: string = '';
 }

@@ -10,7 +10,7 @@ import { AppTheme } from '../theme/Theme';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { fontScaleStore, FontSizeScaleStore } from '../common/appearance/FontSizeScaleStore';
-import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
+import { FONT_SCALE_MAX_DISPLAY, fontSizeScaleOf } from '../common/appearance/FontSizeScale';
 import {
   DEFAULT_HOME_TOP_NAV_STYLE, HomeTopNavStyle, homeTopNavRowHeight, homeTopNavScrollTarget
 } from '../common/appearance/HomeTopNavStyle';
@@ -570,6 +570,7 @@ export struct HomeTopNav {
       Row({ space: 6 }) {
         Text(this.selectedChannel)
           .fontSize(26)
+          .maxFontScale(FONT_SCALE_MAX_DISPLAY)
           .fontWeight(FontWeight.Bold)
           .fontColor(AppTheme.TEXT_MAIN)
           .lineHeight(32)

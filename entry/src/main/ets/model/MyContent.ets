@@ -58,6 +58,8 @@ export class StoredThread {
   /** 封面图（media[0].small_pic），没有则空串 */
   coverUrl: string = '';
   coverIsGif: boolean = false;
+  /** 收藏条目包含的有效图片总数（用于缩略图 +N 角标） */
+  imageCount: number = 0;
   /** 已被删除/屏蔽（服务端 `is_deleted="1"`）→ 列表灰显并标"该帖子已被删除" */
   isDeleted: boolean = false;
 }
@@ -101,6 +103,15 @@ export class StoredThreadList {
     item.isDeleted = toDeleted(raw.is_deleted);
     const media = raw.media;
     if (media !== undefined && media.length > 0) {
+      let validImages: number = 0;
+      for (let i: number = 0; i < media.length; i++) {
+        const m: RawStoredMedia = media[i];
+        if (m !== undefined && m !== null &&
+          ((m.small_pic ?? '').length > 0 || (m.water_pic ?? '').length > 0 || (m.big_pic ?? '').length > 0)) {
+          validImages++;
+        }
+      }
+      item.imageCount = validImages;
       const small: string = media[0].small_pic ?? '';
       const big: string = media[0].big_pic ?? '';
       const water: string = media[0].water_pic ?? '';
@@ -178,6 +189,8 @@ export class UserPostItem {
   forumName: string = '';
   /** 主题帖才有标题；回复行的标题留空，界面改用正文 */
   title: string = '';
+  /** 原帖摘要（PostInfoList field 15），展开回帖时单独保留供上层原帖区展示 */
+  threadSummary: string = '';
   /** 正文摘要（content[].post_content[].text 拼起来，取前 80 字） */
   content: string = '';
   authorName: string = '';
@@ -222,10 +235,17 @@ export function expandUserReplies(groups: UserPostItem[]): UserPostItem[] {
       item.forumId = group.forumId;
       item.forumName = group.forumName;
       item.title = group.title;
+      item.threadSummary = group.threadSummary;
       item.content = reply.text;
       item.pieces = reply.pieces;
       item.createTimeMs = reply.createTimeMs;
       item.authorName = group.authorName;
+      item.authorPortrait = group.authorPortrait;
+      item.replyNum = group.replyNum;
+      item.agreeNum = group.agreeNum;
+      item.shareNum = group.shareNum;
+      item.images = group.images;
+      item.originImages = group.originImages;
       item.isComment = reply.isComment;
       if (item.tid > 0) {
         out.push(item);
@@ -399,7 +419,9 @@ function readPostInfo(bytes: Uint8Array): UserPostItem {
   }
   if (summaryPieces.length > 0) {
     item.pieces = summaryPieces;
-    item.content = summaryPieces.map((piece: ContentPiece): string => piece.text).join('');
+    const summaryText: string = summaryPieces.map((piece: ContentPiece): string => piece.text).join('');
+    item.content = summaryText;
+    item.threadSummary = summaryText;
   }
   return item;
 }

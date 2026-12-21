@@ -2,7 +2,10 @@ import { ContentKind, ContentPiece } from '../model/ThreadDetail';
 import { AppTheme } from '../theme/Theme';
 import { emojiSrc } from '../common/emoji/EmojiSrc';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
-import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
+import {
+  clampedFontScale, FONT_SCALE_MAX_TITLE, fontSizeScaleOf
+} from '../common/appearance/FontSizeScale';
+import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { HelpTag } from './HelpTag';
 
 /** 标签只占首行开头，不增加行高；后续行回到段落左边缘。 */
@@ -12,15 +15,18 @@ export struct TaggedThreadText {
   @Param labels: string[] = [];
   /** 吧内帖子所属的独立分区前缀（如「闲聊&求助」）；仅吧内卡片传入，展示为「分区 | 标题」。 */
   @Param prefix: string = '';
-  @Param textSize: number = 17;
-  @Param lineSize: number = 23;
+  @Param textSize: number = ThreadCardLayout.TITLE_SIZE;
+  @Param lineSize: number = ThreadCardLayout.TITLE_LINE;
   @Param weight: number | FontWeight = 600;
   @Param textColor: ResourceColor | undefined = undefined;
   @Param lines: number = 2;
   @Param fillPinned: boolean = true;
+  /** 0 表示不封顶（供正文/回答使用）；默认按内容标题上限封顶。 */
+  @Param maxScale: number = FONT_SCALE_MAX_TITLE;
 
   private fontRatio(): number {
-    return fontSizeScaleOf(fontScaleStore.pref, fontScaleStore.systemScale, fontScaleStore.customSize);
+    const raw: number = fontSizeScaleOf(fontScaleStore.pref, fontScaleStore.systemScale, fontScaleStore.customSize);
+    return clampedFontScale(raw, this.maxScale);
   }
 
   private tagHeight(): number { return Math.min(12, this.textSize * 0.8); }
@@ -46,7 +52,9 @@ export struct TaggedThreadText {
                 .verticalAlign(ImageSpanAlignment.CENTER).objectFit(ImageFit.Contain)
             } else { Span(piece.text) }
           }, (piece: ContentPiece, index: number) => `${index}:${piece.text}:${piece.emojiUrl}`)
-      }.fontSize(this.textSize).fontWeight(this.weight)
+      }.fontSize(this.textSize)
+        .maxFontScale(this.maxScale > 0 ? this.maxScale : 3.2)
+        .fontWeight(this.weight)
         .fontColor(this.textColor ?? AppTheme.TEXT_MAIN).lineHeight(`${this.lineSize}fp`)
         .textIndent(`${this.firstIndent()}vp`)
         .maxLines(this.lines).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')

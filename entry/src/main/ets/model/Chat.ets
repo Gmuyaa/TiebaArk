@@ -1020,3 +1020,167 @@ export function mergeChatMessages(existing: ChatMessage[], incoming: ChatMessage
   });
   return out;
 }
+
+/**
+ * 从会话 key 提取兜底的对端 uid 文本：
+ * - `p:<groupId>:<uid>` -> `<uid>`
+ * - `u:<uid>` -> `<uid>`
+ */
+function extractPeerUidFromKey(key: string): string {
+  if (key.startsWith('p:')) {
+    const lastSep: number = key.lastIndexOf(':');
+    if (lastSep > 2 && lastSep < key.length - 1) {
+      const candidate: string = key.slice(lastSep + 1);
+      if (/^\d+$/.test(candidate) && candidate !== '0') { return candidate; }
+    }
+    return '';
+  }
+  if (key.startsWith('u:')) {
+    const candidate: string = key.slice(2);
+    if (/^\d+$/.test(candidate) && candidate !== '0') { return candidate; }
+  }
+  return '';
+}
+
+/**
+ * 收集一条私信会话在本地可能出现的所有删除标记键：
+ * 同一位对端可能以 `p:<组id>:<uid>`、`u:<uid>` 或原始 `groupId` 出现，
+ * 删除与校验都统一展开成同一组键，防止 `getContacts` 与 WS 同步用不同键把会话重建回来。
+ */
+export function removedKeysForGroup(groupIdText: string, rawGroupId: bigint,
+  peerUid: bigint, peerUidText: string): string[] {
+  const out: string[] = [];
+  const pushUnique = (key: string): void => {
+    if (key.length > 0 && out.indexOf(key) < 0) { out.push(key); }
+  };
+  pushUnique(groupIdText);
+  let resolvedUidText: string = peerUidText.trim();
+  if (resolvedUidText.length === 0 && peerUid > BigInt(0)) {
+    resolvedUidText = peerUid.toString();
+  }
+  if (resolvedUidText.length === 0) {
+    resolvedUidText = extractPeerUidFromKey(groupIdText);
+  }
+  if (resolvedUidText.length > 0 && resolvedUidText !== '0') {
+    pushUnique(`uid:${resolvedUidText}`);
+    pushUnique(`u:${resolvedUidText}`);
+    if (rawGroupId > BigInt(0)) {
+      pushUnique(peerThreadKey(rawGroupId.toString(), resolvedUidText));
+    }
+  }
+  return out;
+}
+
+/**
+ * 解析本地删除水位：兼容旧版无水位的 `removed_groups`（记作 0，表示不因历史拉取复活），
+ * 以及新版 `removed_watermarks`（`key=msgId`，保留同键较大水位）。
+ */
+export function parseChatRemovedWatermarks(legacyRemovedRaw: string,
+  watermarksRaw: string): Map<string, bigint> {
+  const out: Map<string, bigint> = new Map<string, bigint>();
+  if (legacyRemovedRaw.length > 0) {
+    const legacyKeys: string[] = legacyRemovedRaw.split('\n');
+    for (let i = 0; i < legacyKeys.length; i++) {
+      const key: string = legacyKeys[i].trim();
+      if (key.length > 0 && !out.has(key)) {
+        out.set(key, BigInt(0));
+      }
+    }
+  }
+  if (watermarksRaw.length > 0) {
+    const lines: string[] = watermarksRaw.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const line: string = lines[i];
+      const sep: number = line.lastIndexOf('=');
+      if (sep <= 0 || sep >= line.length - 1) { continue; }
+      const key: string = line.slice(0, sep);
+      const rawValue: string = line.slice(sep + 1).trim();
+      if (key.length === 0 || !/^\d+$/.test(rawValue)) { continue; }
+      try {
+        const value: bigint = BigInt(rawValue);
+        const prev: bigint | undefined = out.get(key);
+        if (prev === undefined || value > prev) {
+          out.set(key, value);
+        }
+      } catch (_) { /* 跳过损坏条目 */ }
+    }
+  }
+  return out;
+}
+
+/** 序列化删除水位为 `key=msgId` 行数组。 */
+export function serializeChatRemovedWatermarks(watermarks: Map<string, bigint>): string[] {
+  const lines: string[] = [];
+  watermarks.forEach((value: bigint, key: string): void => {
+    if (key.length > 0) {
+      const normalized: bigint = value > BigInt(0) ? value : BigInt(0);
+      lines.push(`${key}=${normalized.toString()}`);
+    }
+  });
+  return lines;
+}
+
+/** 查找候选键集合对应的最大删除水位；全部未删除时返回 undefined。 */
+export function removedWatermarkOf(watermarks: Map<string, bigint>, keys: string[]): bigint | undefined {
+  let found: bigint | undefined = undefined;
+  for (let i = 0; i < keys.length; i++) {
+    const wm: bigint | undefined = watermarks.get(keys[i]);
+    if (wm === undefined) { continue; }
+    if (found === undefined || wm > found) {
+      found = wm;
+    }
+  }
+  return found;
+}
+
+/**
+ * 磁盘恢复 / 握手种子是否应被本地删除记录抑制：
+ * - 未删除 -> 不抑制；
+ * - 水位为 0（旧版无水位或删除时无 msgId）-> 抑制；
+ * - 已知水位 > 0 -> 只要会话最新 msgId 未超过删除水位就保持隐藏。
+ */
+export function isRemovedGroupSuppressed(watermarks: Map<string, bigint>, keys: string[],
+  lastMsgId: bigint): boolean {
+  const wm: bigint | undefined = removedWatermarkOf(watermarks, keys);
+  if (wm === undefined) { return false; }
+  if (wm <= BigInt(0)) { return true; }
+  return lastMsgId <= wm;
+}
+
+/**
+ * web `getContacts` 的兜底建组是否应被本地删除记录抑制：
+ * - 未删除 -> 不抑制；
+ * - 水位为 0 或 `contactLastMsgId <= wm` -> 抑制；
+ * - 即使 `contactLastMsgId > wm`，若未读数为 0 也不凭 contacts 复活（避免已读回执误复活，交给 WS 真消息判断）。
+ */
+export function isRemovedContactSuppressed(watermarks: Map<string, bigint>, uid: bigint,
+  contactLastMsgId: bigint, effectiveUnread: number): boolean {
+  if (uid <= BigInt(0)) { return false; }
+  const uidText: string = uid.toString();
+  const wm: bigint | undefined = removedWatermarkOf(watermarks, [`uid:${uidText}`, `u:${uidText}`]);
+  if (wm === undefined) { return false; }
+  if (wm <= BigInt(0)) { return true; }
+  if (contactLastMsgId <= wm) { return true; }
+  return effectiveUnread <= 0;
+}
+
+/**
+ * WS 同步回包（`groupMsg` / `userMsg`）里的单条消息是否应被本地删除记录抑制：
+ * - 未删除 -> 不抑制；
+ * - 已读回执（`msgType=22`）永不复活已删除会话；
+ * - 水位为 0 -> 仅允许实时推送（`fromPush=true`）复活，下拉刷新/重启的历史拉取一律抑制；
+ * - 水位 > 0 -> `msgId <= wm` 的历史消息一律抑制，严格大于删除水位的新消息才放行并复活会话。
+ */
+export function isRemovedMessageSuppressed(watermarks: Map<string, bigint>, keys: string[],
+  msgId: bigint, msgType: number, fromPush: boolean, alreadyActive: boolean): boolean {
+  const wm: bigint | undefined = removedWatermarkOf(watermarks, keys);
+  if (wm === undefined) { return false; }
+  if (msgType === MSG_TYPE_READED) {
+    if (!alreadyActive) { return true; }
+    return wm > BigInt(0) && msgId <= wm;
+  }
+  if (wm <= BigInt(0)) {
+    return !fromPush;
+  }
+  return msgId <= wm;
+}

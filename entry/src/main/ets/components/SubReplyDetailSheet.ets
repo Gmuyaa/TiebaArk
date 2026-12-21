@@ -18,6 +18,7 @@ import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
 import { ForumLinearBlurParams, resolveLinearTopBarBlur } from '../common/appearance/TopBarBlurStyleBuilder';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { UiLayout } from '../common/appearance/UiLayout';
+import { FONT_SCALE_MAX_CHROME, FONT_SCALE_MAX_ICON } from '../common/appearance/FontSizeScale';
 
 /** 与详情页底部评论工具栏同高（46vp） */
 const PILL_HEIGHT: number = 46;
@@ -226,6 +227,7 @@ export struct SubReplyDetailSheet {
       Row({ space: 12 }) {
         Text(this.sheetTitle())
           .fontSize(UiLayout.HEADER_TITLE)
+          .maxFontScale(FONT_SCALE_MAX_CHROME)
           .fontWeight(600)
           .lineHeight('21fp')
           .fontFeature('"tnum" 1')
@@ -347,6 +349,7 @@ export struct SubReplyDetailSheet {
     Row({ space: 8 }) {
       SymbolGlyph($r('sys.symbol.pencil_line'))
         .fontSize(23)
+        .maxFontScale(FONT_SCALE_MAX_ICON)
         .fontColor([DetailTheme.TEXT_MAIN])
 
       Text(this.replyLabel())
@@ -380,6 +383,7 @@ export struct SubReplyDetailSheet {
 
       Text(this.sheetTitle())
         .fontSize(UiLayout.HEADER_TITLE)
+        .maxFontScale(FONT_SCALE_MAX_CHROME)
         .fontWeight(600)
         .lineHeight('21fp')
         .fontFeature('"tnum" 1')

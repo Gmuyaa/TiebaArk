@@ -3,6 +3,7 @@ import { haptics } from '../common/appearance/Haptics';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
 import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
 import { UiLayout } from '../common/appearance/UiLayout';
+import { FONT_SCALE_MAX_CHROME } from '../common/appearance/FontSizeScale';
 import { PageState, ListFooter } from '../components/PageState';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
 import { FollowButton } from '../components/FollowButton';
@@ -397,6 +398,7 @@ export struct UserPage {
         GlassBackButton({ onTap: (): void => { NavigationService.back(); } })
         Text('个人主页')
           .fontSize(UiLayout.HEADER_TITLE)
+          .maxFontScale(FONT_SCALE_MAX_CHROME)
           .fontWeight(600)
           .fontColor(AppTheme.TEXT_MAIN)
           .maxLines(1)

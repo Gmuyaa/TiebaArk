@@ -3,7 +3,9 @@ import { motionConfig } from '../common/appearance/MotionPolicy';
 import { AppTheme } from '../theme/Theme';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
-import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
+import {
+  clampedFontScale, FONT_SCALE_MAX_CHROME, FONT_SCALE_MAX_ICON, fontSizeScaleOf
+} from '../common/appearance/FontSizeScale';
 import { homeFollowTabStore } from '../common/appearance/HomeFollowTabStore';
 
 const ALL_CHANNEL_LABELS: string[] = ['关注', '推荐', '热榜'];
@@ -27,8 +29,8 @@ export struct HomeChannelPills {
   @Local thirdWidth: number = 56;
 
   private channelWidth(index: number): number {
-    const scale: number = fontSizeScaleOf(fontScaleStore.pref,
-      fontScaleStore.systemScale, fontScaleStore.customSize);
+    const scale: number = clampedFontScale(fontSizeScaleOf(fontScaleStore.pref,
+      fontScaleStore.systemScale, fontScaleStore.customSize), FONT_SCALE_MAX_CHROME);
     const minimum: number = CHANNEL_PADDING * 2 + 32 * Math.max(1, scale);
     if (index === 0) { return Math.max(this.firstWidth, minimum); }
     if (index === 1) { return Math.max(this.secondWidth, minimum); }
@@ -87,7 +89,7 @@ export struct HomeChannelPills {
             Row() {
               Text(label)
                 .fontSize(16)
-                .maxFontScale(2)
+                .maxFontScale(FONT_SCALE_MAX_CHROME)
                 .fontWeight(this.selectedChannel === label ? FontWeight.Medium : FontWeight.Normal)
                 .fontColor(this.selectedChannel === label ? AppTheme.ACCENT : AppTheme.TAB_UNDERLINE_TEXT)
                 .padding({ left: CHANNEL_PADDING, right: CHANNEL_PADDING })
@@ -111,6 +113,7 @@ export struct HomeChannelPills {
       Row() {
         SymbolGlyph($r('sys.symbol.magnifyingglass'))
           .fontSize(23)
+          .maxFontScale(FONT_SCALE_MAX_ICON)
           .fontColor([AppTheme.TAB_UNDERLINE_TEXT])
       }
       .width(HIT_H)

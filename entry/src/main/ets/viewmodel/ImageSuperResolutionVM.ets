@@ -163,6 +163,40 @@ export class ImageSuperResolutionSession {
   }
 
   /**
+   * 单页从高清升级到原图时，原地迁移该页持有的 `PageSuperResolutionState` 引用到新 URL：
+   * 既避免 `LazyForEach` 重建页面导致闪黑，也让原图解码后能按真实尺寸重新判定超分资格。
+   */
+  rebindKey(oldKey: string, newKey: string): PageSuperResolutionState {
+    if (oldKey === newKey || newKey.length === 0) {
+      return this.stateFor(newKey.length > 0 ? newKey : oldKey);
+    }
+    const existingNew: PageSuperResolutionState | undefined = this.states.get(newKey);
+    const oldState: PageSuperResolutionState | undefined = this.states.get(oldKey);
+    if (oldState === undefined) {
+      return existingNew !== undefined ? existingNew : this.stateFor(newKey);
+    }
+    const job: SrJob | null = this.currentJob;
+    if (job !== null && job.key === oldKey) {
+      this.cancelJob(job, 'origin upgraded');
+    }
+    this.dropResult(oldKey);
+    this.states.delete(oldKey);
+    const oldIdx: number = this.order.indexOf(oldKey);
+    if (oldIdx >= 0) {
+      this.order.splice(oldIdx, 1);
+    }
+    if (existingNew !== undefined && existingNew !== oldState) {
+      this.dropResult(newKey);
+    }
+    oldState.key = newKey;
+    oldState.status = this.deviceSupported ? SrStatus.OFF : SrStatus.UNAVAILABLE;
+    oldState.reason = this.deviceSupported ? '' : srFailureText(SrFailure.DEVICE_UNSUPPORTED, '');
+    this.states.set(newKey, oldState);
+    this.touch(newKey);
+    return oldState;
+  }
+
+  /**
    * 页面报告“这张图解码出来的真实尺寸”（`Image.onComplete`）。只用来做**尺寸/内存**层面的提前
    * 灰显：尺寸不合规的图在点击前就说明原因。不假设帧数，因此不会在这里判“动图”。
    */

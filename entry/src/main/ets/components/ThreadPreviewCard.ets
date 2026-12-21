@@ -10,7 +10,9 @@ import { PaperLayout } from '../common/appearance/VisualTheme';
 import { ContentKind, ContentPiece } from '../model/ThreadDetail';
 import { emojiSrc } from '../common/emoji/EmojiSrc';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
-import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
+import {
+  clampedFontScale, FONT_SCALE_MAX_META, FONT_SCALE_MAX_TITLE, fontSizeScaleOf
+} from '../common/appearance/FontSizeScale';
 import { HighlightSegment, splitHighlightSegments } from '../utils/SearchFormat';
 import { ThreadPreviewImages } from './ThreadPreviewImages';
 import { ForumAvatarImage, forumAvatarRadius } from './ForumAvatarImage';
@@ -29,6 +31,25 @@ interface HighlightRichPiece {
   emojiUrl: string;
   text: string;
   matched: boolean;
+}
+
+let cachedEmptyCardEffect: VisualEffect | undefined = undefined;
+const cachedLitCardEffects: Map<number, VisualEffect> = new Map<number, VisualEffect>();
+
+function sharedCardVisualEffect(litType: hdsEffect.PointLightIlluminatedType, ambientOn: boolean): VisualEffect {
+  if (litType !== hdsEffect.PointLightIlluminatedType.NONE && ambientOn) {
+    const key: number = litType as number;
+    let effect: VisualEffect | undefined = cachedLitCardEffects.get(key);
+    if (effect === undefined) {
+      effect = new hdsEffect.HdsEffectBuilder().pointLight({ illuminatedType: litType }).buildEffect();
+      cachedLitCardEffects.set(key, effect);
+    }
+    return effect;
+  }
+  if (cachedEmptyCardEffect === undefined) {
+    cachedEmptyCardEffect = new hdsEffect.HdsEffectBuilder().buildEffect();
+  }
+  return cachedEmptyCardEffect;
 }
 
 /** 标准帖子卡：页面传入展示值与动作，组件不发请求、不执行导航。 */
@@ -100,14 +121,15 @@ export struct ThreadPreviewCard {
   }
 
   private cardVisualEffect(): VisualEffect {
-    if (this.litType !== hdsEffect.PointLightIlluminatedType.NONE && materialAdapter.ambientLightEnabled()) {
-      return new hdsEffect.HdsEffectBuilder().pointLight({ illuminatedType: this.litType }).buildEffect();
-    }
-    return new hdsEffect.HdsEffectBuilder().buildEffect();
+    return sharedCardVisualEffect(this.litType, materialAdapter.ambientLightEnabled());
   }
 
-  /** 复用正文解析器识别列表摘要里的官方表情编码。 */
-  private summaryPieces(): ContentPiece[] {
+  /** 复用正文解析器识别列表摘要里的官方表情编码，并用 `@Computed` 缓存结果避免每次渲染重复跑正则。 */
+  @Computed
+  get cachedSummaryPieces(): ContentPiece[] {
+    if (this.summary.length === 0) {
+      return [];
+    }
     return ContentPiece.listFromRaw([{ type: 0, text: this.summary }]);
   }
 
@@ -228,14 +250,18 @@ export struct ThreadPreviewCard {
     return fontSizeScaleOf(fontScaleStore.pref, fontScaleStore.systemScale, fontScaleStore.customSize);
   }
 
+  private titleFontRatio(): number {
+    return clampedFontScale(this.fontRatio(), FONT_SCALE_MAX_TITLE);
+  }
+
   private titleSize(): number {
     if (this.isNarrowCard()) { return 14.5; }
-    return visualThemeStore.isPaper ? PaperLayout.CARD_TITLE_SIZE : ThreadCardLayout.TITLE_SIZE;
+    return ThreadCardLayout.TITLE_SIZE;
   }
 
   private titleLine(): number {
     if (this.isNarrowCard()) { return 20; }
-    return visualThemeStore.isPaper ? PaperLayout.CARD_TITLE_LINE : ThreadCardLayout.TITLE_LINE;
+    return ThreadCardLayout.TITLE_LINE;
   }
 
   private summarySize(): number {
@@ -297,9 +323,9 @@ export struct ThreadPreviewCard {
           } else {
             // SDK没有裸横向三点符号，复用官方圆点组合，避免文字字体的基线偏移。
             Row() {
-              ForEach([0, 1, 2], (_index: number) => {
-                SymbolGlyph($r('sys.symbol.dot')).fontSize(8).maxFontScale(1).fontColor([AppTheme.TEXT_MUTED])
-              })
+              SymbolGlyph($r('sys.symbol.dot')).fontSize(8).maxFontScale(1).fontColor([AppTheme.TEXT_MUTED])
+              SymbolGlyph($r('sys.symbol.dot')).fontSize(8).maxFontScale(1).fontColor([AppTheme.TEXT_MUTED])
+              SymbolGlyph($r('sys.symbol.dot')).fontSize(8).maxFontScale(1).fontColor([AppTheme.TEXT_MUTED])
             }.width(32).height(24).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
               .responseRegion({ x: -8, y: -12, width: 48, height: 48 })
               .id('thread-card-more').accessibilityGroup(true).accessibilityText('更多').bindMenu(this.menu, {
@@ -330,7 +356,7 @@ export struct ThreadPreviewCard {
             ? (this.forumName.length > 0 ? (this.forumName.endsWith('吧') ? this.forumName : `${this.forumName}吧`) : '贴吧')
             : (this.authorName.length > 0 ? this.authorName : '贴吧用户'))
             .fontSize(this.isNarrowCard() ? 11.5 : ThreadCardLayout.AUTHOR_SIZE).fontWeight(FontWeight.Medium)
-            .maxFontScale(1.15)
+            .maxFontScale(FONT_SCALE_MAX_META)
             .lineHeight(this.isNarrowCard() ? '15fp' : '17fp')
             .fontColor(AppTheme.TEXT_MAIN)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -373,7 +399,7 @@ export struct ThreadPreviewCard {
                 avatarSize: 13, radius: 6.5 })
                 .id('thread-card-forum-avatar').flexShrink(0)
               Text(this.forumName.endsWith('吧') ? this.forumName : `${this.forumName}吧`)
-                .fontSize(10.5).maxFontScale(1.15).fontWeight(FontWeight.Medium)
+                .fontSize(10.5).maxFontScale(FONT_SCALE_MAX_META).fontWeight(FontWeight.Medium)
                 .fontColor(visualThemeStore.isPaper ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 .constraintSize({ maxWidth: '100%' })
@@ -391,7 +417,7 @@ export struct ThreadPreviewCard {
         } else if (this.postedTime.length > 0) {
           Text(this.postedTime)
             .fontSize(ThreadCardLayout.META_SIZE)
-            .maxFontScale(1.15)
+            .maxFontScale(FONT_SCALE_MAX_META)
             .lineHeight('15fp')
             .fontFeature('"tnum" 1')
             .fontColor(AppTheme.TEXT_MUTED)
@@ -417,7 +443,7 @@ export struct ThreadPreviewCard {
           .id('thread-card-forum-avatar').flexShrink(0)
         Text(this.forumName.endsWith('吧') ? this.forumName : `${this.forumName}吧`)
           .fontSize(this.isNarrowCard() ? 11 : 12).fontWeight(FontWeight.Medium)
-          .maxFontScale(1.15)
+          .maxFontScale(FONT_SCALE_MAX_META)
           .fontColor(visualThemeStore.isPaper ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ maxWidth: '72%' })
@@ -459,11 +485,11 @@ export struct ThreadPreviewCard {
                 }, (seg: HighlightRichPiece, index: number) => `hl-t-${index}-${seg.matched ? 1 : 0}-${seg.emojiUrl}-${seg.text}`)
             }
             .fontSize(this.titleSize())
-            .maxFontScale(1.15)
-            .fontWeight(visualThemeStore.isPaper ? FontWeight.Bold : 600)
+            .maxFontScale(FONT_SCALE_MAX_TITLE)
+            .fontWeight(600)
             .fontColor(AppTheme.TEXT_MAIN)
             .lineHeight(`${this.titleLine()}fp`)
-            .textIndent(this.replyBadge ? `${36 * this.fontRatio()}vp` : '0vp')
+            .textIndent(this.replyBadge ? `${36 * this.titleFontRatio()}vp` : '0vp')
             .maxLines(this.isNarrowCard() ? 2 : (visualThemeStore.isPaper ? 3 : 2))
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
@@ -473,14 +499,14 @@ export struct ThreadPreviewCard {
               Row() {
                 Text('回复')
                   .fontSize(10.5)
-                  .maxFontScale(1.15)
+                  .maxFontScale(FONT_SCALE_MAX_META)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(AppTheme.ACCENT_DARK)
                   .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                   .borderRadius(6)
                   .backgroundColor(AppTheme.ACCENT_LIGHT)
               }
-              .height(this.titleLine() * this.fontRatio())
+              .height(this.titleLine() * this.titleFontRatio())
               .alignItems(VerticalAlign.Center)
               .hitTestBehavior(HitTestMode.None)
               .accessibilityLevel('no')
@@ -493,7 +519,8 @@ export struct ThreadPreviewCard {
             textColor: AppTheme.TEXT_MAIN,
             textSize: this.titleSize(),
             lineSize: this.titleLine(),
-            weight: visualThemeStore.isPaper ? FontWeight.Bold : 600,
+            weight: 600,
+            maxScale: FONT_SCALE_MAX_TITLE,
             lines: this.isNarrowCard() ? 2 : (visualThemeStore.isPaper ? 3 : 2) })
         }
       }
@@ -514,10 +541,9 @@ export struct ThreadPreviewCard {
               }, (seg: HighlightRichPiece, index: number) => `hl-s-${index}-${seg.matched ? 1 : 0}-${seg.emojiUrl}-${seg.text}`)
           }
           .fontSize(this.summarySize())
-          .maxFontScale(1.15)
           .fontColor(this.hasPrimaryTitle() ? AppTheme.TEXT_SUB : AppTheme.TEXT_MAIN)
           .fontWeight(FontWeight.Normal)
-          .lineHeight(this.summaryLine())
+          .lineHeight(`${this.summaryLine()}fp`)
           .maxLines(this.summaryMaxLines())
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
@@ -530,16 +556,15 @@ export struct ThreadPreviewCard {
                 onActivate: (piece: ContentPiece): void => { this.onActivateContent(piece); } })
             } else {
               // 仅返回摘要字符串的接口仍需解析官方表情；渲染与正文使用同一组件。
-              PostContentInline({ pieces: this.summaryPieces(), emojiSize: this.isNarrowCard() ? 16 : 20,
+              PostContentInline({ pieces: this.cachedSummaryPieces, emojiSize: this.isNarrowCard() ? 16 : 20,
                 textColor: this.hasPrimaryTitle() ? AppTheme.TEXT_SUB : AppTheme.TEXT_MAIN,
                 accentColor: AppTheme.ACCENT_DARK,
                 onActivate: (piece: ContentPiece): void => { this.onActivateContent(piece); } })
             }
           }.fontSize(this.summarySize())
-            .maxFontScale(1.15)
             .fontColor(this.hasPrimaryTitle() ? AppTheme.TEXT_SUB : AppTheme.TEXT_MAIN)
             .fontWeight(FontWeight.Normal)
-            .lineHeight(this.summaryLine())
+            .lineHeight(`${this.summaryLine()}fp`)
             .maxLines(this.summaryMaxLines())
             .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         }
@@ -742,7 +767,7 @@ export struct ThreadPreviewCard {
                 avatarSize: 14, radius: 7 })
                 .id('thread-card-narrow-forum-avatar').flexShrink(0)
               Text(this.forumName.endsWith('吧') ? this.forumName : `${this.forumName}吧`)
-                .fontSize(10.5).maxFontScale(1.15).fontWeight(FontWeight.Medium)
+                .fontSize(10.5).maxFontScale(FONT_SCALE_MAX_META).fontWeight(FontWeight.Medium)
                 .fontColor(visualThemeStore.isPaper ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 .id('thread-card-narrow-forum-name')
@@ -761,7 +786,7 @@ export struct ThreadPreviewCard {
               AvatarComponent({ url: this.authorAvatar, avatarSize: 14, fallbackName: this.authorName })
                 .id('thread-card-narrow-author-avatar').flexShrink(0)
               Text(this.authorName)
-                .fontSize(10.5).maxFontScale(1.15).fontWeight(FontWeight.Medium)
+                .fontSize(10.5).maxFontScale(FONT_SCALE_MAX_META).fontWeight(FontWeight.Medium)
                 .fontColor(visualThemeStore.isPaper ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 .id('thread-card-narrow-author-name')

@@ -113,7 +113,7 @@ export struct SubReplyPreviewItem {
       }
     }
     .fontSize(SUB_REPLY_BODY_SIZE)
-    .lineHeight(SUB_REPLY_PREVIEW_LINE_HEIGHT)
+    .lineHeight(`${SUB_REPLY_PREVIEW_LINE_HEIGHT}fp`)
     .width('100%')
   }
 }

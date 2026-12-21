@@ -116,8 +116,7 @@ import {
 } from '../components/SettingsAboutPanes';
 import { GITHUB_ISSUES_URL, GITHUB_REPO_URL, SupportGroup, ThirdPartyLibrary } from '../model/AboutInfo';
 import {
-  SettingsAppearanceStage, SettingsFontSizeSheet, SettingsInlineFontSizeCard,
-  SettingsLayoutStage, SettingsStickyStageHost, SettingsVoiceStylePreview
+  SettingsFontSizeSheet, SettingsInlineFontSizeCard, SettingsVoiceStylePreview
 } from '../components/SettingsPreviewPanes';
 import { SettingsThemeEntryRow, ThemeGalleryPane } from '../components/ThemeGalleryPane';
 import { SettingsAccountCard } from '../components/SettingsAccountCard';
@@ -179,7 +178,6 @@ struct SettingsPage {
   get searchResults(): SettingsSearchItem[] {
     return searchSettingsItems(this.searchQuery);
   }
-  @Local layoutPreviewScene: number = 0;
   @Local avatarVm: AvatarEditVM = new AvatarEditVM();
   @Local privacyVm: PrivacySettingsVM = new PrivacySettingsVM();
   @Local messageVm: MessageSettingsVM = new MessageSettingsVM();
@@ -336,8 +334,6 @@ struct SettingsPage {
       homeFollowTabVisible: homeFollowTabStore.visible,
       forumRefreshVisible: this.smartReach.forumRefreshVisible,
       followRecentVisible: followLayoutStore.showRecentForums,
-      imageMenuSmartReach: this.smartReach.imageMenuEnabled,
-      imageMenuLongPress: this.smartReach.imageMenuLongPress,
       forumSortSmartReach: this.smartReach.forumSortEnabled,
       forumTitlePillEnabled: this.smartReach.forumTitlePillEnabled,
       motionEnabled: !motionStore.isOff(),
@@ -479,13 +475,8 @@ struct SettingsPage {
     );
   }
 
-  private hasStickyStage(): boolean {
-    return this.pane === SettingsPane.APPEARANCE
-      || this.pane === SettingsPane.NAVIGATION_LAYOUT;
-  }
-
   private topBarBlurRadius(): number {
-    return this.hasStickyStage() ? 0 : this.topBarBlur().radius;
+    return this.topBarBlur().radius;
   }
 
   private topBarBlurStops(): FractionStop[] {
@@ -604,7 +595,6 @@ struct SettingsPage {
       case SettingsPane.SIGN_SETTINGS:
       case SettingsPane.SPLASH_STYLE:
       case SettingsPane.GIF_AUTOPLAY:
-      case SettingsPane.IMAGE_MENU:
         return true;
       default:
         return false;
@@ -653,9 +643,6 @@ struct SettingsPage {
     }
     if (pane === SettingsPane.FORUM_LEVEL) {
       return buildOptions(['简约', '经典'], forumLevelStore.style, 'forum_level');
-    }
-    if (pane === SettingsPane.IMAGE_MENU) {
-      return buildOptions(['底部常驻', '长按呼出'], this.smartReach.imageMenuLongPress ? 1 : 0, 'image_menu');
     }
     if (pane === SettingsPane.FORUM_DEFAULT_TAB) {
       return buildOptions(['热门', '最新'], forumDefaultTabStore.value, 'forum_default_tab');
@@ -800,12 +787,6 @@ struct SettingsPage {
       void this.applyAccountPrivacy(field, nextValue);
       return;
     }
-    if (pane === SettingsPane.IMAGE_MENU) {
-      if (index !== 0 && index !== 1) { return; }
-      this.smartReach.setImageMenuLongPress(index === 1, this.getUIContext().getHostContext() as common.UIAbilityContext)
-        .catch((error: Error): void => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
-      this.closePopup(); return;
-    }
     if (pane === SettingsPane.FORUM_DEFAULT_TAB) {
       if (index !== 0 && index !== 1) { return; }
       void forumDefaultTabStore.setValue(index as ForumDefaultTab,
@@ -816,21 +797,18 @@ struct SettingsPage {
     let openFontSheet: boolean = false;
     if (pane === SettingsPane.FEED_CARD_STYLE) {
       if (index < 0 || index >= ALL_FEED_CARD_STYLES.length) { return; }
-      this.layoutPreviewScene = 0;
       void feedCardStyleStore.setStyle(ALL_FEED_CARD_STYLES[index] ?? FeedCardStyle.GROUPED_CARD,
         this.getUIContext().getHostContext() as common.UIAbilityContext);
       this.closePopup(); return;
     }
     if (pane === SettingsPane.SM_WIDE_COLUMNS) {
       if (index < 0 || index >= ALL_SM_WIDE_COLUMNS.length) { return; }
-      this.layoutPreviewScene = 0;
       void smWideColumnsStore.setColumns(ALL_SM_WIDE_COLUMNS[index] ?? SM_WIDE_COLUMNS_DUAL,
         this.getUIContext().getHostContext() as common.UIAbilityContext);
       this.closePopup(); return;
     }
     if (pane === SettingsPane.THREAD_DETAIL_STYLE) {
       if (index < 0 || index >= ALL_THREAD_DETAIL_STYLES.length) { return; }
-      this.layoutPreviewScene = 2;
       void threadDetailStyleStore.setStyle(ALL_THREAD_DETAIL_STYLES[index] ?? ThreadDetailStyle.CARD,
         this.getUIContext().getHostContext() as common.UIAbilityContext);
       this.closePopup(); return;
@@ -839,11 +817,9 @@ struct SettingsPage {
       this.pickMaterialMode(ALL_MODES[index]);
     } else if (pane === SettingsPane.ACTION_BAR
       && index >= 0 && index < ALL_ACTION_BAR_STYLES.length) {
-      this.layoutPreviewScene = 2;
       this.pickActionBarStyle(ALL_ACTION_BAR_STYLES[index]);
     } else if (pane === SettingsPane.TOP_NAV
       && index >= 0 && index < ALL_HOME_TOP_NAV_OPTIONS.length) {
-      this.layoutPreviewScene = 0;
       this.pickTopNavStyle(ALL_HOME_TOP_NAV_OPTIONS[index].value);
     } else if (pane === SettingsPane.DARK_MODE
       && index >= 0 && index < ALL_THEME_MODE_PREFS.length) {
@@ -906,24 +882,20 @@ struct SettingsPage {
       return;
     }
     if (entry.action === 'forum_title_pill') {
-      this.layoutPreviewScene = 1;
       this.smartReach.setForumTitlePillEnabled(checked, context)
         .catch((error: Error): void => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
       return;
     }
     if (entry.action === 'home_compose_visible') {
-      this.layoutPreviewScene = 0;
       this.smartReach.setHomeComposeVisible(checked, context)
         .catch((error: Error): void => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
       return;
     }
     if (entry.action === 'home_follow_tab_visible') {
-      this.layoutPreviewScene = 0;
       void homeFollowTabStore.setVisible(checked, context);
       return;
     }
     if (entry.action === 'forum_refresh_visible') {
-      this.layoutPreviewScene = 1;
       this.smartReach.setForumRefreshVisible(checked, context)
         .catch((error: Error): void => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
       return;
@@ -934,11 +906,6 @@ struct SettingsPage {
     }
     if (entry.action === 'forum_sort_smart_reach') {
       this.smartReach.setForumSortEnabled(checked, context)
-        .catch((error: Error): void => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
-      return;
-    }
-    if (entry.action === 'image_menu_smart_reach') {
-      this.smartReach.setImageMenuEnabled(checked, context)
         .catch((error: Error): void => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
       return;
     }
@@ -1186,35 +1153,11 @@ struct SettingsPage {
             .opacity(motionConfig.isOff ? 1 : this.paneOpacity)
         } else {
           Column() {
-            if (this.hasStickyStage()) {
-              Column() {
-                Column() {
-                  if (this.pane === SettingsPane.APPEARANCE) {
-                    SettingsStickyStageHost({
-                      stage: (): void => { this.StickyAppearanceStage(); }
-                    })
-                  } else if (this.pane === SettingsPane.NAVIGATION_LAYOUT) {
-                    SettingsStickyStageHost({
-                      stage: (): void => { this.HomeTopNavPreview(); }
-                    })
-                  }
-                }
-                .width('100%')
-                .constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
-                .padding({ left: SettingsLayout.PAGE_GUTTER, right: SettingsLayout.PAGE_GUTTER })
-              }
-              .width('100%')
-              .padding({ top: this.titleBarH() })
-              .alignItems(HorizontalAlign.Center)
-            }
-
             Scroll(this.scroller) {
               Column() {
-                if (!this.hasStickyStage()) {
-                  Row()
-                    .width('100%')
-                    .height(this.titleBarH())
-                }
+                Row()
+                  .width('100%')
+                  .height(this.titleBarH())
 
                 Column() {
                   if (this.pane === SettingsPane.NONE) {
@@ -1231,7 +1174,7 @@ struct SettingsPage {
                 })
               }
               .width('100%')
-              .padding({ top: this.hasStickyStage() ? 10 : 0, bottom: SettingsLayout.PAGE_BOTTOM_GAP })
+              .padding({ top: 0, bottom: SettingsLayout.PAGE_BOTTOM_GAP })
             }
             .width('100%')
             .layoutWeight(1)
@@ -2200,11 +2143,6 @@ struct SettingsPage {
     SettingsVersionPane()
   }
 
-  @Builder
-  StickyAppearanceStage() {
-    SettingsAppearanceStage()
-  }
-
   private async confirmResetNavigationLayout(): Promise<void> {
     let confirmed: boolean = false;
     try {
@@ -2224,7 +2162,6 @@ struct SettingsPage {
     try {
       const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       await resetNavigationLayoutDefaults(context);
-      this.layoutPreviewScene = 0;
       try {
         this.getUIContext().getPromptAction().showToast({ message: '已恢复默认布局', duration: 1600 });
       } catch (_) {}
@@ -2255,7 +2192,7 @@ struct SettingsPage {
     SettingsGroupTitle({ title: '全屏看图' })
     SettingsCard({
       content: (): void => {
-        this.CategoryRows(SettingsPane.BROWSING, ['image_menu', 'super_resolution', 'long_image_minimap'])
+        this.CategoryRows(SettingsPane.BROWSING, ['super_resolution', 'long_image_minimap'])
       }
     })
     SettingsFooter({ text: '画质增强可提升低清图片清晰度；长图导航条便于浏览长图时快速跳转。' })
@@ -2270,19 +2207,14 @@ struct SettingsPage {
     })
   }
 
-  private layoutNavKeysForScene(): string[] {
-    if (this.layoutPreviewScene === 2) {
-      return ['thread_detail_style', 'action_bar_style', 'home_top_nav_style', 'feed_card_style', 'sm_wide_columns'];
-    }
-    return ['home_top_nav_style', 'feed_card_style', 'sm_wide_columns', 'thread_detail_style', 'action_bar_style'];
-  }
-
   @Builder
   NavigationLayoutPane() {
     SettingsGroupTitle({ title: '导航与结构', first: true })
     SettingsCard({
       content: (): void => {
-        this.CategoryRows(SettingsPane.NAVIGATION_LAYOUT, this.layoutNavKeysForScene())
+        this.CategoryRows(SettingsPane.NAVIGATION_LAYOUT, [
+          'home_top_nav_style', 'feed_card_style', 'sm_wide_columns', 'thread_detail_style', 'action_bar_style'
+        ])
       }
     })
     if (visualThemeStore.isPaper) {
@@ -2324,7 +2256,7 @@ struct SettingsPage {
           .strokeWidth(0.5)
           .margin({ left: SettingsLayout.ROW_PAD_L })
         this.CategoryRows(SettingsPane.GENERAL,
-          ['home_compose_smart_reach', 'forum_sort_smart_reach', 'image_menu_smart_reach'])
+          ['home_compose_smart_reach', 'forum_sort_smart_reach'])
       }
       .width('100%')
       .transition(motionDisclosureTransition())
@@ -2411,14 +2343,6 @@ struct SettingsPage {
       content: (): void => {
         this.CategoryRows(SettingsPane.PRIVACY_SETTINGS, ['app_permissions', 'data_use'])
       }
-    })
-  }
-
-  @Builder
-  HomeTopNavPreview() {
-    SettingsLayoutStage({
-      activeScene: this.layoutPreviewScene,
-      onSceneChange: (scene: number): void => { this.layoutPreviewScene = scene; }
     })
   }
 

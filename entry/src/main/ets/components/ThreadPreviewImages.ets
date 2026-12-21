@@ -22,6 +22,22 @@ import { loadStaticGifFrame, releaseStaticGifFrame } from '../utils/StaticGifFra
 
 /** 首页与吧内列表共享的帖子图片预览；按图片数量选择单图或多图布局。 */
 
+let cachedScreenDensity: number = 0;
+let cachedDefaultContentWidth: number = 0;
+
+function ensureScreenMetrics(): void {
+  if (cachedScreenDensity > 0) { return; }
+  try {
+    const screen: display.Display = display.getDefaultDisplaySync();
+    if (screen.densityPixels > 0) {
+      cachedScreenDensity = screen.densityPixels;
+      cachedDefaultContentWidth = screen.width / screen.densityPixels - 44;
+    }
+  } catch (_) {
+    /* 后续通过区域宽度校正。 */
+  }
+}
+
 interface PreviewImageComplete {
   width: number;
   height: number;
@@ -128,6 +144,11 @@ export struct ModernThreadPreviewImage {
   }
 
   private resolvedSource(): string {
+    return this.computedSource;
+  }
+
+  @Computed
+  get computedSource(): string {
     if (this.bodyImage !== undefined) {
       return bodyImageSource(this.bodyImage, false, this.policy);
     }
@@ -252,28 +273,43 @@ export struct ModernThreadPreviewImage {
     return feedPreviewInfo(this.url);
   }
 
-  private info(): FeedImageInfo {
+  @Computed
+  get computedInfo(): FeedImageInfo {
     const actual: FeedImageInfo = this.actual.width > 0 && this.actual.height > 0 ? this.actual : feedImageInfo(this.url);
     return readingImageInfo(this.declaredInfo(), actual);
   }
 
+  private info(): FeedImageInfo {
+    return this.computedInfo;
+  }
+
   private sourceAspectRatio(): number {
-    const info: FeedImageInfo = this.info();
+    const info: FeedImageInfo = this.computedInfo;
     return info.width > 0 && info.height > 0 ? info.width / info.height : 0;
   }
 
-  private frame(): FeedImageBox {
+  @Computed
+  get computedFrame(): FeedImageBox {
     if (this.columns > 0) {
-      return modernFeedImageBoxForColumns(this.info(), this.contentWidth, this.columns, this.density, this.imageGap);
+      return modernFeedImageBoxForColumns(this.computedInfo, this.contentWidth, this.columns, this.density, this.imageGap);
     }
-    return modernFeedImageBox(this.info(), this.contentWidth, this.total, this.density, this.imageGap);
+    return modernFeedImageBox(this.computedInfo, this.contentWidth, this.total, this.density, this.imageGap);
+  }
+
+  private frame(): FeedImageBox {
+    return this.computedFrame;
+  }
+
+  @Computed
+  get computedDrawing(): FeedImageTransform {
+    const box: FeedImageBox = this.computedFrame;
+    // 普通单图外框已是完整图片比例；多图方格与顶部裁切单张长图走裁切变换。
+    if (this.total < 2 && !box.long) { return new FeedImageTransform(); }
+    return modernFeedImageTransform(this.computedInfo, box, this.density);
   }
 
   private drawing(): FeedImageTransform {
-    const box: FeedImageBox = this.frame();
-    // 普通单图外框已是完整图片比例；多图方格与顶部裁切单张长图走裁切变换。
-    if (this.total < 2 && !box.long) { return new FeedImageTransform(); }
-    return modernFeedImageTransform(this.info(), box, this.density);
+    return this.computedDrawing;
   }
 
   private resetSharedCrop(): void {
@@ -337,16 +373,21 @@ export struct ModernThreadPreviewImage {
   private imageX(): string { return `${this.drawing().xPercent}%`; }
   private imageY(): string { return `${this.drawing().yPercent}%`; }
 
-  private decodeSize(): ImageSourceSize | undefined {
-    const pixels: ReadingDecodeSize | undefined = modernFeedDecodeSize(this.info(), this.frame(), this.density);
+  @Computed
+  get computedDecodeSize(): ImageSourceSize | undefined {
+    const pixels: ReadingDecodeSize | undefined = modernFeedDecodeSize(this.computedInfo, this.computedFrame, this.density);
     if (pixels === undefined) { return undefined; }
     const scale: number = this.policy.quality === ImageQuality.THUMB ? 0.5 : 1;
-    const ui: UIContext = this.getUIContext();
+    const safeDensity: number = this.density > 0 ? this.density : 1;
     // ImageSourceSize 的数值单位为 vp；模型的源尺寸和解码预算统一使用 px。
     return {
-      width: ui.px2vp(Math.max(1, Math.round(pixels.width * scale))),
-      height: ui.px2vp(Math.max(1, Math.round(pixels.height * scale)))
+      width: Math.max(1, Math.round(pixels.width * scale)) / safeDensity,
+      height: Math.max(1, Math.round(pixels.height * scale)) / safeDensity
     };
+  }
+
+  private decodeSize(): ImageSourceSize | undefined {
+    return this.computedDecodeSize;
   }
 
   private completeHandler(url: string, epoch: number): (event?: PreviewImageComplete) => void {
@@ -495,14 +536,14 @@ export struct ThreadPreviewImages {
     if (this.contentWidthHint > 0) {
       this.contentWidth = this.contentWidthHint;
     }
-    // 启动时的粗算；真实宽度由根节点的 onAreaChange 校正（横竖屏、分屏都会变）
-    try {
-      const screen: display.Display = display.getDefaultDisplaySync();
-      this.density = screen.densityPixels;
-      if (!(this.contentWidthHint > 0)) {
-        this.contentWidth = screen.width / this.density - 44;
+    // 屏幕密度与默认宽度全局只读取一次，避免滑动时每张有图卡片重复调用同步 display IPC。
+    ensureScreenMetrics();
+    if (cachedScreenDensity > 0) {
+      this.density = cachedScreenDensity;
+      if (!(this.contentWidthHint > 0) && cachedDefaultContentWidth > 0) {
+        this.contentWidth = cachedDefaultContentWidth;
       }
-    } catch (err) { /* 后续通过区域宽度校正。 */ }
+    }
   }
 
   @Monitor('contentWidthHint')

@@ -1,5 +1,6 @@
 import { AppTheme } from '../theme/Theme';
 import { UiLayout } from '../common/appearance/UiLayout';
+import { FONT_SCALE_MAX_CHROME, FONT_SCALE_MAX_DISPLAY } from '../common/appearance/FontSizeScale';
 import { GlassBackButton } from './GlassBackButton';
 import { GlassCircleButton } from './GlassCircleButton';
 import { common } from '@kit.AbilityKit';
@@ -24,7 +25,7 @@ export struct RootPageHeader {
   @Builder emptyActions() {}
 
   @Builder defaultTitle() {
-    Text(this.title).fontSize(UiLayout.ROOT_TITLE).fontWeight(FontWeight.Bold)
+    Text(this.title).fontSize(UiLayout.ROOT_TITLE).maxFontScale(FONT_SCALE_MAX_DISPLAY).fontWeight(FontWeight.Bold)
       .lineHeight('34fp').fontColor(AppTheme.TEXT_MAIN).layoutWeight(1)
   }
 
@@ -65,7 +66,7 @@ export struct PageHeader {
       } else {
         GlassBackButton({ onTap: (): void => { this.onBack(); } })
       }
-      Text(this.title).fontSize(UiLayout.HEADER_TITLE).fontWeight(600)
+      Text(this.title).fontSize(UiLayout.HEADER_TITLE).maxFontScale(FONT_SCALE_MAX_CHROME).fontWeight(600)
         .lineHeight('21fp').fontColor(AppTheme.TEXT_MAIN).maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
       this.actions()

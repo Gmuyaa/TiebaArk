@@ -173,8 +173,8 @@ export interface SettingsSearchItem {
   targetPane: SettingsPane;
 }
 
-export const SETTINGS_APP_VERSION: string = '1.2.0';
-export const SETTINGS_VERSION_CODE: string = '2612003';
+export const SETTINGS_APP_VERSION: string = '1.2.1';
+export const SETTINGS_VERSION_CODE: string = '2612004';
 export const SETTINGS_TARGET_PLATFORM: string = 'HarmonyOS API 26';
 
 function paneEntry(key: string, label: string, value: string, pane: SettingsPane): SettingsEntry {
@@ -270,8 +270,6 @@ export function buildSettingsCategoryEntries(pane: SettingsPane, state: Settings
         paneEntry('image_quality_mobile', '移动网络画质', state.imageQualityMobileLabel ?? '高清',
           SettingsPane.IMAGE_QUALITY_MOBILE),
         paneEntry('gif_autoplay', '动图自动播放', state.gifAutoPlayLabel ?? '仅 Wi-Fi', SettingsPane.GIF_AUTOPLAY),
-        paneEntry('image_menu', '操作菜单', state.imageMenuLongPress ? '长按呼出' : '底部常驻',
-          SettingsPane.IMAGE_MENU),
         switchEntry('super_resolution', '画质增强按钮', state.superResolution),
         switchEntry('long_image_minimap', '长图导航条', state.longImageMinimap ?? true)
       ];
@@ -281,8 +279,6 @@ export function buildSettingsCategoryEntries(pane: SettingsPane, state: Settings
         switchEntry('home_compose_smart_reach', '首页发帖按钮', state.homeComposeSmartReach ?? true,
           state.smartReach ?? true),
         switchEntry('forum_sort_smart_reach', '吧页排序按钮', state.forumSortSmartReach ?? true,
-          state.smartReach ?? true),
-        switchEntry('image_menu_smart_reach', '看图工具栏', state.imageMenuSmartReach ?? true,
           state.smartReach ?? true),
         paneEntry('forum_default_tab', '进吧默认分区', state.forumDefaultTabLabel, SettingsPane.FORUM_DEFAULT_TAB),
         paneEntry('sign_settings', '签到方式', state.signStrategyLabel ?? '逐个签到', SettingsPane.SIGN_SETTINGS),
@@ -330,9 +326,9 @@ const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
   { key: 'search_voice_style', title: '语音样式', section: '媒体', keywords: '语音 音频 进度条 声波 气泡', targetPane: SettingsPane.BROWSING },
   { key: 'search_image_quality', title: '画质与播放', section: '媒体', keywords: 'wifi 移动网络 移动数据 画质 原图 高清 省流 不自动加载', targetPane: SettingsPane.BROWSING },
   { key: 'search_gif', title: '动图自动播放', section: '媒体', keywords: 'gif 表情 动画 流量', targetPane: SettingsPane.BROWSING },
-  { key: 'search_image_viewer', title: '全屏看图', section: '媒体', keywords: '操作菜单 底部常驻 常驻胶囊 长按呼出 画质增强按钮 超分按钮 长图导航条 长图定位条 鹰眼', targetPane: SettingsPane.BROWSING },
+  { key: 'search_image_viewer', title: '全屏看图', section: '媒体', keywords: '底部底栏 看图工具栏 画质增强按钮 超分按钮 长图导航条 长图定位条 鹰眼', targetPane: SettingsPane.BROWSING },
   { key: 'search_motion', title: '动效', section: '动效', keywords: '动画 动效模式 完整 简约 关闭 弹簧手感 手感风格 回弹阻尼 柔顺 轻快 减弱动态 一镜到底转场 共享元素转场 触控光效 触感反馈 震动', targetPane: SettingsPane.MOTION },
-  { key: 'search_smart_reach', title: '智感握姿', section: '通用', keywords: '单手 左手 右手 跟随握姿 首页发帖按钮 悬浮刷新按钮 吧页排序按钮 看图工具栏 看图悬浮工具栏', targetPane: SettingsPane.GENERAL },
+  { key: 'search_smart_reach', title: '智感握姿', section: '通用', keywords: '单手 左手 右手 跟随握姿 首页发帖按钮 悬浮刷新按钮 吧页排序按钮', targetPane: SettingsPane.GENERAL },
   { key: 'search_default_tab', title: '进吧默认分区', section: '通用', keywords: '热门 最新 默认 看帖 排序 分区', targetPane: SettingsPane.GENERAL },
   { key: 'search_sign', title: '签到方式', section: '通用', keywords: '签到方案 一键签到 逐个 官方 混合', targetPane: SettingsPane.GENERAL },
   { key: 'search_splash', title: '启动方式', section: '通用', keywords: '开屏 启动 直接进入 开屏过渡 无缝衔接', targetPane: SettingsPane.GENERAL },

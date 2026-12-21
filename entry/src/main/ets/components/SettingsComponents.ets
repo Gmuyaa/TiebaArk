@@ -2,7 +2,6 @@
 import { AppTheme } from '../theme/Theme';
 import { SettingsLayout, summaryGoesBelow } from '../common/appearance/SettingsLayout';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
-import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
 import { SettingsOptionItem } from '../model/SettingsModel';
 import { materialManager } from '../common/material/MaterialManager';
 import { MaterialSlot } from '../common/material/MaterialConfig';
@@ -10,9 +9,9 @@ import { motionConfig, popupMotion, sliderMaterial } from '../common/appearance/
 import { LengthMetrics } from '@kit.ArkUI';
 import { ForumAvatarImage, forumAvatarRadius } from './ForumAvatarImage';
 
-/** 当前应用字体缩放比：摘要换行判定要按实际渲染尺寸算。 */
+/** 当前应用字体缩放比：拖动期与松手后统一读有效缩放比，摘要换行实时跟随。 */
 export function settingsFontScale(): number {
-  return fontSizeScaleOf(fontScaleStore.pref, fontScaleStore.systemScale, fontScaleStore.customSize);
+  return fontScaleStore.effectivePreviewScale();
 }
 
 /** 摘要是否应放到名称下方（转调纯逻辑，Node 侧同源）。 */
