@@ -94,6 +94,10 @@ export struct ForumFollowButton {
       }
       .constraintSize({ minWidth: 74 }).height(32).padding({ left: 12, right: 12 })
       .borderRadius(16).backgroundColor(this.flatBackground())
+      .border(this.followedAppearance() || (!this.identity.known() && !this.busy()) ? {
+        width: 0.5,
+        color: themeModeStore.isDark ? '#1FFFFFFF' : '#12000000'
+      } : { width: 0, color: Color.Transparent })
       .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
     }
     .constraintSize({ minHeight: 44 }).justifyContent(FlexAlign.Center).flexShrink(0)

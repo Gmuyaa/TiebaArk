@@ -1,14 +1,16 @@
 /** 顶栏渐变模糊的纯逻辑模型，供偏好存储、HDS 顶栏与吧页线性渐变模糊共用。 */
 
 export enum TopBarBlurStyle {
-  /** 沉浸渐变模糊，对应 HDS ScrollEffectType.IMMERSIVE_GRADIENT_BLUR。 */
+  /** 通透渐变模糊：HDS IMMERSIVE_GRADIENT_BLUR + 配套轻雾。 */
   IMMERSIVE_GRADIENT = 0,
-  /** 标准渐变模糊，对应 HDS ScrollEffectType.GRADIENT_BLUR。 */
+  /** 历史编号保留用于兼容旧存档，规范化时回退默认，不再开放切换。 */
   GRADIENT = 1,
-  /** 均匀模糊，对应 HDS ScrollEffectType.GRADUAL_BLUR（SDK 固定半径且无渐隐带）。 */
+  /** 历史编号保留用于兼容旧存档，规范化时回退默认，不再开放切换。 */
   UNIFORM = 2,
-  /** 关闭顶栏模糊。 */
-  OFF = 3
+  /** 关闭顶栏淡雾与渐变模糊。 */
+  OFF = 3,
+  /** 当前淡雾：仅柔雾渐隐罩护字，不叠加背景模糊。 */
+  SOFT_FOG = 4
 }
 
 export enum TopBarBlurTrigger {
@@ -47,14 +49,18 @@ export const TOP_BAR_BLUR_FADE_MAX: number = 64;
 export const TOP_BAR_BLUR_FADE_STEP: number = 4;
 export const TOP_BAR_BLUR_FADE_DEFAULT: number = 32;
 
+/** 体验驱动的固定羽化延展高度（vp）：紧贴标题/状态栏下沿多出一点，取代手动滑块。 */
+export const TOP_BAR_EXPERIENCE_FADE_VP: number = 18;
+export const STATUS_BAR_EXPERIENCE_FADE_VP: number = 14;
+
 export const DEFAULT_TOP_BAR_BLUR_STYLE: TopBarBlurStyle = TopBarBlurStyle.IMMERSIVE_GRADIENT;
 export const DEFAULT_TOP_BAR_BLUR_TRIGGER: TopBarBlurTrigger = TopBarBlurTrigger.ON_SCROLL;
 export const DEFAULT_TOP_BAR_BLUR_SENSITIVITY: TopBarBlurSensitivity = TopBarBlurSensitivity.FAST;
 
+/** 设置页仅开放「淡雾 / 通透渐变 / 关闭」三档切换。 */
 export const ALL_TOP_BAR_BLUR_STYLES: TopBarBlurStyle[] = [
+  TopBarBlurStyle.SOFT_FOG,
   TopBarBlurStyle.IMMERSIVE_GRADIENT,
-  TopBarBlurStyle.GRADIENT,
-  TopBarBlurStyle.UNIFORM,
   TopBarBlurStyle.OFF
 ];
 
@@ -85,8 +91,7 @@ export function defaultTopBarBlurConfig(): TopBarBlurConfig {
 
 export function isValidTopBarBlurStyle(raw: number): boolean {
   return raw === TopBarBlurStyle.IMMERSIVE_GRADIENT ||
-    raw === TopBarBlurStyle.GRADIENT ||
-    raw === TopBarBlurStyle.UNIFORM ||
+    raw === TopBarBlurStyle.SOFT_FOG ||
     raw === TopBarBlurStyle.OFF;
 }
 
@@ -133,13 +138,23 @@ export function normalizeTopBarBlurFadeHeight(raw: number): number {
 }
 
 export function topBarBlurSupportsGradientParams(style: TopBarBlurStyle): boolean {
-  return style === TopBarBlurStyle.IMMERSIVE_GRADIENT || style === TopBarBlurStyle.GRADIENT;
+  return style === TopBarBlurStyle.IMMERSIVE_GRADIENT || style === TopBarBlurStyle.SOFT_FOG;
+}
+
+export function topBarBlurUsesBackdropBlur(style: TopBarBlurStyle): boolean {
+  return normalizeTopBarBlurStyle(style as number) === TopBarBlurStyle.IMMERSIVE_GRADIENT;
+}
+
+/** 将 0~128 强度滑块值换算为淡雾透明度系数（默认 80 对应 1.0，0 完全透明，128 对应 1.25）。 */
+export function topBarFogStrengthScale(radius: number): number {
+  const normalized: number = normalizeTopBarBlurRadius(radius);
+  if (normalized <= 0) { return 0; }
+  return Math.min(1.25, Math.max(0.25, Math.round((normalized / TOP_BAR_BLUR_RADIUS_DEFAULT) * 1000) / 1000));
 }
 
 export function topBarBlurStyleLabel(style: TopBarBlurStyle): string {
   switch (normalizeTopBarBlurStyle(style as number)) {
-    case TopBarBlurStyle.GRADIENT: return '标准渐变';
-    case TopBarBlurStyle.UNIFORM: return '均匀模糊';
+    case TopBarBlurStyle.SOFT_FOG: return '淡雾';
     case TopBarBlurStyle.OFF: return '关闭';
     case TopBarBlurStyle.IMMERSIVE_GRADIENT:
     default: return '通透渐变';
@@ -169,10 +184,9 @@ export function topBarBlurTriggerOffsetVp(sensitivity: TopBarBlurSensitivity): n
   }
 }
 
-/** 顶栏模糊由本模块独立控制（不再受旧动效开关拦截）。 */
+/** 顶栏模糊开关：仅「通透渐变」启用背景模糊，且统一按滑动渐显体验逻辑工作。 */
 export function topBarBlurEffectiveEnabled(config: TopBarBlurConfig, scrollBlurAllowed: boolean = true): boolean {
-  if (config.style === TopBarBlurStyle.OFF) { return false; }
-  if (config.trigger === TopBarBlurTrigger.ALWAYS) { return true; }
+  if (!topBarBlurUsesBackdropBlur(config.style)) { return false; }
   return scrollBlurAllowed;
 }
 
@@ -181,22 +195,18 @@ export function topBarBlurBlockedByMotion(_config: TopBarBlurConfig, _scrollBlur
 }
 
 export function isDefaultTopBarBlur(config: TopBarBlurConfig): boolean {
-  return config.style === DEFAULT_TOP_BAR_BLUR_STYLE &&
-    config.radius === TOP_BAR_BLUR_RADIUS_DEFAULT &&
-    config.fadeHeight === TOP_BAR_BLUR_FADE_DEFAULT &&
-    config.trigger === DEFAULT_TOP_BAR_BLUR_TRIGGER &&
-    config.sensitivity === DEFAULT_TOP_BAR_BLUR_SENSITIVITY;
+  return normalizeTopBarBlurStyle(config.style as number) === DEFAULT_TOP_BAR_BLUR_STYLE &&
+    normalizeTopBarBlurRadius(config.radius) === TOP_BAR_BLUR_RADIUS_DEFAULT;
 }
 
-/** 顶栏模糊行右侧仅显示状态词（如「沉浸渐变」），将具体半径数值藏进内部滑块调节。 */
+/** 顶栏模糊行右侧仅显示当前模式词（淡雾 / 通透渐变 / 关闭）。 */
 export function topBarBlurSummary(config: TopBarBlurConfig): string {
   const style: TopBarBlurStyle = normalizeTopBarBlurStyle(config.style as number);
   return topBarBlurStyleLabel(style);
 }
 
 export function forumBaseBlurRadius(style: TopBarBlurStyle, radius: number): number {
-  if (style === TopBarBlurStyle.OFF) { return 0; }
-  if (style === TopBarBlurStyle.UNIFORM) { return FORUM_UNIFORM_RADIUS; }
+  if (!topBarBlurUsesBackdropBlur(style)) { return 0; }
   const normalized: number = normalizeTopBarBlurRadius(radius);
   return Math.round(normalized * FORUM_RADIUS_RATIO * 10) / 10;
 }
@@ -210,6 +220,13 @@ function forumSensitivityScale(sensitivity: TopBarBlurSensitivity): number {
   }
 }
 
+export function forumBlurTriggerOffsetVp(
+  sensitivity: TopBarBlurSensitivity,
+  coverSpacerH: number
+): number {
+  return Math.max(8, Math.round(coverSpacerH * forumSensitivityScale(sensitivity)));
+}
+
 export function forumBlurRadiusFor(
   config: TopBarBlurConfig,
   scrollBlurAllowed: boolean,
@@ -219,13 +236,12 @@ export function forumBlurRadiusFor(
   if (!topBarBlurEffectiveEnabled(config, scrollBlurAllowed)) { return 0; }
   const baseRadius: number = forumBaseBlurRadius(config.style, config.radius);
   if (baseRadius <= 0) { return 0; }
-  if (config.trigger === TopBarBlurTrigger.ALWAYS) { return baseRadius; }
-  const span: number = Math.max(8, coverSpacerH * forumSensitivityScale(config.sensitivity));
+  const span: number = Math.max(8, coverSpacerH * forumSensitivityScale(DEFAULT_TOP_BAR_BLUR_SENSITIVITY));
   const progress: number = Math.max(0, Math.min(1, scrollOffset / span));
   return Math.round(baseRadius * progress * 100) / 100;
 }
 
-/** 常规滚动页（无封面占位）按 HDS 同款灵敏度区间（8 / 24 / 56vp）换算线性渐变模糊半径。 */
+/** 常规滚动页按体验滑动灵敏度（8vp 达满）换算线性渐变模糊半径。 */
 export function linearTopBarBlurRadiusFor(
   config: TopBarBlurConfig,
   scrollBlurAllowed: boolean,
@@ -234,8 +250,7 @@ export function linearTopBarBlurRadiusFor(
   if (!topBarBlurEffectiveEnabled(config, scrollBlurAllowed)) { return 0; }
   const baseRadius: number = forumBaseBlurRadius(config.style, config.radius);
   if (baseRadius <= 0) { return 0; }
-  if (config.trigger === TopBarBlurTrigger.ALWAYS) { return baseRadius; }
-  const span: number = Math.max(1, topBarBlurTriggerOffsetVp(config.sensitivity));
+  const span: number = Math.max(1, topBarBlurTriggerOffsetVp(DEFAULT_TOP_BAR_BLUR_SENSITIVITY));
   const progress: number = Math.max(0, Math.min(1, scrollOffset / span));
   return Math.round(baseRadius * progress * 100) / 100;
 }

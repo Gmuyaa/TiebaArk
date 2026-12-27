@@ -4,7 +4,7 @@
  */
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { UserApi } from '../api/UserApi';
 import { authSession } from '../auth/AuthSession';
 import {
   AuthorBlockScope, ImBlacklistResult, ImBlacklistUser, ImMaskUpdateResult, parseImBlacklist, parseImMaskUpdate
@@ -83,7 +83,7 @@ export class BlacklistVM {
   private account: string = '';
   private epoch: number = 0;
   private disposed: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private api: UserApi = new UserApi();
 
   ownsCurrentAccount(): boolean {
     return !this.disposed && this.account.length > 0 && this.account === loggedInSessionKey();

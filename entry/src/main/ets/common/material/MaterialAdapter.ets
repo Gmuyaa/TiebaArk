@@ -20,6 +20,14 @@ const TAG: string = 'TiebaMaterialAdapter';
 @ObservedV2
 export class MaterialAdapter {
   @Trace systemMaterialTypes: number[] = [];
+  /** 悬浮发帖/刷新按钮被按住时为 true，仅在按压期间激活卡片点光源受光，避免日常刷贴每帧走受光着色管线。 */
+  @Trace pressLightActive: boolean = false;
+
+  setPressLightActive(active: boolean): void {
+    if (this.pressLightActive !== active) {
+      this.pressLightActive = active;
+    }
+  }
 
   /** 当前系统是否支持材质厚度调节（底层 uiMaterial 能力位）。 */
   get supportsThickness(): boolean {

@@ -5,7 +5,7 @@
  * 删掉会同时失去这些原生用例。接线前不要把它当成现网路径。
  */
 import { common } from '@kit.AbilityKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { MessageApi } from '../api/MessageApi';
 import { authSession } from '../auth/AuthSession';
 import { AtCandidate, AtCandidateKind, validAtKind, prepareAtMention } from '../model/AtCandidates';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
@@ -25,7 +25,7 @@ export class AtCandidatesVM {
   private stoken: string = '';
   private epoch: number = 0;
   private disposed: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private api: MessageApi = new MessageApi();
 
   async load(context: common.UIAbilityContext, kind: AtCandidateKind, word: string = ''): Promise<void> {
     if (this.disposed || !validAtKind(kind)) { return; }

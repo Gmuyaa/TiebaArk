@@ -1,6 +1,7 @@
 import { display } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { AppTheme } from '../theme/Theme';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import {
   CARD_IMAGE_GAP, FULL_BLEED_IMAGE_GAP, FeedImageBox, FeedImageInfo, feedImageInfo,
   feedPreviewInfo, rememberMeasuredImage, PREVIEW_GAP, PREVIEW_RADIUS
@@ -73,21 +74,35 @@ export struct ModernThreadPreviewImage {
   @Local actual: FeedImageInfo = new FeedImageInfo();
   @Local private staticFrame: image.PixelMap | undefined = undefined;
   @Local private staticFrameUrl: string = '';
+  @Local private requestEpoch: number = 0;
   private staticFrameLoadingUrl: string = '';
   private alive: boolean = false;
-  private visible: boolean = false;
+  private sourceKey: string = '';
+  private resolvedIdentity: string = '';
+  private staticGifMode: boolean = false;
   private unregisterReturn: () => void = (): void => {};
-  private requestEpoch: number = 0;
   @Local private sharedExpanded: boolean = false;
   @Local private sharedCrop: ImageTransitionCrop | undefined = undefined;
+  /** 仅在点开/收回共享转场期间挂接 geometryTransition 锚点，平时保持空串避免滚动时跨页几何扫描。 */
+  @Local private transitionActive: boolean = false;
   private transitionEpoch: number = 0;
 
   aboutToAppear(): void {
     this.alive = true;
     this.policy = this.imageLoad.currentPolicy();
+    this.sourceKey = this.currentSourceKey();
+    this.resolvedIdentity = this.resolvedSource();
+    this.staticGifMode = this.needsStaticGifFrame();
     this.invalidateRequest();
     this.registerReturnSource();
     this.ensureStaticFrame();
+  }
+
+  private currentSourceKey(): string {
+    if (this.bodyImage !== undefined) {
+      return `${this.url}\n${this.bodyImage.imageUrl}\n${this.bodyImage.staticUrl}\n${this.bodyImage.bigImageUrl}\n${this.bodyImage.originImageUrl}\n${this.bodyImage.isGif ? 1 : 0}`;
+    }
+    return this.url;
   }
 
   private isOff(): boolean { return this.policy.quality === ImageQuality.OFF; }
@@ -120,11 +135,17 @@ export struct ModernThreadPreviewImage {
     this.staticFrameLoadingUrl = src;
     void loadStaticGifFrame(src).then((frame: image.PixelMap | undefined): void => {
       if (!this.acceptsRequest(url, epoch) || !this.needsStaticGifFrame() || this.resolvedSource() !== src) {
+        if (this.staticFrameLoadingUrl === src && epoch === this.requestEpoch) {
+          this.staticFrameLoadingUrl = '';
+        }
         releaseStaticGifFrame(frame);
         return;
       }
       this.getUIContext().runScopedTask((): void => {
         if (!this.acceptsRequest(url, epoch) || !this.needsStaticGifFrame() || this.resolvedSource() !== src) {
+          if (this.staticFrameLoadingUrl === src && epoch === this.requestEpoch) {
+            this.staticFrameLoadingUrl = '';
+          }
           releaseStaticGifFrame(frame);
           return;
         }
@@ -158,7 +179,6 @@ export struct ModernThreadPreviewImage {
   aboutToDisappear(): void {
     this.unregisterReturn();
     this.unregisterReturn = (): void => {};
-    this.visible = false;
     this.alive = false;
     ++this.requestEpoch;
     this.releaseStaticFrame();
@@ -175,11 +195,24 @@ export struct ModernThreadPreviewImage {
 
   @Monitor('url', 'bodyImage')
   onUrlChanged(): void {
+    // 富文本重排会构造同 URL 的新 ContentImage；同源不得清成加载中，否则 ForEach 复用旧 Image 不再触发 onComplete。
+    const nextKey: string = this.currentSourceKey();
+    if (nextKey === this.sourceKey) { return; }
+    this.sourceKey = nextKey;
     this.policy = this.imageLoad.currentPolicy();
-    this.invalidateRequest();
-    this.actual = new FeedImageInfo();
-    this.registerReturnSource();
-    this.ensureStaticFrame();
+    const nextResolved: string = this.resolvedSource();
+    const nextStatic: boolean = this.needsStaticGifFrame();
+    if (nextResolved !== this.resolvedIdentity || nextStatic !== this.staticGifMode) {
+      this.resolvedIdentity = nextResolved;
+      this.staticGifMode = nextStatic;
+      this.invalidateRequest();
+      this.actual = new FeedImageInfo();
+      this.registerReturnSource();
+      this.ensureStaticFrame();
+    } else {
+      this.resetSharedCrop();
+      this.registerReturnSource();
+    }
   }
 
   @Monitor('origin', 'index')
@@ -211,7 +244,7 @@ export struct ModernThreadPreviewImage {
   }
 
   private prepareReturnTarget(url: string, origin: string, index: number): ImageTransitionTarget | undefined {
-    if (!this.alive || !this.visible || this.isOff() || !this.loaded || url !== this.url ||
+    if (!this.alive || this.isOff() || !this.loaded || url !== this.url ||
       origin !== this.originUrl() || index !== this.index || !this.imageTransition.canOpenShared()) { return undefined; }
     const crop: ImageTransitionCrop | undefined = this.usesCropTransition()
       ? imageTransitionCrop(this.drawing()) : undefined;
@@ -219,6 +252,7 @@ export struct ModernThreadPreviewImage {
     const request: number = this.requestEpoch;
     // 换代后，起始图的旧 release 回调不能清掉此返回目标的裁切快照。
     const token: number = ++this.transitionEpoch;
+    this.transitionActive = true;
     this.sharedExpanded = false;
     this.sharedCrop = crop;
     return new ImageTransitionTarget(this.imageTransition, this.resolvedSource(), origin, index, crop,
@@ -227,6 +261,7 @@ export struct ModernThreadPreviewImage {
         this.sharedExpanded = expanded;
       }, (): void => {
         if (token !== this.transitionEpoch || !this.alive) { return; }
+        this.transitionActive = false;
         this.sharedExpanded = false;
         this.sharedCrop = undefined;
       }, this.sourceAspectRatio());
@@ -242,6 +277,8 @@ export struct ModernThreadPreviewImage {
     const nextSource: string = this.resolvedSource();
     const nextStatic: boolean = this.needsStaticGifFrame();
     if (prevOff !== nextOff || prevSource !== nextSource || prevStatic !== nextStatic) {
+      this.resolvedIdentity = nextSource;
+      this.staticGifMode = nextStatic;
       this.invalidateRequest();
       this.registerReturnSource();
       this.ensureStaticFrame();
@@ -315,6 +352,7 @@ export struct ModernThreadPreviewImage {
   private resetSharedCrop(): void {
     ++this.transitionEpoch;
     this.imageTransition.invalidate();
+    this.transitionActive = false;
     this.sharedExpanded = false;
     this.sharedCrop = undefined;
   }
@@ -355,6 +393,7 @@ export struct ModernThreadPreviewImage {
     const index: number = this.index;
     const request: number = this.requestEpoch;
     const token: number = ++this.transitionEpoch;
+    this.transitionActive = ready && this.imageTransition.canOpenShared();
     this.sharedExpanded = false;
     this.sharedCrop = crop !== undefined && crop.usable ? crop : undefined;
     this.imageTransition.open(this.getUIContext(), preview,
@@ -364,6 +403,7 @@ export struct ModernThreadPreviewImage {
         this.sharedExpanded = expanded;
       }, (): void => {
         if (token !== this.transitionEpoch || !this.alive) { return; }
+        this.transitionActive = false;
         this.sharedExpanded = false;
         this.sharedCrop = undefined;
       }, this.transitionGallery, index, this.sourceAspectRatio());
@@ -439,9 +479,20 @@ export struct ModernThreadPreviewImage {
             .width('100%').height('100%').textAlign(TextAlign.Center)
         } else {
           if (!this.loaded) {
-            Text(this.failed ? '图片加载失败' : '图片加载中…')
-              .fontSize(12).fontColor(AppTheme.TEXT_SUB)
-              .width('100%').height('100%').textAlign(TextAlign.Center)
+            if (this.failed) {
+              Text('图片加载失败')
+                .fontSize(12).fontColor(AppTheme.TEXT_SUB)
+                .width('100%').height('100%').textAlign(TextAlign.Center)
+            } else {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.picture'))
+                  .fontSize(22)
+                  .maxFontScale(1)
+                  .fontColor([AppTheme.TEXT_MUTED])
+                  .opacity(0.28)
+              }
+              .width('100%').height('100%')
+            }
           }
           if (this.resolvedSource().length > 0) {
             if (this.needsStaticGifFrame()) {
@@ -459,39 +510,47 @@ export struct ModernThreadPreviewImage {
                   .onError(this.errorHandler(this.url, this.requestEpoch))
               }
             } else {
-              ForEach([this.resolvedSource()], (src: string) => {
-                Image(src)
-                  .width('100%').height('100%')
-                  .objectFit(ImageFit.Contain).objectRepeat(ImageRepeat.NoRepeat)
-                  .autoResize(true)
-                  .sourceSize(this.decodeSize())
-                  .scale(this.imageScale())
-                  .translate(this.imageTranslation())
-                  .hitTestBehavior(HitTestMode.None)
-                  .opacity(this.loaded ? 1 : 0)
-                  .onComplete(this.completeHandler(this.url, this.requestEpoch))
-                  .onError(this.errorHandler(this.url, this.requestEpoch))
-              }, (src: string) => src)
+              // 常驻单 Image 就地换源，避免 ForEach 销毁重建节点与隐式透明度动画拖慢滑动帧率。
+              Image(this.resolvedSource())
+                .width('100%').height('100%')
+                .objectFit(ImageFit.Contain).objectRepeat(ImageRepeat.NoRepeat)
+                .autoResize(true)
+                .sourceSize(this.decodeSize())
+                .scale(this.imageScale())
+                .translate(this.imageTranslation())
+                .hitTestBehavior(HitTestMode.None)
+                .opacity(this.loaded ? 1 : 0)
+                .onComplete(this.completeHandler(this.url, this.requestEpoch))
+                .onError(this.errorHandler(this.url, this.requestEpoch))
             }
           }
         }
         // 极长单图完整缩小后可能很窄，角标放不下时省略，避免被裁成半个字。
         if (this.frame().long && (this.total > 1 || this.frame().width >= 56)) {
-          Text('长图').fontSize(11).fontColor(Color.White)
-            .backgroundColor('#88000000').borderRadius(5).padding(4).margin(8)
+          Text('长图').fontSize(10.5).fontWeight(FontWeight.Medium).fontColor(Color.White)
+            .backgroundColor(CardSurfaceStyle.MEDIA_BADGE_BG)
+            .border(CardSurfaceStyle.MEDIA_BADGE_BORDER)
+            .borderRadius(CardSurfaceStyle.MEDIA_BADGE_RADIUS)
+            .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 }).margin(8)
         }
         if ((!this.isOff() && this.isGif() && (this.total > 1 || this.frame().width >= 56)) ||
           (this.showTotalLabel && modernFeedTotalLabel(this.total, this.index).length > 0)) {
           Row({ space: 4 }) {
             if (!this.isOff() && this.isGif() && (this.total > 1 || this.frame().width >= 56)) {
-              Text('GIF').fontSize(11).fontColor(Color.White)
-                .backgroundColor('#88000000').borderRadius(5)
-                .padding({ left: 5, right: 5, top: 3, bottom: 3 })
+              Text('GIF').fontSize(10.5).fontWeight(FontWeight.Medium).fontColor(Color.White)
+                .backgroundColor(CardSurfaceStyle.MEDIA_BADGE_BG)
+                .border(CardSurfaceStyle.MEDIA_BADGE_BORDER)
+                .borderRadius(CardSurfaceStyle.MEDIA_BADGE_RADIUS)
+                .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 })
             }
             if (this.showTotalLabel && modernFeedTotalLabel(this.total, this.index).length > 0) {
-              Text(modernFeedTotalLabel(this.total, this.index)).fontSize(11).fontColor(Color.White)
+              Text(modernFeedTotalLabel(this.total, this.index))
+                .fontSize(10.5).fontWeight(FontWeight.Medium).fontColor(Color.White)
                 .fontFeature('"tnum" 1')
-                .backgroundColor('#88000000').borderRadius(5).padding(4)
+                .backgroundColor(CardSurfaceStyle.MEDIA_BADGE_BG)
+                .border(CardSurfaceStyle.MEDIA_BADGE_BORDER)
+                .borderRadius(CardSurfaceStyle.MEDIA_BADGE_RADIUS)
+                .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 })
             }
           }.width('100%').height('100%').justifyContent(FlexAlign.End)
             .alignItems(VerticalAlign.Bottom).padding(8).hitTestBehavior(HitTestMode.None)
@@ -501,15 +560,14 @@ export struct ModernThreadPreviewImage {
       // 已加载的共享节点保持透明且不挂边框，避免占位底与细边随转场放大出现亮边。
       .backgroundColor(this.loaded ? Color.Transparent : AppTheme.SURFACE_MUTED)
       .borderRadius(PREVIEW_RADIUS).clip(true)
-      .geometryTransition(this.sharedBindingEnabled && this.resolvedSource().length > 0
+      .geometryTransition(this.transitionActive && this.sharedBindingEnabled && this.resolvedSource().length > 0
         ? this.imageTransition.id(this.resolvedSource(), this.index) : '', { follow: true })
       .renderFit(RenderFit.RESIZE_FILL)
       .accessibilityText(`${this.frame().long ? '长图，' : ''}第 ${this.index + 1} 张图片，共 ${this.total} 张`)
       .onClick(() => { this.openImage(); })
     }.width(this.frame().width).height(this.frame().height)
       .borderRadius(PREVIEW_RADIUS)
-      .border({ width: 0.5, color: AppTheme.DIVIDER })
-      .onVisibleAreaChange([0], (visible: boolean): void => { this.visible = visible; })
+      .border(CardSurfaceStyle.mediaBorder())
   }
 }
 
@@ -566,12 +624,14 @@ export struct ThreadPreviewImages {
             onOpen: (): void => { this.onOpenImage(0); } })
           if (this.images.length > 1) {
             Text(`+${this.images.length - 1}`)
-              .fontSize(11)
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Medium)
               .fontColor(Color.White)
               .fontFeature('"tnum" 1')
-              .backgroundColor('#88000000')
-              .borderRadius(5)
-              .padding({ left: 5, right: 5, top: 3, bottom: 3 })
+              .backgroundColor(CardSurfaceStyle.MEDIA_BADGE_BG)
+              .border(CardSurfaceStyle.MEDIA_BADGE_BORDER)
+              .borderRadius(CardSurfaceStyle.MEDIA_BADGE_RADIUS)
+              .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 })
               .margin(8)
               .hitTestBehavior(HitTestMode.None)
           }
@@ -583,12 +643,12 @@ export struct ThreadPreviewImages {
               index: index, total: this.images.length, contentWidth: this.contentWidth, density: this.density,
               imageGap: this.resolvedGap(), transitionGallery: this.transitionGallery,
               onOpen: (): void => { this.onOpenImage(index); } })
-          }, (index: number) => `${index}:${this.images[index]}`)
+          }, (index: number) => `slot-${index}`)
         }.width('100%').alignItems(VerticalAlign.Top)
       }
     }
     .width('100%').alignItems(HorizontalAlign.Start)
-    .onAreaChange((_old: Area, area: Area) => {
+    .onSizeChange((_old: SizeOptions, area: SizeOptions) => {
       const width: number = Number(area.width);
       if (width > 0) {
         this.measuredByArea = true;

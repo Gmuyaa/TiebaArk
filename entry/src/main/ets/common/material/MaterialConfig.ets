@@ -97,26 +97,28 @@ export function modeLabel(mode: MaterialMode): string {
     case MaterialMode.SYSTEM:
       return '自动';
     case MaterialMode.ULTRA_THIN:
-      return '轻薄';
+      return '超薄';
     case MaterialMode.THIN:
-      return '轻薄';
+      return '薄';
     case MaterialMode.REGULAR:
-      return '适中';
+      return '常规';
     case MaterialMode.THICK:
-      return '厚重';
+      return '厚';
     case MaterialMode.ULTRA_THICK:
-      return '厚重';
+      return '超厚';
     default:
       return '自动';
   }
 }
 
-/** 沉浸材质设置页展示的四档厚度选项（与官方厚度语义对齐）。 */
+/** 沉浸材质设置页展示的厚度选项：自动 + 官方五档厚度（超薄 / 薄 / 常规 / 厚 / 超厚）。 */
 export const THICKNESS_MODES: MaterialMode[] = [
   MaterialMode.SYSTEM,
   MaterialMode.ULTRA_THIN,
+  MaterialMode.THIN,
   MaterialMode.REGULAR,
-  MaterialMode.THICK
+  MaterialMode.THICK,
+  MaterialMode.ULTRA_THICK
 ];
 
 export const ALL_MODES: MaterialMode[] = [
@@ -128,17 +130,19 @@ export const ALL_MODES: MaterialMode[] = [
   MaterialMode.ULTRA_THICK
 ];
 
-/** 将包含历史值（THIN/ULTRA_THICK）的厚度归位到四档分段索引。 */
+/** 将厚度枚举映射到分段索引（0=自动，1..5 对应超薄/薄/常规/厚/超厚）。 */
 export function thicknessOptionIndex(mode: MaterialMode): number {
   switch (mode) {
     case MaterialMode.ULTRA_THIN:
-    case MaterialMode.THIN:
       return 1;
-    case MaterialMode.REGULAR:
+    case MaterialMode.THIN:
       return 2;
-    case MaterialMode.THICK:
-    case MaterialMode.ULTRA_THICK:
+    case MaterialMode.REGULAR:
       return 3;
+    case MaterialMode.THICK:
+      return 4;
+    case MaterialMode.ULTRA_THICK:
+      return 5;
     case MaterialMode.SYSTEM:
     default:
       return 0;

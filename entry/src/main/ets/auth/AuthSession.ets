@@ -8,7 +8,7 @@
 import { common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { TbsResponse, TiebaApi } from '../api/TiebaApi';
+import { TbsResponse, UserApi } from '../api/UserApi';
 import { TiebaDevice, TiebaSession } from '../net/TiebaParams';
 import { mergeProfile, UserProfileInfo, avatarIdentity } from '../model/UserProfile';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
@@ -66,7 +66,7 @@ export class AuthSession {
   private readonly avatarRecheckDelaysMs: number[] = [1500, 2000, 2000, 2000, 2500, 4000, 6000, 8000, 12000];
   private credentialOperation: number = 0;
   private credentials: CredentialBundle = new CredentialBundle();
-  private api: TiebaApi = new TiebaApi();
+  private api: UserApi = new UserApi();
   /** 恢复中的 promise：并发调用（多个 VM 同时启动）只真正恢复一次 */
   private restoring: Promise<void> | undefined = undefined;
   private profileRefreshing: Promise<void> | undefined = undefined;

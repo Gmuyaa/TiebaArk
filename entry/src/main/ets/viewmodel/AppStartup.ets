@@ -7,7 +7,7 @@ import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { authSession } from '../auth/AuthSession';
 import { networkKindWatch } from '../utils/NetworkKindWatch';
-import { initForumAvatarCache } from '../utils/ForumAvatarPrefs';
+import { disposeForumAvatarCache, initForumAvatarCache } from '../utils/ForumAvatarPrefs';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { restoreForumCache } from './ForumReadCache';
 
@@ -31,4 +31,5 @@ export function startPostConsentServices(context: common.UIAbilityContext): void
 export function stopPostConsentServices(): void {
   postConsentStarted = false;
   networkKindWatch.stop();
+  disposeForumAvatarCache();
 }

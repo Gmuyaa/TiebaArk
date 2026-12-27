@@ -48,18 +48,19 @@ export struct RootPageHeader {
   }
 }
 
-/** 页面流内的普通二级页顶栏；状态栏避让由宿主统一承担。 */
+/** 页面流内或 HDS titleBar stackBuilder 共用的二级页顶栏。 */
 @ComponentV2
 export struct PageHeader {
   @Param title: string = '';
   @Param closeLabel: string = '';
+  @Param topInset: number = 0;
   @Event onBack: () => void = (): void => {};
   @BuilderParam actions: () => void = this.emptyActions;
 
   @Builder emptyActions() {}
 
   build() {
-    Row({ space: 8 }) {
+    Row({ space: 10 }) {
       if (this.closeLabel.length > 0) {
         GlassCircleButton({ symbol: $r('sys.symbol.xmark'), iconWeight: FontWeight.Regular,
           accessibilityLabel: this.closeLabel, onTap: (): void => { this.onBack(); } })
@@ -67,12 +68,15 @@ export struct PageHeader {
         GlassBackButton({ onTap: (): void => { this.onBack(); } })
       }
       Text(this.title).fontSize(UiLayout.HEADER_TITLE).maxFontScale(FONT_SCALE_MAX_CHROME).fontWeight(600)
-        .lineHeight('21fp').fontColor(AppTheme.TEXT_MAIN).maxLines(1)
+        .lineHeight('22fp').fontColor(AppTheme.TEXT_MAIN).maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
       this.actions()
     }
-    .width('100%').constraintSize({ minHeight: UiLayout.HEADER_HEIGHT })
-    .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER, top: 8, bottom: 8 })
+    .width('100%')
+    .height(UiLayout.HEADER_HEIGHT)
+    .margin({ top: this.topInset })
+    .padding({ left: UiLayout.PAGE_GUTTER, right: UiLayout.PAGE_GUTTER })
     .alignItems(VerticalAlign.Center)
+    .clip(false)
   }
 }

@@ -8,6 +8,8 @@ import { PostContentInline } from './PostContentInline';
 import { openContentPiece } from '../navigation/ContentNavigation';
 import { DetailTheme } from '../theme/Theme';
 import { SUB_REPLY_BODY_SIZE, SUB_REPLY_PREVIEW_LINE_HEIGHT } from '../common/appearance/PostTypography';
+import { SUB_PREVIEW_COLLAPSE_MAX_LINES, shouldCollapseSubPreviewItem } from '../model/LongTextCollapse';
+import { CollapseToggleRow } from './CollapseToggleRow';
 import {
   ThreadAuthorBadge, ThreadAuthorBadgeImage, ThreadAuthorBadgeInline, loadThreadAuthorBadgeImage
 } from './ThreadAuthorBadge';
@@ -33,8 +35,29 @@ export struct SubReplyPreviewItem {
   @Local visualSettings: VisualThemeStore = visualThemeStore;
   private badgeSeq: number = 0;
   @Require @Param sub: SubPostItem;
+  @Param availableWidthVp: number = 0;
+  @Param expanded: boolean = false;
   /** 点"查看图片"时回传图片地址 */
   @Event onViewImage: (url: string) => void = (): void => {};
+  @Event onToggleExpand: () => void = (): void => {};
+
+  @Computed
+  get isLongPreview(): boolean {
+    return shouldCollapseSubPreviewItem(
+      this.sub.author.displayName,
+      this.sub.replyToName,
+      this.sub.isThreadAuthor,
+      this.sub.replyToIsThreadAuthor,
+      this.sub.contents,
+      this.firstImageUrl().length > 0,
+      this.availableWidthVp,
+      SUB_REPLY_BODY_SIZE
+    );
+  }
+
+  private isPreviewCollapsed(): boolean {
+    return this.isLongPreview && !this.expanded;
+  }
 
   aboutToAppear(): void {
     this.refreshBadge();
@@ -77,43 +100,63 @@ export struct SubReplyPreviewItem {
   }
 
   build() {
-    Text() {
-      // 段首 LRM 锚定整段 LTR 对齐，避免中性昵称接 RTL 字符触发整段右对齐。
-      Span(`\u200E${isolateInlineText(this.sub.author.displayName)}`)
-        .fontColor(DetailTheme.SUB_REPLY_NAME)
-      if (this.sub.isThreadAuthor) {
-        ThreadAuthorBadgeInline({ badge: this.badge });
-      }
-      if (this.sub.replyToName.length > 0) {
-        Span(' 回复 ')
-          .fontColor(DetailTheme.COMMENT_ACTION)
-        Span(isolateInlineText(this.sub.replyToName))
+    Column() {
+      Text() {
+        // 段首 LRM 锚定整段 LTR 对齐，避免中性昵称接 RTL 字符触发整段右对齐。
+        Span(`\u200E${isolateInlineText(this.sub.author.displayName)}`)
           .fontColor(DetailTheme.SUB_REPLY_NAME)
-        if (this.sub.replyToIsThreadAuthor) {
+          .fontWeight(FontWeight.Medium)
+        if (this.sub.isThreadAuthor) {
           ThreadAuthorBadgeInline({ badge: this.badge });
         }
+        if (this.sub.replyToName.length > 0) {
+          Span(' 回复 ')
+            .fontColor(DetailTheme.COMMENT_ACTION)
+          Span(isolateInlineText(this.sub.replyToName))
+            .fontColor(DetailTheme.SUB_REPLY_NAME)
+            .fontWeight(FontWeight.Medium)
+          if (this.sub.replyToIsThreadAuthor) {
+            ThreadAuthorBadgeInline({ badge: this.badge });
+          }
+        }
+        Span('：')
+          .fontColor(DetailTheme.COMMENT_ACTION)
+
+        PostContentInline({
+          pieces: this.sub.contents,
+          emojiSize: PREVIEW_EMOJI_SIZE,
+          textColor: DetailTheme.SUB_REPLY_BODY,
+          accentColor: DetailTheme.ACCENT_DARK,
+          onActivate: (piece: ContentPiece): void => { openContentPiece(piece, this.getUIContext()); }
+        })
+
+        if (this.firstImageUrl().length > 0) {
+          Span(` ${PREVIEW_IMAGE_HINT}`)
+            .fontColor(DetailTheme.ACCENT_DARK)
+            .fontWeight(FontWeight.Medium)
+            .onClick(() => {
+              this.onViewImage(this.firstImageUrl());
+            })
+        }
       }
-      Span('：')
-        .fontColor(DetailTheme.COMMENT_ACTION)
+      .fontSize(SUB_REPLY_BODY_SIZE)
+      .lineHeight(`${SUB_REPLY_PREVIEW_LINE_HEIGHT}fp`)
+      .maxLines(this.isPreviewCollapsed() ? SUB_PREVIEW_COLLAPSE_MAX_LINES : undefined)
+      .textOverflow({ overflow: this.isPreviewCollapsed() ? TextOverflow.Ellipsis : TextOverflow.None })
+      .width('100%')
 
-      PostContentInline({
-        pieces: this.sub.contents,
-        emojiSize: PREVIEW_EMOJI_SIZE,
-        textColor: DetailTheme.SUB_REPLY_BODY,
-        accentColor: DetailTheme.ACCENT_DARK,
-        onActivate: (piece: ContentPiece): void => { openContentPiece(piece, this.getUIContext()); }
-      })
-
-      if (this.firstImageUrl().length > 0) {
-        Span(PREVIEW_IMAGE_HINT)
-          .fontColor(DetailTheme.ACCENT_DARK)
-          .onClick(() => {
-            this.onViewImage(this.firstImageUrl());
-          })
+      if (this.isLongPreview) {
+        CollapseToggleRow({
+          expanded: this.expanded,
+          expandLabel: '展开',
+          collapseLabel: '收起',
+          textSize: 12.5,
+          onToggle: (): void => { this.onToggleExpand(); }
+        })
+          .margin({ top: 2 })
       }
     }
-    .fontSize(SUB_REPLY_BODY_SIZE)
-    .lineHeight(`${SUB_REPLY_PREVIEW_LINE_HEIGHT}fp`)
     .width('100%')
+    .alignItems(HorizontalAlign.Start)
   }
 }

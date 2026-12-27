@@ -1,4 +1,4 @@
-import { TiebaApi } from '../api/TiebaApi';
+import { SearchApi } from '../api/SearchApi';
 import { UserSearchItem } from '../model/UserSearch';
 import { TiebaSession } from '../net/TiebaParams';
 
@@ -16,7 +16,7 @@ export class SearchUsersVM {
   private page: number = 0;
   private epoch: number = 0;
   private disposed: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private api: SearchApi = new SearchApi();
   private session: TiebaSession | undefined = undefined;
 
   reset(word: string, session?: TiebaSession): void {

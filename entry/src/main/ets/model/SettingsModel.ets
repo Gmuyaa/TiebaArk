@@ -37,6 +37,7 @@ export enum SettingsPane {
   OTHER_SETTINGS = 30,
   FORUM_DEFAULT_TAB = 31,
   HDS_MATERIAL = 32,
+  /** 已退役页面：隐私设置「隐藏的帖子」入口与面板已移除，编号保留不复用。 */
   HIDDEN_THREADS = 33,
   IMAGE_MENU = 34,
   MOTION = 35,
@@ -143,6 +144,9 @@ export interface SettingsState {
   homeFollowTabVisible?: boolean;
   forumRefreshVisible?: boolean;
   followRecentVisible?: boolean;
+  threadPersonalLevelVisible?: boolean;
+  threadForumLevelVisible?: boolean;
+  threadBawuBadgeVisible?: boolean;
   imageMenuSmartReach?: boolean;
   imageMenuLongPress?: boolean;
   forumSortSmartReach?: boolean;
@@ -173,8 +177,8 @@ export interface SettingsSearchItem {
   targetPane: SettingsPane;
 }
 
-export const SETTINGS_APP_VERSION: string = '1.2.1';
-export const SETTINGS_VERSION_CODE: string = '2612004';
+export const SETTINGS_APP_VERSION: string = '1.3.0';
+export const SETTINGS_VERSION_CODE: string = '2612005';
 export const SETTINGS_TARGET_PLATFORM: string = 'HarmonyOS API 26';
 
 function paneEntry(key: string, label: string, value: string, pane: SettingsPane): SettingsEntry {
@@ -253,7 +257,10 @@ export function buildSettingsCategoryEntries(pane: SettingsPane, state: Settings
         switchEntry('home_compose_visible', '首页发帖按钮', state.homeComposeVisible ?? true),
         switchEntry('home_follow_tab_visible', '首页关注频道', state.homeFollowTabVisible ?? true),
         switchEntry('forum_refresh_visible', '吧页刷新按钮', state.forumRefreshVisible ?? true),
-        switchEntry('follow_recent_visible', '进吧页我的足迹', state.followRecentVisible ?? true)
+        switchEntry('follow_recent_visible', '进吧页我的足迹', state.followRecentVisible ?? true),
+        switchEntry('thread_personal_level_visible', '个人等级', state.threadPersonalLevelVisible ?? true),
+        switchEntry('thread_forum_level_visible', '吧等级', state.threadForumLevelVisible ?? true),
+        switchEntry('thread_bawu_badge_visible', '吧务图标', state.threadBawuBadgeVisible ?? true)
       ];
       if (state.isSmWide === true) {
         entries.splice(2, 0,
@@ -310,9 +317,9 @@ const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
   { key: 'search_font_size', title: '文字大小', section: '外观', keywords: '字号 字体 缩放 放大 缩小 阅读', targetPane: SettingsPane.APPEARANCE },
   { key: 'search_forum_level', title: '等级标签', section: '外观', keywords: '吧等级 个人等级 徽章 头衔 简约 经典 钻石 宝石 胶囊', targetPane: SettingsPane.APPEARANCE },
   { key: 'search_app_icon', title: '应用图标', section: '外观', keywords: '桌面 图标 换图标 墨绿 松青 蔚蓝', targetPane: SettingsPane.APP_ICON },
-  { key: 'search_material', title: '沉浸材质', section: '外观', keywords: '毛玻璃 液态 透明 玻璃 通透度 材质 厚度 轻薄 适中 厚重 超薄 常规 厚 材质等级 自动 极致 均衡 精美 轻柔 流畅 光感', targetPane: SettingsPane.IMMERSIVE_MATERIAL },
-  { key: 'search_top_bar_blur', title: '顶栏模糊', section: '外观 · 沉浸材质', keywords: '毛玻璃 通透渐变 沉浸渐变 标准渐变 均匀模糊 滑动渐显 始终模糊 渐隐范围 模糊强度 灵敏度', targetPane: SettingsPane.IMMERSIVE_MATERIAL },
-  { key: 'search_top_nav', title: '首页顶栏', section: '布局', keywords: '导航栏 顶栏 大字标题 下拉切换 居中胶囊 杂志大字号 大标题下拉 居中微岛', targetPane: SettingsPane.NAVIGATION_LAYOUT },
+  { key: 'search_material', title: '沉浸材质', section: '外观', keywords: '毛玻璃 液态 透明 玻璃 通透度 材质 厚度 超薄 薄 常规 厚 超厚 轻薄 适中 厚重 材质等级 自动 极致 均衡 轻柔 流畅 光感', targetPane: SettingsPane.IMMERSIVE_MATERIAL },
+  { key: 'search_top_bar_blur', title: '顶栏模糊', section: '外观 · 沉浸材质', keywords: '毛玻璃 淡雾 通透渐变 沉浸渐变 顶栏柔雾 强度 模糊强度', targetPane: SettingsPane.IMMERSIVE_MATERIAL },
+  { key: 'search_top_nav', title: '首页顶栏', section: '布局', keywords: '导航栏 顶栏 大字标题 下拉切换 左侧胶囊 居中胶囊 杂志大字号 大标题下拉 微胶囊', targetPane: SettingsPane.NAVIGATION_LAYOUT },
   { key: 'search_feed_card_style', title: '帖子列表', section: '布局', keywords: '卡片 平铺 通栏 列表 边距 分割线 信息流', targetPane: SettingsPane.NAVIGATION_LAYOUT },
   { key: 'search_sm_wide_columns', title: '帖子列数', section: '布局', keywords: '双列 单列 分栏 阔直板 信息流 列数', targetPane: SettingsPane.NAVIGATION_LAYOUT },
   { key: 'search_thread_detail_style', title: '帖子详情', section: '布局', keywords: '帖子页 帖子页样式 详情 卡片 平铺 通栏 一楼一卡 经典通栏 评论 楼中楼', targetPane: SettingsPane.NAVIGATION_LAYOUT },
@@ -323,6 +330,7 @@ const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
   { key: 'search_home_follow_tab', title: '首页关注频道', section: '布局', keywords: '首页 关注 页签 频道 标签 隐藏', targetPane: SettingsPane.NAVIGATION_LAYOUT },
   { key: 'search_forum_refresh', title: '吧页刷新按钮', section: '布局', keywords: '悬浮按钮 刷新 吧页 隐藏 按钮', targetPane: SettingsPane.NAVIGATION_LAYOUT },
   { key: 'search_follow_recent', title: '进吧页我的足迹', section: '布局', keywords: '进吧 足迹 我的足迹 最近逛的吧 隐藏 历史', targetPane: SettingsPane.NAVIGATION_LAYOUT },
+  { key: 'search_thread_badges', title: '帖子页徽章', section: '布局', keywords: '帖子页 个人等级 吧等级 吧务图标 吧主 小吧 徽章 标识 标签 隐藏 显示', targetPane: SettingsPane.NAVIGATION_LAYOUT },
   { key: 'search_voice_style', title: '语音样式', section: '媒体', keywords: '语音 音频 进度条 声波 气泡', targetPane: SettingsPane.BROWSING },
   { key: 'search_image_quality', title: '画质与播放', section: '媒体', keywords: 'wifi 移动网络 移动数据 画质 原图 高清 省流 不自动加载', targetPane: SettingsPane.BROWSING },
   { key: 'search_gif', title: '动图自动播放', section: '媒体', keywords: 'gif 表情 动画 流量', targetPane: SettingsPane.BROWSING },

@@ -4,7 +4,7 @@
  */
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { ForumApi } from '../api/ForumApi';
 import { authSession } from '../auth/AuthSession';
 import { FollowForumItem } from '../model/FollowForum';
 import { FORUM_AVATAR_URL_TTL_MS } from '../model/CachePolicy';
@@ -30,7 +30,7 @@ export class RecentForumsVM {
   @Trace forums: RecentForumItem[] = [];
   @Trace loaded: boolean = false;
 
-  private api: TiebaApi = new TiebaApi();
+  private api: ForumApi = new ForumApi();
   private hostContext: common.UIAbilityContext | undefined = undefined;
   private disposed: boolean = false;
   private readEpoch: number = 0;

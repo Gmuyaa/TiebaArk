@@ -1,36 +1,30 @@
-/** 设置 → 外观 → 沉浸材质 → 顶栏模糊：实时预览与参数滑块调节。 */
+/** 设置 → 外观 → 沉浸材质 → 顶栏模糊：仅保留「淡雾 / 通透渐变 / 关闭」切换与强度调节，高度沿用全站体验逻辑。 */
 import { common } from '@kit.AbilityKit';
 import {
-  ALL_TOP_BAR_BLUR_SENSITIVITIES,
   ALL_TOP_BAR_BLUR_STYLES,
-  ALL_TOP_BAR_BLUR_TRIGGERS,
-  TOP_BAR_BLUR_FADE_MAX,
-  TOP_BAR_BLUR_FADE_MIN,
-  TOP_BAR_BLUR_FADE_STEP,
   TOP_BAR_BLUR_RADIUS_MAX,
   TOP_BAR_BLUR_RADIUS_MIN,
   TOP_BAR_BLUR_RADIUS_STEP,
+  TOP_BAR_EXPERIENCE_FADE_VP,
   TopBarBlurConfig,
-  TopBarBlurSensitivity,
   TopBarBlurStyle,
-  TopBarBlurTrigger,
   forumBaseBlurRadius,
   forumBlurStopsFor,
   isDefaultTopBarBlur,
-  topBarBlurSensitivityLabel,
+  normalizeTopBarBlurStyle,
   topBarBlurStyleLabel,
-  topBarBlurSupportsGradientParams,
-  topBarBlurTriggerLabel
+  topBarBlurUsesBackdropBlur
 } from '../model/TopBarBlur';
-import { buildOptions } from '../model/SettingsModel';
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
 import { sliderMaterial } from '../common/appearance/MotionPolicy';
 import { AppTheme } from '../theme/Theme';
+import { BottomScrimSurface } from './BottomFadeScrim';
+import { TopBarFogScrim } from './TopBarBlurScrim';
 import {
   SettingsActionRow,
   SettingsCard,
-  SettingsOptionRow,
+  SettingsSegmentRow,
   SettingsStatusKind,
   SettingsStatusLine
 } from './SettingsComponents';
@@ -40,24 +34,30 @@ const PREVIEW_BAR_HEIGHT_VP: number = 46;
 
 @ComponentV2
 export struct TopBarBlurPane {
-  @Local popupKey: string = '';
-
   private hostContext(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
-  private togglePopup(key: string): void {
-    this.popupKey = this.popupKey === key ? '' : key;
+  private styleOptions(): string[] {
+    return ALL_TOP_BAR_BLUR_STYLES.map((style: TopBarBlurStyle): string => topBarBlurStyleLabel(style));
+  }
+
+  private styleSelectedIndex(): number {
+    const current: TopBarBlurStyle = normalizeTopBarBlurStyle(topBarBlurStore.style as number);
+    const idx: number = ALL_TOP_BAR_BLUR_STYLES.indexOf(current);
+    return idx >= 0 ? idx : 1;
   }
 
   private previewRadius(config: TopBarBlurConfig): number {
-    if (config.style === TopBarBlurStyle.OFF) { return 0; }
+    if (!topBarBlurUsesBackdropBlur(config.style)) { return 0; }
     // 预览区高度远小于整屏，略微放大半径让 0~128 滑块变化在卡片内更直观可辨。
     return Math.round(forumBaseBlurRadius(config.style, config.radius) * 1.45 * 10) / 10;
   }
 
-  private previewStops(config: TopBarBlurConfig): FractionStop[] {
-    return forumBlurStopsFor(config.style, config.fadeHeight, 12, PREVIEW_BAR_HEIGHT_VP - 12, PREVIEW_HEIGHT_VP);
+  private previewStops(): FractionStop[] {
+    return forumBlurStopsFor(
+      TopBarBlurStyle.IMMERSIVE_GRADIENT, TOP_BAR_EXPERIENCE_FADE_VP, 12, PREVIEW_BAR_HEIGHT_VP - 12, PREVIEW_HEIGHT_VP
+    );
   }
 
   build() {
@@ -67,18 +67,9 @@ export struct TopBarBlurPane {
       SettingsCard({
         marginTop: SettingsLayout.GROUP_GAP,
         content: (): void => {
-          this.ModeRows();
+          this.ControlRows();
         }
       })
-
-      if (topBarBlurSupportsGradientParams(topBarBlurStore.style)) {
-        SettingsCard({
-          marginTop: SettingsLayout.GROUP_GAP,
-          content: (): void => {
-            this.SliderRows();
-          }
-        })
-      }
 
       SettingsCard({
         marginTop: SettingsLayout.GROUP_GAP,
@@ -122,7 +113,6 @@ export struct TopBarBlurPane {
       label: '恢复默认',
       busy: isDefaultTopBarBlur(topBarBlurStore.snapshot()),
       onTap: (): void => {
-        this.popupKey = '';
         void topBarBlurStore.resetDefaults(this.hostContext());
       }
     }).id('settings-top-bar-blur-reset')
@@ -132,7 +122,7 @@ export struct TopBarBlurPane {
   private PreviewContent() {
     Stack({ alignContent: Alignment.TopStart }) {
       Column({ space: 8 }) {
-        // 高对比度彩色网格 + 骨架条：避免与模拟顶栏叠字，同时让强度与渐隐拖尾一眼可辨。
+        // 高对比度彩色网格 + 骨架条：避免与模拟顶栏叠字，同时让淡雾与通透渐变差异一眼可辨。
         Row({ space: 8 }) {
           Row().layoutWeight(1).height(44).borderRadius(10).backgroundColor(AppTheme.ACCENT).opacity(0.62)
           Row().layoutWeight(1).height(44).borderRadius(10).backgroundColor(AppTheme.GOLD).opacity(0.68)
@@ -164,8 +154,16 @@ export struct TopBarBlurPane {
       .padding({ left: 12, right: 12, top: 8, bottom: 10 })
       .backgroundColor(AppTheme.CARD)
       .linearGradientBlur(this.previewRadius(topBarBlurStore.snapshot()), {
-        fractionStops: this.previewStops(topBarBlurStore.snapshot()),
+        fractionStops: this.previewStops(),
         direction: GradientDirection.Bottom
+      })
+
+      TopBarFogScrim({
+        visible: normalizeTopBarBlurStyle(topBarBlurStore.style as number) !== TopBarBlurStyle.OFF,
+        coreHeight: PREVIEW_BAR_HEIGHT_VP,
+        featherHeight: TOP_BAR_EXPERIENCE_FADE_VP,
+        surfaceMode: BottomScrimSurface.DETAIL,
+        hdsPaired: true
       })
 
       Row({ space: 10 }) {
@@ -192,77 +190,23 @@ export struct TopBarBlurPane {
   }
 
   @Builder
-  private ModeRows() {
-    SettingsOptionRow({
-      label: '模糊样式',
-      value: topBarBlurStyleLabel(topBarBlurStore.style),
-      showDivider: topBarBlurStore.style !== TopBarBlurStyle.OFF,
-      popupOpen: this.popupKey === 'blur_style',
-      items: buildOptions(
-        ALL_TOP_BAR_BLUR_STYLES.map((style: TopBarBlurStyle): string => topBarBlurStyleLabel(style)),
-        ALL_TOP_BAR_BLUR_STYLES.indexOf(topBarBlurStore.style),
-        'blur_style'
-      ),
-      onTap: (): void => { this.togglePopup('blur_style'); },
-      onPick: (index: number): void => {
-        this.popupKey = '';
+  private ControlRows() {
+    SettingsSegmentRow({
+      label: '样式',
+      options: this.styleOptions(),
+      selectedIndex: this.styleSelectedIndex(),
+      showDivider: normalizeTopBarBlurStyle(topBarBlurStore.style as number) !== TopBarBlurStyle.OFF,
+      onSelect: (index: number): void => {
         if (index >= 0 && index < ALL_TOP_BAR_BLUR_STYLES.length) {
           void topBarBlurStore.setStyle(ALL_TOP_BAR_BLUR_STYLES[index], this.hostContext());
         }
-      },
-      onPopupClosed: (): void => { if (this.popupKey === 'blur_style') { this.popupKey = ''; } }
+      }
     }).id('settings-top-bar-blur-style')
 
-    if (topBarBlurStore.style !== TopBarBlurStyle.OFF) {
-      SettingsOptionRow({
-        label: '触发方式',
-        value: topBarBlurTriggerLabel(topBarBlurStore.trigger),
-        showDivider: true,
-        popupOpen: this.popupKey === 'blur_trigger',
-        items: buildOptions(
-          ALL_TOP_BAR_BLUR_TRIGGERS.map((trigger: TopBarBlurTrigger): string => topBarBlurTriggerLabel(trigger)),
-          ALL_TOP_BAR_BLUR_TRIGGERS.indexOf(topBarBlurStore.trigger),
-          'blur_trigger'
-        ),
-        onTap: (): void => { this.togglePopup('blur_trigger'); },
-        onPick: (index: number): void => {
-          this.popupKey = '';
-          if (index >= 0 && index < ALL_TOP_BAR_BLUR_TRIGGERS.length) {
-            void topBarBlurStore.setTrigger(ALL_TOP_BAR_BLUR_TRIGGERS[index], this.hostContext());
-          }
-        },
-        onPopupClosed: (): void => { if (this.popupKey === 'blur_trigger') { this.popupKey = ''; } }
-      }).id('settings-top-bar-blur-trigger')
-
-      SettingsOptionRow({
-        label: '触发灵敏度',
-        value: topBarBlurSensitivityLabel(topBarBlurStore.sensitivity),
-        interactionEnabled: topBarBlurStore.trigger === TopBarBlurTrigger.ON_SCROLL,
-        showDivider: false,
-        popupOpen: this.popupKey === 'blur_sensitivity',
-        items: buildOptions(
-          ALL_TOP_BAR_BLUR_SENSITIVITIES.map((s: TopBarBlurSensitivity): string => topBarBlurSensitivityLabel(s)),
-          ALL_TOP_BAR_BLUR_SENSITIVITIES.indexOf(topBarBlurStore.sensitivity),
-          'blur_sensitivity'
-        ),
-        onTap: (): void => { this.togglePopup('blur_sensitivity'); },
-        onPick: (index: number): void => {
-          this.popupKey = '';
-          if (index >= 0 && index < ALL_TOP_BAR_BLUR_SENSITIVITIES.length) {
-            void topBarBlurStore.setSensitivity(ALL_TOP_BAR_BLUR_SENSITIVITIES[index], this.hostContext());
-          }
-        },
-        onPopupClosed: (): void => { if (this.popupKey === 'blur_sensitivity') { this.popupKey = ''; } }
-      }).id('settings-top-bar-blur-sensitivity')
-    }
-  }
-
-  @Builder
-  private SliderRows() {
-    Column() {
+    if (normalizeTopBarBlurStyle(topBarBlurStore.style as number) !== TopBarBlurStyle.OFF) {
       Column({ space: 6 }) {
         Row() {
-          Text('模糊强度')
+          Text('强度')
             .fontSize(SettingsLayout.LABEL_SIZE)
             .fontColor(AppTheme.TEXT_MAIN)
             .layoutWeight(1)
@@ -294,46 +238,6 @@ export struct TopBarBlurPane {
         top: SettingsLayout.ROW_PAD_V,
         bottom: 6
       })
-
-      Divider()
-        .color(AppTheme.DIVIDER)
-        .strokeWidth(0.5)
-        .margin({ left: SettingsLayout.ROW_PAD_L })
-
-      Column({ space: 6 }) {
-        Row() {
-          Text('渐隐范围')
-            .fontSize(SettingsLayout.LABEL_SIZE)
-            .fontColor(AppTheme.TEXT_MAIN)
-            .layoutWeight(1)
-          Text(`${topBarBlurStore.fadeHeight}`)
-            .fontSize(SettingsLayout.VALUE_SIZE)
-            .fontColor(AppTheme.VALUE_TEXT)
-        }.width('100%')
-
-        Slider({
-          value: topBarBlurStore.fadeHeight,
-          min: TOP_BAR_BLUR_FADE_MIN,
-          max: TOP_BAR_BLUR_FADE_MAX,
-          step: TOP_BAR_BLUR_FADE_STEP,
-          style: SliderStyle.InSet
-        })
-          .systemMaterial(sliderMaterial())
-          .width('100%')
-          .selectedColor(AppTheme.ACCENT)
-          .id('settings-top-bar-blur-fade')
-          .onChange((value: number, mode: SliderChangeMode): void => {
-            const commit: boolean = mode === SliderChangeMode.End || mode === SliderChangeMode.Click;
-            void topBarBlurStore.setFadeHeight(value, this.hostContext(), commit);
-          })
-      }
-      .width('100%')
-      .padding({
-        left: SettingsLayout.ROW_PAD_L,
-        right: SettingsLayout.ROW_PAD_R,
-        top: SettingsLayout.ROW_PAD_V,
-        bottom: 6
-      })
-    }.width('100%')
+    }
   }
 }

@@ -196,6 +196,54 @@ export class ProtoReader {
     return b;
   }
 
+  /** 32 位 varint 快路径（无 BigInt 分配），兼容负数 int32 的 10 字节补码编码。 */
+  private readVarint32(): number {
+    const b0: number = this.readByte();
+    if ((b0 & 0x80) === 0) { return b0; }
+    let value: number = b0 & 0x7f;
+    const b1: number = this.readByte();
+    value |= (b1 & 0x7f) << 7;
+    if ((b1 & 0x80) === 0) { return value; }
+    const b2: number = this.readByte();
+    value |= (b2 & 0x7f) << 14;
+    if ((b2 & 0x80) === 0) { return value; }
+    const b3: number = this.readByte();
+    value |= (b3 & 0x7f) << 21;
+    if ((b3 & 0x80) === 0) { return value; }
+    const b4: number = this.readByte();
+    value = (value | ((b4 & 0x0f) << 28)) | 0;
+    if ((b4 & 0x80) === 0) { return value; }
+    for (let i = 5; i < VARINT_MAX_BYTES; i++) {
+      if ((this.readByte() & 0x80) === 0) {
+        return value;
+      }
+    }
+    throw new ProtoError('varint exceeds 10 bytes');
+  }
+
+  /** 读取非负长度前缀（1~2 字节走零 BigInt 快路径，异常负值与超限统一报错）。 */
+  private readLength(): number {
+    const b0: number = this.readByte();
+    if ((b0 & 0x80) === 0) { return b0; }
+    const b1: number = this.readByte();
+    if ((b1 & 0x80) === 0) { return (b0 & 0x7f) | ((b1 & 0x7f) << 7); }
+    this.pos -= 2;
+    const len: number = Number(this.readVarint());
+    if (len < 0) {
+      throw new ProtoError(`negative length ${len}`);
+    }
+    return len;
+  }
+
+  private skipVarint(): void {
+    for (let i = 0; i < VARINT_MAX_BYTES; i++) {
+      if ((this.readByte() & 0x80) === 0) {
+        return;
+      }
+    }
+    throw new ProtoError('varint exceeds 10 bytes');
+  }
+
   /** 读取 varint，返回 bigint 以免丢失 int64 精度 */
   readVarint(): bigint {
     let result: bigint = BigInt(0);
@@ -213,12 +261,12 @@ export class ProtoReader {
 
   /** 读取 tag，记录 wire type，返回字段编号 */
   readTag(): number {
-    const tag: bigint = this.readVarint();
-    const fieldNumber: number = Number(tag >> BigInt(3));
+    const tag: number = this.readVarint32() >>> 0;
+    const fieldNumber: number = tag >>> 3;
     if (fieldNumber <= 0) {
       throw new ProtoError(`invalid field number ${fieldNumber}`);
     }
-    this.lastWireType = Number(tag & BigInt(7)) as WireType;
+    this.lastWireType = (tag & 7) as WireType;
     return fieldNumber;
   }
 
@@ -228,9 +276,7 @@ export class ProtoReader {
   }
 
   readInt32(): number {
-    const v: bigint = this.readVarint();
-    // 负数会被编码为 10 字节的补码形式，取低 32 位还原
-    return Number(BigInt.asIntN(32, v));
+    return this.readVarint32();
   }
 
   readInt64(): bigint {
@@ -242,7 +288,19 @@ export class ProtoReader {
   }
 
   readBool(): boolean {
-    return this.readVarint() !== BigInt(0);
+    const b0: number = this.readByte();
+    if ((b0 & 0x80) === 0) {
+      return b0 !== 0;
+    }
+    let nonZero: boolean = (b0 & 0x7f) !== 0;
+    for (let i = 1; i < VARINT_MAX_BYTES; i++) {
+      const b: number = this.readByte();
+      if ((b & 0x7f) !== 0) { nonZero = true; }
+      if ((b & 0x80) === 0) {
+        return nonZero;
+      }
+    }
+    throw new ProtoError('varint exceeds 10 bytes');
   }
 
   readSint64(): bigint {
@@ -270,10 +328,7 @@ export class ProtoReader {
   }
 
   readBytes(): Uint8Array {
-    const len: number = Number(this.readVarint());
-    if (len < 0) {
-      throw new ProtoError(`negative length ${len}`);
-    }
+    const len: number = this.readLength();
     this.require(len);
     const out: Uint8Array = this.buf.slice(this.pos, this.pos + len);
     this.pos += len;
@@ -289,10 +344,7 @@ export class ProtoReader {
    * readTag() 之后的 position 指向长度前缀，自己 `fromSlice(position, len)` 会从长度字节开始解析而错位。
    */
   readMessageView(): ProtoReader {
-    const len: number = Number(this.readVarint());
-    if (len < 0) {
-      throw new ProtoError(`negative length ${len}`);
-    }
+    const len: number = this.readLength();
     this.require(len);
     const view: ProtoReader = ProtoReader.fromSlice(this.buf, this.pos, len);
     this.pos += len;
@@ -300,22 +352,29 @@ export class ProtoReader {
   }
 
   readString(): string {
-    return decodeUtf8(this.readBytes());
+    const len: number = this.readLength();
+    this.require(len);
+    const slice: Uint8Array = this.buf.subarray(this.pos, this.pos + len);
+    this.pos += len;
+    return decodeUtf8(slice);
   }
 
   /** 跳过当前字段。遇到未知字段编号时必须调用，否则会读串位。 */
   skipField(): void {
     switch (this.lastWireType) {
       case WireType.VARINT:
-        this.readVarint();
+        this.skipVarint();
         break;
       case WireType.FIXED64:
         this.require(8);
         this.pos += 8;
         break;
-      case WireType.LENGTH_DELIMITED:
-        this.readBytes();
+      case WireType.LENGTH_DELIMITED: {
+        const len: number = this.readLength();
+        this.require(len);
+        this.pos += len;
         break;
+      }
       case WireType.FIXED32:
         this.require(4);
         this.pos += 4;

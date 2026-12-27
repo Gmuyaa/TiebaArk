@@ -20,7 +20,7 @@ import { haptics } from '../common/appearance/Haptics';
 import { smartReachStore, SmartReachStore } from '../common/appearance/SmartReachStore';
 import { holdingSide, HoldingSession } from '../model/SmartReach';
 import { MotionHoldingSource } from '../common/appearance/MotionHoldingSource';
-import { themeModeStore } from '../common/appearance/ThemeModeStore';
+import { ForumBottomNavStyle } from '../common/appearance/ForumBottomNavStyle';
 
 const BAR_HEIGHT: number = 46;
 const BAR_PADDING: number = 5;
@@ -83,6 +83,9 @@ export struct ForumBottomGlassNav {
   @Local panelProgress: number = 0;
   /** true 时表示手指正在实时拖动展开/收起，关闭隐式动画以保证零延迟跟手。 */
   @Local isDraggingPanel: boolean = false;
+  /** 底栏完全收起后置 true，将隐藏态玻璃材质切为 Hidden 避免列表滚动期间每帧触发模糊重采样。 */
+  @Local private barHiddenSettled: boolean = false;
+  private barHideTimer: number = -1;
 
   private panelAnimRevision: number = 0;
   /** 记录内部主动结算的目标态，避免 @Monitor('panelOpen') 重复启动动画覆盖带初速度的弹簧。 */
@@ -110,9 +113,36 @@ export struct ForumBottomGlassNav {
 
   aboutToDisappear(): void {
     this.alive = false;
+    if (this.barHideTimer >= 0) {
+      clearTimeout(this.barHideTimer);
+      this.barHideTimer = -1;
+    }
     this.clearHoldingTimer();
     this.clearSortSlideTimer();
     this.stopHoldingSubscription();
+  }
+
+  @Monitor('barHidden', 'panelOpen', 'panelMounted', 'isDraggingPanel')
+  private syncBarHiddenSettled(): void {
+    if (this.barHideTimer >= 0) {
+      clearTimeout(this.barHideTimer);
+      this.barHideTimer = -1;
+    }
+    if (!this.effectiveBarHidden()) {
+      this.barHiddenSettled = false;
+      return;
+    }
+    const settleMs: number = motionDuration(240);
+    if (settleMs === 0) {
+      this.barHiddenSettled = true;
+      return;
+    }
+    this.barHideTimer = setTimeout((): void => {
+      this.barHideTimer = -1;
+      if (this.alive && this.effectiveBarHidden()) {
+        this.barHiddenSettled = true;
+      }
+    }, settleMs);
   }
 
   private clearHoldingTimer(): void {
@@ -601,15 +631,15 @@ export struct ForumBottomGlassNav {
   }
 
   private indicatorFillColor(): ResourceColor {
-    return themeModeStore.isDark ? '#94000000' : '#14000000';
+    return ForumBottomNavStyle.indicatorFill();
   }
 
   private activeTabTextColor(): ResourceColor {
-    return themeModeStore.isDark ? '#FFFFFF' : AppTheme.ACCENT;
+    return ForumBottomNavStyle.activeTabText();
   }
 
   private inactiveTabTextColor(): ResourceColor {
-    return themeModeStore.isDark ? '#75FFFFFF' : AppTheme.TEXT_MAIN;
+    return ForumBottomNavStyle.inactiveTabText();
   }
 
   private effectiveBarHidden(): boolean {
@@ -647,7 +677,7 @@ export struct ForumBottomGlassNav {
       .width(this.panelWidth())
       .height(this.effectivePanelHeight(this.visibleState()))
       .borderRadius(26)
-      .backgroundColor(themeModeStore.isDark ? '#5C0B0D12' : '#26FFFFFF')
+      .backgroundColor(ForumBottomNavStyle.panelBackdrop())
       .systemMaterial(materialManager.officialOf(MaterialSlot.BOTTOM_BAR, true))
       .hitTestBehavior(HitTestMode.None)
   }
@@ -673,12 +703,12 @@ export struct ForumBottomGlassNav {
           .fontSize(14)
           .maxFontScale(1.1)
           .fontWeight(FontWeight.Medium)
-          .fontColor(themeModeStore.isDark ? '#E6FFFFFF' : AppTheme.TEXT_MAIN)
+          .fontColor(ForumBottomNavStyle.sortText())
           .maxLines(1)
         Text('⇅')
           .fontSize(12)
           .fontWeight(FontWeight.Medium)
-          .fontColor(themeModeStore.isDark ? '#88FFFFFF' : AppTheme.TEXT_SUB)
+          .fontColor(ForumBottomNavStyle.sortArrow())
       }
       .alignItems(VerticalAlign.Center)
     }
@@ -704,7 +734,7 @@ export struct ForumBottomGlassNav {
             .width(26 + this.clampedProgress() * 14)
             .height(3)
             .borderRadius(1.5)
-            .backgroundColor(themeModeStore.isDark ? '#66FFFFFF' : '#3D000000')
+            .backgroundColor(ForumBottomNavStyle.grabHandle())
         }
         .width(64)
         .height(10)
@@ -767,7 +797,7 @@ export struct ForumBottomGlassNav {
             .justifyContent(FlexAlign.Center)
             .alignItems(VerticalAlign.Center)
             .accessibilityText(`分区 ${tab.name}${tab.id === this.selectedId ? '，已选中' : ''}`)
-            .onAreaChange((_old: Area, area: Area): void => {
+            .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
               const w: number = Math.ceil(Number(area.width));
               if (w > 0 && this.slotWidths.get(tab.id) !== w) {
                 this.slotWidths.set(tab.id, w);
@@ -825,26 +855,14 @@ export struct ForumBottomGlassNav {
         .width(tab.id === this.selectedId ? 6 : 4.5)
         .height(tab.id === this.selectedId ? 6 : 4.5)
         .borderRadius(3)
-        .backgroundColor(
-          tab.id === this.selectedId
-            ? '#5AC8FA'
-            : (themeModeStore.isDark ? '#38FFFFFF' : '#30000000')
-        )
-        .shadow(
-          tab.id === this.selectedId
-            ? { radius: 8, color: '#CC5AC8FA', offsetX: 0, offsetY: 0 }
-            : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 }
-        )
+        .backgroundColor(ForumBottomNavStyle.partitionDot(tab.id === this.selectedId))
+        .shadow(ForumBottomNavStyle.partitionDotShadow(tab.id === this.selectedId))
 
       Text(tab.name)
         .fontSize(14)
         .maxFontScale(1.15)
         .fontWeight(tab.id === this.selectedId ? FontWeight.Bold : FontWeight.Normal)
-        .fontColor(
-          tab.id === this.selectedId
-            ? (themeModeStore.isDark ? '#FFFFFF' : AppTheme.ACCENT)
-            : (themeModeStore.isDark ? '#BDFFFFFF' : AppTheme.TEXT_MAIN)
-        )
+        .fontColor(ForumBottomNavStyle.partitionLabel(tab.id === this.selectedId))
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
@@ -854,11 +872,7 @@ export struct ForumBottomGlassNav {
     .height(34)
     .padding({ left: 12, right: 12 })
     .borderRadius(10)
-    .backgroundColor(
-      tab.id === this.selectedId
-        ? (themeModeStore.isDark ? '#94000000' : '#14000000')
-        : Color.Transparent
-    )
+    .backgroundColor(tab.id === this.selectedId ? ForumBottomNavStyle.indicatorFill() : Color.Transparent)
     .alignItems(VerticalAlign.Center)
     .accessibilityText(`分区 ${tab.name}${tab.id === this.selectedId ? '，已选中' : ''}`)
     .onClick((): void => {
@@ -988,7 +1002,7 @@ export struct ForumBottomGlassNav {
                   .width(30)
                   .height(3.5)
                   .borderRadius(2)
-                  .backgroundColor(themeModeStore.isDark ? '#47FFFFFF' : '#2E000000')
+                  .backgroundColor(ForumBottomNavStyle.panelHandle())
               }
               .width('100%')
               .height(14)
@@ -1004,14 +1018,14 @@ export struct ForumBottomGlassNav {
                   Text('全部分区')
                     .fontSize(14)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor(themeModeStore.isDark ? '#F2FFFFFF' : AppTheme.TEXT_MAIN)
+                    .fontColor(ForumBottomNavStyle.panelTitle())
                   Text(`${this.featurePartitions(this.visibleState()).length}`)
                     .fontSize(11)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(themeModeStore.isDark ? '#99FFFFFF' : AppTheme.TEXT_SUB)
+                    .fontColor(ForumBottomNavStyle.panelCountText())
                     .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
                     .borderRadius(8)
-                    .backgroundColor(themeModeStore.isDark ? '#1AFFFFFF' : '#12000000')
+                    .backgroundColor(ForumBottomNavStyle.panelCountBg())
                 }
                 .alignItems(VerticalAlign.Center)
 
@@ -1023,16 +1037,12 @@ export struct ForumBottomGlassNav {
                       Text(label)
                         .fontSize(11)
                         .fontWeight(this.currentSort === sortVal ? FontWeight.Bold : FontWeight.Normal)
-                        .fontColor(
-                          this.currentSort === sortVal
-                            ? (themeModeStore.isDark ? '#FFFFFF' : AppTheme.ACCENT)
-                            : (themeModeStore.isDark ? '#75FFFFFF' : AppTheme.TEXT_MUTED)
-                        )
+                        .fontColor(ForumBottomNavStyle.panelSortText(this.currentSort === sortVal))
                         .padding({ left: 9, right: 9, top: 4, bottom: 4 })
                         .borderRadius(10)
                         .backgroundColor(
                           this.currentSort === sortVal
-                            ? (themeModeStore.isDark ? '#94000000' : AppTheme.CARD)
+                            ? ForumBottomNavStyle.panelSortSelectedBg()
                             : Color.Transparent
                         )
                         .onClick((): void => {
@@ -1044,7 +1054,7 @@ export struct ForumBottomGlassNav {
                   }
                   .padding(2.5)
                   .borderRadius(12)
-                  .backgroundColor(themeModeStore.isDark ? '#28000000' : AppTheme.SURFACE_MUTED)
+                  .backgroundColor(ForumBottomNavStyle.panelSortTrackBg())
                 }
               }
               .width('100%')
@@ -1132,7 +1142,7 @@ export struct ForumBottomGlassNav {
           Column()
             .width('100%')
             .height(0.8)
-            .backgroundColor(themeModeStore.isDark ? '#16FFFFFF' : '#12000000')
+            .backgroundColor(ForumBottomNavStyle.panelDivider())
         }
         .width('100%')
         .opacity(this.fluidContentOpacity())
@@ -1148,7 +1158,7 @@ export struct ForumBottomGlassNav {
       }
       .width(this.panelWidth())
       .translate({ y: -this.overpullAmount() * 12 })
-      .onAreaChange((_old: Area, area: Area): void => {
+      .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
         const h: number = Math.ceil(Number(area.height));
         if (h > 0 && Math.abs(h - this.panelMeasuredHeight) > 0.5) {
           this.panelMeasuredHeight = h;
@@ -1211,8 +1221,9 @@ export struct ForumBottomGlassNav {
       .margin({ bottom: BOTTOM_INSET })
       .translate({ y: this.effectiveBarHidden() ? BAR_HEIGHT + BOTTOM_INSET + 28 : 0 })
       .opacity(this.effectiveBarHidden() ? 0 : 1)
-      .animation(this.isDraggingPanel ? undefined : motionConfig.standardParam())
-      .hitTestBehavior(this.panelOpen ? HitTestMode.None : HitTestMode.Transparent)
+      .visibility(this.barHiddenSettled ? Visibility.Hidden : Visibility.Visible)
+      .animation(this.isDraggingPanel ? undefined : motionConfig.fadeParam(220, 120))
+      .hitTestBehavior(this.panelOpen || this.effectiveBarHidden() ? HitTestMode.None : HitTestMode.Transparent)
       .onTouch((event: TouchEvent): void => {
         if (event.type === TouchType.Down) {
           this.pressed = true;

@@ -5,6 +5,7 @@
  */
 
 import { ProtoWriter } from '../proto/ProtoWire';
+import { ClientProfile, getClientProfile } from './ClientProfile';
 import { TiebaClientProfile } from './TiebaClientProfile';
 
 /** IM 通道命令号（帧头里的 cmd，与 HTTP 的 cmd 不是一套）。 */
@@ -48,34 +49,41 @@ export class ImRequest {
 
 /** 仅含 `_client_type` / `_client_version` 的设备串（与公开实现的最小模式一致）。 */
 function minimalDeviceJson(clientVersion: string): string {
-  return `{"_client_type":"2","_client_version":"${clientVersion}"}`;
+  const profile: ClientProfile = getClientProfile();
+  const version: string = clientVersion.length > 0 ? clientVersion : profile.clientVersion;
+  return `{"_client_type":"${profile.clientType}","_client_version":"${version}"}`;
 }
 
 /**
  * 完整设备串（公开实现的 full 模式）。
  *
- * 最小模式只报两个字段、`cuid` 是占位串，服务端风控会把它当可疑客户端；这里只填本机真实标识，
- * 型号等拿不到的一律留空，不伪造。参数是散字符串而不是 `TiebaDevice`：本文件要同步到 Node 测试镜像。
+ * 与 `ClientProfile` 保持完全一致的品牌、机型、系统版本、分辨率和 UA；
+ * 参数保持散字符串以便直接同步到 Node 测试镜像。
  */
 export function fullDeviceJson(cuid: string, androidId: string, clientId: string,
   osVersion: string, netType: string, model: string, clientVersion: string): string {
+  const profile: ClientProfile = getClientProfile();
+  const effectiveVersion: string = clientVersion.length > 0 ? clientVersion : profile.clientVersion;
+  const effectiveOs: string = osVersion.length > 0 ? osVersion : profile.osVersion;
+  const effectiveModel: string = model.length > 0 ? model : profile.model;
+  const effectiveNet: string = netType.length > 0 ? netType : profile.defaultNetType;
   const now: number = Date.now();
   const date: Date = new Date(now);
   const month: string = date.getMonth() + 1 < 10 ? `0${date.getMonth() + 1}` : `${date.getMonth() + 1}`;
   const day: string = date.getDate() < 10 ? `0${date.getDate()}` : `${date.getDate()}`;
   const eventDay: string = `${date.getFullYear()}${month}${day}`;
   return '{'
-    + `"model":"${model}",`
-    + '"brand":"",'
+    + `"model":"${effectiveModel}",`
+    + `"brand":"${profile.brand}",`
     + '"_phone_imei":"",'
-    + `"_os_version":"${osVersion}",`
+    + `"_os_version":"${effectiveOs}",`
     + `"android_id":"${androidId}",`
     + '"mac":"",'
-    + '"_client_type":"2",'
-    + `"_client_version":"${clientVersion}",`
-    + `"user_agent":"bdtb for Android ${clientVersion}",`
+    + `"_client_type":"${profile.clientType}",`
+    + `"_client_version":"${effectiveVersion}",`
+    + `"user_agent":"${profile.appUserAgent(effectiveVersion)}",`
     + `"_client_id":"${clientId}",`
-    + `"net_type":"${netType}",`
+    + `"net_type":"${effectiveNet}",`
     + '"net":"1",'
     + `"cuid":"${cuid}",`
     + `"cuid_galaxy2":"${cuid}",`
@@ -88,14 +96,14 @@ export function fullDeviceJson(cuid: string, androidId: string, clientId: string
     + '"sdk_ver":"3.36.0",'
     + '"framework_ver":"",'
     + '"news_game_ver":"",'
-    + '"_phone_screen":"1080,2340",'
+    + `"_phone_screen":"${profile.screenWidth},${profile.screenHeight}",`
     + '"_msg_status":"0",'
     + '"_pic_quality":"0",'
     + '"pversion":"1.0.3",'
     + '"q_type":"0",'
-    + '"scr_h":"2340",'
-    + '"scr_w":"1080",'
-    + '"scr_dip":"2.75",'
+    + `"scr_h":"${profile.screenHeight}",`
+    + `"scr_w":"${profile.screenWidth}",`
+    + `"scr_dip":"${profile.screenDensity}",`
     + `"active_timestamp":"${now}",`
     + `"first_install_time":"${now - 86400000}",`
     + `"update_time":"${now - 3600000}",`

@@ -1,10 +1,13 @@
-import { motionEdgeEffect } from '../common/appearance/MotionPolicy';
+import { motionConfig, motionEdgeEffect, motionSwiperCurve } from '../common/appearance/MotionPolicy';
 import { haptics } from '../common/appearance/Haptics';
+import { UiLayout } from '../common/appearance/UiLayout';
+import { FloatingSegmentCapsule } from '../components/FloatingSegmentCapsule';
+import { NotifyUnreadVM, notifyUnreadVM } from '../viewmodel/NotifyUnreadVM';
 import { PageState, ListFooter } from '../components/PageState';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
 
 import { common } from '@kit.AbilityKit';
-import { ContainerReader, Size } from '@kit.ArkUI';
+import { ContainerReader, curves, Size } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AvatarComponent } from '../components/AvatarComponent';
 import { ForumAvatarImage } from '../components/ForumAvatarImage';
@@ -12,6 +15,9 @@ import { OfficialBannerImage } from '../components/OfficialBannerImage';
 import { FeedListCardShell } from '../components/FeedListCardShell';
 import { GlassCircleButton } from '../components/GlassCircleButton';
 import { PageHeader } from '../components/PageHeader';
+import { TOP_BAR_FOG_SCROLL_THRESHOLD_VP, TopBarFogScrim, isTopFogTriggered } from '../components/TopBarBlurScrim';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
 import { PostContentInline } from '../components/PostContentInline';
 import { PostLikeButton } from '../components/PostLikeButton';
 import { NotifyAuthor, NotifyItem, NotifyKind } from '../model/Notify';
@@ -40,6 +46,13 @@ import { authSession, AuthSession } from '../auth/AuthSession';
 const OFFICIAL_THUMB_SIZE: number = 96;
 const OFFICIAL_IMAGE_RADIUS: number = 10;
 
+const REPLY_TAB_REPLY: number = 0;
+const REPLY_TAB_AT: number = 1;
+const CAPSULE_WIDTH_VP: number = 196;
+const CAPSULE_HEIGHT_VP: number = 46;
+const CAPSULE_LABELS: string[] = ['回复我的', '@我的'];
+const BOTTOM_SAFE_FALLBACK_VP: number = 20;
+
 /** kind → 页面标题（与消息页快捷入口文案保持一致） */
 export function notifyPageTitle(kind: NotifyKind): string {
   if (kind === 'at') { return '@我的'; }
@@ -52,32 +65,111 @@ export struct NotifyListPage {
   private refreshHapticFired: boolean = false;
   private officialRefreshHapticFired: boolean = false;
   @Param routeParams: NotifyListParams | undefined = undefined;
-  /** kind 只在 aboutToAppear 解析一次（同 MyListPage 的 parseKind 约定） */
+  /** kind 只在 aboutToAppear 解析一次（reply / at 之间可在页内通过底部胶囊与 Swiper 无缝切换） */
   @Local kind: NotifyKind = 'reply';
   @Local isOfficial: boolean = false;
+  @Local showReplyTabs: boolean = false;
+  @Local activeReplyTab: number = REPLY_TAB_REPLY;
+  @Local private capsuleProgress: number = REPLY_TAB_REPLY;
+  @Local private swiperWidthVp: number = 360;
+  @Local private bottomSafeH: number = BOTTOM_SAFE_FALLBACK_VP;
   @Local official: OfficialNoticeVM = officialNoticeVM;
+  @Local unread: NotifyUnreadVM = notifyUnreadVM;
   @Local vm: NotifyVM = new NotifyVM('reply');
+  @Local replyVm: NotifyVM = new NotifyVM('reply');
+  @Local atVm: NotifyVM = new NotifyVM('at');
   @Local notifySource: ListDataSource<NotifyItem> = new ListDataSource<NotifyItem>();
+  @Local replySource: ListDataSource<NotifyItem> = new ListDataSource<NotifyItem>();
+  @Local atSource: ListDataSource<NotifyItem> = new ListDataSource<NotifyItem>();
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
+  @Local private topFogVisible: boolean = false;
+  private replyTabScrollY: number[] = [0, 0];
   @Local refreshing: boolean = false;
+  @Local replyRefreshing: boolean = false;
+  @Local atRefreshing: boolean = false;
   @Local auth: AuthSession = authSession;
   @Local private containerSize: Size = { width: 0, height: 0 };
   @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
+  private swiperController: SwiperController = new SwiperController();
+  private replyScroller: ListScroller = new ListScroller();
+  private atScroller: ListScroller = new ListScroller();
+
+  private updateReplyTabFog(tab: number, deltaY: number): void {
+    if (!Number.isFinite(deltaY) || (tab !== REPLY_TAB_REPLY && tab !== REPLY_TAB_AT)) { return; }
+    this.replyTabScrollY[tab] = Math.max(0, this.replyTabScrollY[tab] + deltaY);
+    if (tab === this.activeReplyTab) {
+      this.syncReplyTabFog(tab);
+    }
+  }
+
+  private resetReplyTabFog(tab: number): void {
+    if (tab !== REPLY_TAB_REPLY && tab !== REPLY_TAB_AT) { return; }
+    this.replyTabScrollY[tab] = 0;
+    if (tab === this.activeReplyTab && this.topFogVisible) {
+      this.topFogVisible = false;
+    }
+  }
+
+  private syncReplyTabFog(tab: number): void {
+    const next: boolean = tab >= 0 && tab < this.replyTabScrollY.length &&
+      this.replyTabScrollY[tab] > TOP_BAR_FOG_SCROLL_THRESHOLD_VP;
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
 
   private notifyRenderKey(item: NotifyItem): string {
     return `${item.key()}-${item.forumAvatar}-${item.targetAuthor.avatar}-${item.targetAuthor.displayName()}-${item.targetAgreeCount}-${item.targetHasAgree}-${item.contextLoaded}`;
   }
 
-  @Monitor('auth.snapshot')
-  onAccountChanged(): void {
-    if (this.isOfficial) { this.official.reset(); }
-    void this.reload();
+  private vmForItem(item: NotifyItem): NotifyVM {
+    if (this.showReplyTabs) {
+      return item.kind === 'at' ? this.atVm : this.replyVm;
+    }
+    return this.vm;
   }
 
-  @Monitor('vm.items')
+  @Monitor('auth.snapshot')
+  onAccountChanged(): void {
+    if (this.isOfficial) {
+      this.official.reset();
+      void this.reload();
+    } else if (this.showReplyTabs) {
+      this.replyVm.dispose();
+      this.atVm.dispose();
+      this.replyVm = new NotifyVM('reply');
+      this.atVm = new NotifyVM('at');
+      this.vm = this.activeReplyTab === REPLY_TAB_AT ? this.atVm : this.replyVm;
+      this.syncReplySource();
+      this.syncAtSource();
+      void this.reloadTab(this.activeReplyTab);
+    } else {
+      void this.reload();
+    }
+  }
+
+  @Monitor('vm', 'vm.items')
   syncNotifySource(): void {
     this.notifySource.sync(
       this.vm.items,
+      (item: NotifyItem): string => this.notifyRenderKey(item),
+      (item: NotifyItem): string => item.key()
+    );
+  }
+
+  @Monitor('replyVm', 'replyVm.items')
+  syncReplySource(): void {
+    this.replySource.sync(
+      this.replyVm.items,
+      (item: NotifyItem): string => this.notifyRenderKey(item),
+      (item: NotifyItem): string => item.key()
+    );
+  }
+
+  @Monitor('atVm', 'atVm.items')
+  syncAtSource(): void {
+    this.atSource.sync(
+      this.atVm.items,
       (item: NotifyItem): string => this.notifyRenderKey(item),
       (item: NotifyItem): string => item.key()
     );
@@ -93,17 +185,117 @@ export struct NotifyListPage {
     const kind: string = this.routeParams?.kind ?? 'reply';
     this.isOfficial = kind === 'official';
     this.kind = kind === 'at' ? 'at' : kind === 'agree' ? 'agree' : 'reply';
+    this.showReplyTabs = !this.isOfficial && (this.kind === 'reply' || this.kind === 'at');
+    this.activeReplyTab = this.kind === 'at' ? REPLY_TAB_AT : REPLY_TAB_REPLY;
+    this.capsuleProgress = this.activeReplyTab;
     readStatusBarVp(this.context()).then((vp: number) => { this.statusBarH = vp; }).catch(() => {});
     if (this.isOfficial) {
       void this.official.refresh(this.context());
+    } else if (this.showReplyTabs) {
+      this.replyVm = new NotifyVM('reply');
+      this.atVm = new NotifyVM('at');
+      this.vm = this.activeReplyTab === REPLY_TAB_AT ? this.atVm : this.replyVm;
+      void this.ensureReplyTabLoaded(this.activeReplyTab);
     } else {
-      // kind 只解析一次，VM 与之同生（运行中不切换种类）
       this.vm = new NotifyVM(this.kind);
       void this.vm.refresh(this.context());
     }
   }
 
-  aboutToDisappear(): void { this.vm.dispose(); }
+  aboutToDisappear(): void {
+    if (this.showReplyTabs) {
+      this.replyVm.dispose();
+      this.atVm.dispose();
+    } else {
+      this.vm.dispose();
+    }
+  }
+
+  private headerTotalHeight(): number {
+    return this.statusBarH + UiLayout.HEADER_HEIGHT;
+  }
+
+  private syncSingleTopFog(): void {
+    const next: boolean = isTopFogTriggered(this.scroller);
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
+
+  @Builder
+  private HdsTopBar() {
+    Column() {
+      PageHeader({
+        title: this.headerTitle(),
+        topInset: this.statusBarH,
+        onBack: (): void => { NavigationService.back(); },
+        actions: (): void => { this.HeaderActions(); }
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+    .clip(false)
+    .transition(TransitionEffect.IDENTITY)
+  }
+
+  private ensureReplyTabLoaded(tab: number): void {
+    const target: NotifyVM = tab === REPLY_TAB_AT ? this.atVm : this.replyVm;
+    if (!target.loadedOnce && !target.loading) {
+      void target.refresh(this.context());
+    }
+  }
+
+  private async reloadTab(tab: number): Promise<void> {
+    if (tab === REPLY_TAB_AT) {
+      this.atRefreshing = true;
+      try {
+        await this.atVm.refresh(this.context());
+      } finally {
+        this.atRefreshing = false;
+      }
+      return;
+    }
+    this.replyRefreshing = true;
+    try {
+      await this.replyVm.refresh(this.context());
+    } finally {
+      this.replyRefreshing = false;
+    }
+  }
+
+  private selectReplyTab(tab: number): void {
+    this.activeReplyTab = tab;
+    this.kind = tab === REPLY_TAB_AT ? 'at' : 'reply';
+    this.vm = tab === REPLY_TAB_AT ? this.atVm : this.replyVm;
+  }
+
+  private handleCapsuleTap(tab: number): void {
+    haptics.tapLight();
+    if (tab === this.activeReplyTab) {
+      const targetScroller: ListScroller = tab === REPLY_TAB_AT ? this.atScroller : this.replyScroller;
+      try { targetScroller.scrollEdge(Edge.Top); } catch (_) {}
+      return;
+    }
+    this.ensureReplyTabLoaded(tab);
+    this.swiperController.changeIndex(tab, !motionConfig.isOff);
+    if (motionConfig.isOff) {
+      this.selectReplyTab(tab);
+      this.capsuleProgress = tab;
+    }
+  }
+
+  private headerTitle(): string {
+    if (this.isOfficial) { return '系统通知'; }
+    if (this.showReplyTabs) { return '回复和 @'; }
+    return notifyPageTitle(this.kind);
+  }
+
+  private emptyMessageForKind(targetKind: NotifyKind): string {
+    if (targetKind === 'reply') { return '还没有收到新的回复'; }
+    if (targetKind === 'agree') { return '还没有收到新的赞'; }
+    return '还没有收到 @ 提醒';
+  }
 
   private async reload(): Promise<void> {
     if (this.isOfficial) {
@@ -224,7 +416,112 @@ export struct NotifyListPage {
   }
 
   @Builder
-  PullHeader() { PullRefreshHeader({ active: this.refreshing || this.pullRefreshDragging }) }
+  PullHeader() { PullRefreshHeader({ inset: this.headerTotalHeight(), active: this.refreshing || this.pullRefreshDragging }) }
+
+  @Builder
+  ReplyTabPullHeader(tab: number) {
+    PullRefreshHeader({
+      inset: this.headerTotalHeight(),
+      active: (tab === REPLY_TAB_AT ? this.atRefreshing : this.replyRefreshing) || this.pullRefreshDragging
+    })
+  }
+
+  @Builder
+  ReplyTabPane(tab: number, targetKind: NotifyKind, targetVm: NotifyVM,
+    source: ListDataSource<NotifyItem>, scroller: ListScroller) {
+    Refresh({
+      refreshing: tab === REPLY_TAB_AT ? this.atRefreshing : this.replyRefreshing,
+      builder: (): void => { this.ReplyTabPullHeader(tab); }
+    }) {
+      Column() {
+        if (!targetVm.loadedOnce && targetVm.loading && !targetVm.hasItems()) {
+          PageState({ fillRemaining: true, loading: true, message: '正在加载…' })
+            .padding({ top: this.headerTotalHeight(), bottom: 92 + this.bottomSafeH })
+            .layoutWeight(1)
+        } else if (!targetVm.hasItems() && targetVm.error.length > 0) {
+          PageState({
+            fillRemaining: true,
+            title: '加载失败',
+            message: targetVm.error,
+            actionLabel: '重试',
+            onAction: (): void => { void this.reloadTab(tab); }
+          })
+            .padding({ top: this.headerTotalHeight(), bottom: 92 + this.bottomSafeH })
+            .layoutWeight(1)
+        } else if (!targetVm.hasItems()) {
+          PageState({
+            fillRemaining: true,
+            message: this.emptyMessageForKind(targetKind),
+            actionLabel: '刷新',
+            onAction: (): void => { void this.reloadTab(tab); }
+          })
+            .padding({ top: this.headerTotalHeight(), bottom: 92 + this.bottomSafeH })
+            .layoutWeight(1)
+        } else {
+          List({ space: this.isFullBleed() ? 0 : 12, scroller: scroller }) {
+            if (targetVm.error.length > 0) {
+              ListItem() {
+                PageState({
+                  compact: true,
+                  title: '刷新失败',
+                  message: targetVm.error,
+                  actionLabel: '重试',
+                  onAction: (): void => { void this.reloadTab(tab); }
+                })
+              }
+            }
+            LazyForEach(source, (item: NotifyItem) => {
+              ListItem() { this.NotifyRow(item) }
+            }, (item: NotifyItem) => this.notifyRenderKey(item))
+            ListItem() {
+              if (targetVm.hasItems()) {
+                ListFooter({
+                  loading: targetVm.loadingMore,
+                  error: targetVm.loadMoreError,
+                  hasMore: targetVm.hasMore,
+                  onRetry: (): void => { void targetVm.loadMore(this.context()); }
+                })
+              }
+            }
+            .padding({ bottom: 92 + this.bottomSafeH })
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .constraintSize({ maxWidth: this.readingMaxWidth() })
+          .alignSelf(ItemAlign.Center)
+          .contentStartOffset(this.headerTotalHeight())
+          .padding({
+            left: this.isFullBleed() ? 0 : 12,
+            right: this.isFullBleed() ? 0 : 12,
+            top: this.isFullBleed() ? 0 : 8
+          })
+          .cachedCount(4)
+          .edgeEffect(motionEdgeEffect())
+          .scrollBar(BarState.Off)
+          .onDidScroll((scrollOffset: number): void => {
+            this.updateReplyTabFog(tab, scrollOffset);
+          })
+          .onReachStart((): void => {
+            this.resetReplyTabFog(tab);
+          })
+          .onReachEnd(() => {
+            if (targetVm.loadMoreError.length === 0) { void targetVm.loadMore(this.context()); }
+          })
+        }
+      }
+      .width('100%')
+      .height('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .refreshOffset(PULL_REFRESH_OFFSET)
+    .onStateChange((state: RefreshStatus) => {
+      this.refreshHapticFired = this.handleRefreshState(state, this.refreshHapticFired);
+    })
+    .onRefreshing(() => {
+      void this.reloadTab(tab);
+    })
+  }
 
   build() {
     HdsNavDestination() {
@@ -232,27 +529,132 @@ export struct NotifyListPage {
         size: this.containerSize!!,
         widthBreakpoint: this.containerWidthBp!!
       }) {
-        Column() {
-          PageHeader({
-            title: this.isOfficial ? '系统通知' : notifyPageTitle(this.kind),
-            onBack: (): void => { NavigationService.back(); },
-            actions: (): void => { this.HeaderActions(); }
-          })
-          if (this.isOfficial) {
-            this.OfficialBody()
-          } else {
-            this.NotifyBody()
+        if (this.showReplyTabs) {
+          Stack({ alignContent: Alignment.Top }) {
+            // 底层：支持左右滑动切换的双 Tab Swiper，全屏铺底
+            Swiper(this.swiperController) {
+              Column() {
+                this.ReplyTabPane(REPLY_TAB_REPLY, 'reply', this.replyVm, this.replySource, this.replyScroller)
+              }
+              .width('100%')
+              .height('100%')
+
+              Column() {
+                this.ReplyTabPane(REPLY_TAB_AT, 'at', this.atVm, this.atSource, this.atScroller)
+              }
+              .width('100%')
+              .height('100%')
+            }
+            .width('100%')
+            .height('100%')
+            .index(this.activeReplyTab)
+            .indicator(false)
+            .loop(false)
+            .cachedCount(1)
+            .curve(motionSwiperCurve())
+            .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
+              const width: number = Number(area.width);
+              if (width > 0) {
+                this.swiperWidthVp = width;
+              }
+            })
+            .onGestureSwipe((index: number, extraInfo: SwiperAnimationEvent): void => {
+              if (this.swiperWidthVp <= 0) {
+                return;
+              }
+              const delta: number = -extraInfo.currentOffset / this.swiperWidthVp;
+              const next: number = Math.max(REPLY_TAB_REPLY, Math.min(REPLY_TAB_AT, index + delta));
+              this.capsuleProgress = next;
+            })
+            .onAnimationStart((_index: number, targetIndex: number): void => {
+              this.ensureReplyTabLoaded(targetIndex);
+              if (motionConfig.isOff) {
+                this.capsuleProgress = targetIndex;
+                return;
+              }
+              this.getUIContext().animateTo({
+                curve: curves.springMotion(0.32, 0.85)
+              }, (): void => {
+                this.capsuleProgress = targetIndex;
+              });
+            })
+            .onChange((index: number): void => {
+              this.selectReplyTab(index);
+              this.capsuleProgress = index;
+              this.syncReplyTabFog(index);
+            })
+
+            TopBarFogScrim({
+              visible: this.topFogVisible,
+              coreHeight: this.headerTotalHeight(),
+              hdsPaired: true
+            })
+              .position({ x: 0, y: 0 })
+
+            // 底部悬浮双段液态玻璃胶囊
+            Column() {
+              FloatingSegmentCapsule({
+              labels: CAPSULE_LABELS,
+              activeIndex: this.activeReplyTab,
+              progress: this.capsuleProgress,
+              badges: [this.unread.counts.count('reply'), this.unread.counts.count('at')],
+              capsuleWidth: CAPSULE_WIDTH_VP,
+              capsuleHeight: CAPSULE_HEIGHT_VP,
+              bottomMargin: this.bottomSafeH + 14,
+              onSelect: (index: number): void => { this.handleCapsuleTap(index); }
+            })
+            }
+            .width('100%')
+            .height('100%')
+            .justifyContent(FlexAlign.End)
+            .alignItems(HorizontalAlign.Center)
+            .hitTestBehavior(HitTestMode.Transparent)
           }
+          .width('100%')
+          .height('100%')
+          .backgroundColor(AppTheme.BG)
+          .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+        } else {
+          Stack({ alignContent: Alignment.Top }) {
+            Column() {
+              if (this.isOfficial) {
+                this.OfficialBody()
+              } else {
+                this.NotifyBody()
+              }
+            }
+            .width('100%')
+            .height('100%')
+            .backgroundColor(AppTheme.BG)
+
+            TopBarFogScrim({
+              visible: this.topFogVisible,
+              coreHeight: this.headerTotalHeight(),
+              hdsPaired: true
+            })
+              .position({ x: 0, y: 0 })
+          }
+          .width('100%')
+          .height('100%')
+          .backgroundColor(AppTheme.BG)
+          .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
         }
-        .width('100%')
-        .height('100%')
-        .padding({ top: this.statusBarH })
-        .backgroundColor(AppTheme.BG)
       }
       .breakpointConfig({ width: FEED_CONTAINER_BREAKPOINTS })
       .width('100%')
       .height('100%')
-    }.hideTitleBar(true)
+    }
+    .titleBar({
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
+      content: { stackBuilder: (): void => { this.HdsTopBar(); } }
+    })
+    .hideBackButton(true)
+    .hideTitleBar(false)
+    .bindToScrollable([this.replyScroller, this.atScroller, this.scroller])
+    .systemBarStyle(
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) }
+    )
   }
 
   @Builder
@@ -300,14 +702,16 @@ export struct NotifyListPage {
           .layoutWeight(1)
           .constraintSize({ maxWidth: this.readingMaxWidth() })
           .alignSelf(ItemAlign.Center)
+          .contentStartOffset(this.headerTotalHeight() + (this.isFullBleed() ? 0 : 8))
           .padding({
             left: this.isFullBleed() ? 0 : 12,
-            right: this.isFullBleed() ? 0 : 12,
-            top: this.isFullBleed() ? 0 : 8
+            right: this.isFullBleed() ? 0 : 12
           })
           .cachedCount(4)
           .edgeEffect(motionEdgeEffect())
           .scrollBar(BarState.Off)
+          .onDidScroll((): void => { this.syncSingleTopFog(); })
+          .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
           .onReachEnd(() => {
             if (this.vm.loadMoreError.length === 0) { void this.vm.loadMore(this.context()); }
           })
@@ -361,14 +765,17 @@ export struct NotifyListPage {
           ListItem() { this.OfficialFooter() }
         }
         .width('100%').height('100%').constraintSize({ maxWidth: this.readingMaxWidth() })
-        .alignSelf(ItemAlign.Center).padding({
+        .alignSelf(ItemAlign.Center)
+        .contentStartOffset(this.headerTotalHeight() + (this.isFullBleed() ? 0 : 8))
+        .padding({
           left: this.isFullBleed() ? 0 : 12,
-          right: this.isFullBleed() ? 0 : 12,
-          top: this.isFullBleed() ? 0 : 8
+          right: this.isFullBleed() ? 0 : 12
         })
         .cachedCount(4)
         .edgeEffect(motionEdgeEffect())
         .scrollBar(BarState.Off)
+        .onDidScroll((): void => { this.syncSingleTopFog(); })
+        .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
       }.refreshOffset(PULL_REFRESH_OFFSET)
       .onStateChange((state: RefreshStatus): void => {
         this.officialRefreshHapticFired = this.handleRefreshState(state, this.officialRefreshHapticFired);
@@ -772,15 +1179,15 @@ export struct NotifyListPage {
         if (!item.deleted) {
           Row() {
             PostLikeButton({
-              liked: this.vm.isTargetLiked(item),
-              count: this.vm.targetAgreeCount(item),
+              liked: this.vmForItem(item).isTargetLiked(item),
+              count: this.vmForItem(item).targetAgreeCount(item),
               resetKey: `notify-target:${item.key()}`,
               iconSize: 14,
               textSize: 12,
               minTapHeight: 24,
               buttonPadding: { left: 6, right: 2, top: 2, bottom: 2 },
               onToggle: (): void => {
-                void this.vm.toggleTargetLike(this.context(), item)
+                void this.vmForItem(item).toggleTargetLike(this.context(), item)
                   .then((msg: string): void => { this.showToast(msg); });
               }
             })
@@ -844,7 +1251,7 @@ export struct NotifyListPage {
             avatarSize: 18,
             radius: 5,
             fontSize: 10,
-            onLoadError: (): void => { void this.vm.retryAvatar(this.context(), item.forumName); }
+            onLoadError: (): void => { void this.vmForItem(item).retryAvatar(this.context(), item.forumName); }
           })
           Text(this.forumLabel(item.forumName))
             .fontSize(12.5)

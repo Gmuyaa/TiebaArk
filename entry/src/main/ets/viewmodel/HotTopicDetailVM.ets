@@ -1,5 +1,5 @@
 /** 原生话题页状态；排序/刷新整体提交，续页失败不推进游标。 */
-import { HotTopicDetailApi, HotTopicDetailResponse } from '../api/HotTopicDetailApi';
+import { HotTopicDetailResponse, SearchApi } from '../api/SearchApi';
 import { HotTopicDetail } from '../model/HotTopicDetail';
 import { ThreadBrief } from '../model/ThreadList';
 
@@ -15,7 +15,7 @@ export class HotTopicDetailVM {
   @Trace moreError: string = '';
   @Trace hasMore: boolean = false;
 
-  private api: HotTopicDetailApi = new HotTopicDetailApi();
+  private api: SearchApi = new SearchApi();
   private topicId: number = 0;
   private topicName: string = '';
   private page: number = 0;
@@ -81,7 +81,7 @@ export class HotTopicDetailVM {
         return;
       }
       const response: HotTopicDetailResponse =
-        await this.api.fetch(this.topicId, this.topicName, sort, 1, '0');
+        await this.api.fetchHotTopicDetail(this.topicId, this.topicName, sort, 1, '0');
       if (!this.valid(epoch)) { return; }
       if (!response.ok) { this.error = response.describeFailure(); return; }
       const items: ThreadBrief[] = this.unique(response.data.items);
@@ -110,7 +110,7 @@ export class HotTopicDetailVM {
     this.moreError = '';
     try {
       const response: HotTopicDetailResponse =
-        await this.api.fetch(this.topicId, this.topicName, this.sort, nextPage, cursor);
+        await this.api.fetchHotTopicDetail(this.topicId, this.topicName, this.sort, nextPage, cursor);
       if (!this.valid(epoch)) { return; }
       if (!response.ok) { this.moreError = response.describeFailure(); return; }
       const merged: ThreadBrief[] = this.unique(response.data.items, this.items);

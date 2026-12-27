@@ -102,15 +102,22 @@ export async function copyImageToPasteboard(bytes: Uint8Array): Promise<void> {
   }
 }
 
-/** 分享图片文件本身（Share Kit 官方面板；`uri` 是应用沙箱文件） */
+/** 分享图片文件本身（Share Kit 官方面板大图预览模式；`uri` 是应用沙箱文件） */
 export async function shareImageFile(context: common.UIAbilityContext, fileUri: string,
-  title: string): Promise<void> {
+  title: string, description: string = ''): Promise<void> {
   const record: systemShare.SharedRecord = {
     utd: uniformTypeDescriptor.UniformDataType.IMAGE,
     uri: fileUri,
-    title: title
+    title: title,
+    label: 'IMAGE'
   };
+  if (description.trim().length > 0) {
+    record.description = description.trim();
+  }
   const data: systemShare.SharedData = new systemShare.SharedData(record);
   const controller: systemShare.ShareController = new systemShare.ShareController(data);
-  await controller.show(context, {});
+  await controller.show(context, {
+    previewMode: systemShare.SharePreviewMode.DETAIL,
+    selectionMode: systemShare.SelectionMode.SINGLE
+  });
 }

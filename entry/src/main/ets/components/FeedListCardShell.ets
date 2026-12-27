@@ -4,6 +4,7 @@ import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
 import { motionConfig } from '../common/appearance/MotionPolicy';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { AppTheme } from '../theme/Theme';
 
@@ -53,6 +54,7 @@ export struct FeedListCardShell {
     .alignItems(HorizontalAlign.Start)
     .borderRadius(this.isFullBleed() ? 0 : ThreadCardLayout.RADIUS)
     .backgroundColor(this.surfaceBg())
+    .shadow(CardSurfaceStyle.cardShadow(!this.isFullBleed()))
     .clickEffect(this.clickable && !this.isFullBleed() ? motionConfig.clickEffect(ClickEffectLevel.LIGHT) : null)
     .onClick((): void => {
       if (this.clickable) { this.onTap(); }

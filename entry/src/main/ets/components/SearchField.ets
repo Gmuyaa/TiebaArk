@@ -159,7 +159,7 @@ export struct SearchField {
     .width('100%')
     .height(this.fieldHeight())
     .borderRadius(this.fieldHeight() / 2)
-    .onAreaChange((_old: Area, area: Area): void => {
+    .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
       const width: number = Number(area.width);
       if (width > 0 && Math.abs(width - this.fieldWidth) >= 0.5) { this.fieldWidth = width; }
     })

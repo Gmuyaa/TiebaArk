@@ -5,7 +5,8 @@ import { ThreadBrief, appendTimeSortedBatch, sortThreadsByTimeDesc } from '../mo
 import { DirectoryUser } from '../model/PageDirectory';
 import { UserPostItem } from '../model/MyContent';
 import { portraitUrl } from '../model/ThreadDetail';
-import { DirectoryResponse, TiebaApi, UserPostsResponse } from '../api/TiebaApi';
+import { DirectoryResponse, ForumApi } from '../api/ForumApi';
+import { UserApi, UserPostsResponse } from '../api/UserApi';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { TiebaDevice, TiebaSession } from '../net/TiebaParams';
 import { authSession } from '../auth/AuthSession';
@@ -109,7 +110,8 @@ export class FollowFeedVM {
   @Trace hasMore: boolean = false;
   @Trace loadMoreError: string = '';
 
-  private api: TiebaApi = new TiebaApi();
+  private forumApi: ForumApi = new ForumApi();
+  private userApi: UserApi = new UserApi();
   private sources: FollowSource[] = [];
   /** 仅保存当前关注用户池的轮换次序（按 uid）；成功一轮才移尾，换号即清空，不落盘。 */
   private sourceOrder: number[] = [];
@@ -165,7 +167,7 @@ export class FollowFeedVM {
     let page: number = 1;
     let hasMore: boolean = true;
     while (hasMore && page <= MAX_FOLLOWING_PAGES) {
-      const response: DirectoryResponse = await this.api.fetchDirectory(
+      const response: DirectoryResponse = await this.forumApi.fetchDirectory(
         device, session, 'following', selfUid, page);
       if (!this.current(token)) { return []; }
       if (!response.ok) {
@@ -345,7 +347,7 @@ export class FollowFeedVM {
     const requested: number = source.nextPage;
     const started: number = Date.now();
     try {
-      const response: UserPostsResponse = await this.api.fetchPublicUserPosts(
+      const response: UserPostsResponse = await this.userApi.fetchPublicUserPosts(
         device, session, source.user.uid, 1, requested, REQUEST_PAGE_SIZE);
       if (!this.current(token)) { return; }
       if (!response.ok) { source.error = response.describeFailure(); return; }

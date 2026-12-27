@@ -7,6 +7,7 @@ import { RefreshSpinner } from './RefreshSpinner';
 export struct PageState {
   @Param title: string = '';
   @Param message: string = '';
+  @Param symbol: Resource | undefined = undefined;
   @Param loading: boolean = false;
   @Param actionLabel: string = '';
   @Param compact: boolean = false;
@@ -33,23 +34,37 @@ export struct PageState {
   @Builder
   FullContent() {
       Column({ space: 12 }) {
-        if (this.loading) { RefreshSpinner() }
+        if (this.loading) {
+          RefreshSpinner()
+        } else if (this.symbol !== undefined) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph(this.symbol)
+              .fontSize(24).maxFontScale(1)
+              .fontColor([AppTheme.TEXT_MUTED])
+          }
+          .width(52)
+          .height(52)
+          .borderRadius(26)
+          .backgroundColor(AppTheme.SURFACE_MUTED)
+        }
         if (this.title.length > 0) {
           Text(this.title).fontSize(UiLayout.STATE_TITLE).fontWeight(FontWeight.Medium)
             .fontColor(AppTheme.TEXT_MAIN).textAlign(TextAlign.Center).width('100%')
         }
         if (this.message.length > 0) {
-          Text(this.message).fontSize(UiLayout.STATE_BODY)
+          Text(this.message).fontSize(UiLayout.STATE_BODY).lineHeight(20)
             .fontColor(AppTheme.TEXT_SUB).textAlign(TextAlign.Center).width('100%')
         }
         if (!this.loading && this.actionLabel.length > 0) {
-          Button(this.actionLabel).fontSize(14).fontColor(AppTheme.ACCENT_DARK)
-            .backgroundColor(AppTheme.ACCENT_LIGHT).constraintSize({ minHeight: 40, minWidth: 88 })
-            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          Button(this.actionLabel).fontSize(14).fontWeight(FontWeight.Medium).fontColor(AppTheme.ACCENT_DARK)
+            .backgroundColor(AppTheme.ACCENT_LIGHT).borderRadius(AppTheme.PILL_RADIUS)
+            .constraintSize({ minHeight: 40, minWidth: 96 })
+            .padding({ left: 20, right: 20, top: 8, bottom: 8 })
+            .margin({ top: 4 })
             .onClick(() => { this.onAction(); })
         }
       }
-      .width('100%').padding({ left: 24, right: 24, top: 28 })
+      .width('100%').padding({ left: 28, right: 28, top: 32, bottom: 24 })
       .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
   }
 

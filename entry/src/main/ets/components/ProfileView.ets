@@ -19,6 +19,12 @@ import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { nextThemeModePref, themeModeLabel } from '../common/appearance/ThemeMode';
 // 页面边距 / 卡片圆角 / 行内距统一读设置页的同一份真值源，两页同宽同规格
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
+import { readStatusBarVp, STATUS_BAR_FALLBACK_VP } from '../utils/SafeArea';
+import {
+  STATUS_BAR_FOG_FEATHER_VP,
+  TopBarFogScrim,
+  isTopFogTriggered
+} from './TopBarBlurScrim';
 
 const HEADER_BUTTON: number = 38;
 const HEADER_ICON: number = 20;
@@ -30,26 +36,62 @@ interface ProfileRow {
   icon?: Resource;
   label: string;
   kind: string;
-  iconColor: string;
   showDivider: boolean;
 }
 
 @ComponentV2
 export struct ProfileView {
+  @Local private statusBarH: number = STATUS_BAR_FALLBACK_VP;
+  @Local private topFogVisible: boolean = false;
+  private scroller: Scroller = new Scroller();
+
+  aboutToAppear(): void {
+    readStatusBarVp(this.hostContext())
+      .then((height: number): void => { this.statusBarH = height; })
+      .catch(() => {});
+  }
+
+  private syncTopFog(): void {
+    const next: boolean = isTopFogTriggered(this.scroller);
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
+
   @Param rows: ProfileRow[] = [
     {
       symbol: $r('sys.symbol.star_fill'), label: '我的收藏',
-      kind: 'fav', iconColor: '#F59E0B', showDivider: true
+      kind: 'fav', showDivider: true
     },
     {
       symbol: $r('sys.symbol.hand_thumbsup_fill'), label: '我的点赞',
-      kind: 'like', iconColor: '#E11D48', showDivider: true
+      kind: 'like', showDivider: true
     },
     {
       symbol: $r('sys.symbol.clock_fill'), label: '浏览记录',
-      kind: 'history', iconColor: '#8B5CF6', showDivider: false
+      kind: 'history', showDivider: false
     }
   ];
+
+  private entryIconColor(kind: string): ResourceColor {
+    const dark: boolean = themeModeStore.isDark;
+    if (visualThemeStore.isPaper) {
+      switch (kind) {
+        case 'compose': return dark ? '#69A9A3' : '#356E6D';
+        case 'fav': return dark ? '#D6A358' : '#B88435';
+        case 'like': return dark ? '#DF7C68' : '#B8503A';
+        case 'history': return dark ? '#988EC2' : '#6E6396';
+        default: return AppTheme.ICON;
+      }
+    }
+    switch (kind) {
+      case 'compose': return dark ? '#409CFF' : '#0A84FF';
+      case 'fav': return dark ? '#FBBF24' : '#F59E0B';
+      case 'like': return dark ? '#FB4D6F' : '#E11D48';
+      case 'history': return dark ? '#A78BFA' : '#8B5CF6';
+      default: return AppTheme.ICON;
+    }
+  }
   /** 主标题按昵称、用户名、兜底文案依次选择。 */
   private accountTitle(snapshot: AuthSnapshot): string {
     if (!snapshot.isLoggedIn()) {
@@ -145,7 +187,8 @@ export struct ProfileView {
   }
 
   build() {
-    Scroll() {
+    Stack({ alignContent: Alignment.Top }) {
+    Scroll(this.scroller) {
       Column() {
         RootPageHeader({ title: '我的', gutter: 0,
           actions: (): void => { this.HeaderActions(); } })
@@ -251,10 +294,22 @@ export struct ProfileView {
     .width('100%')
     .height('100%')
     .backgroundColor(AppTheme.BG)
+    .onDidScroll((): void => { this.syncTopFog(); })
+    .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
     // 只记"我的页真的出现在屏幕上"：页面隐藏期间的状态发布不算用户已看到。
     .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {
       if (isVisible && ratio > 0) { avatarTrace('page-visible', 0, 'page=mine'); }
     })
+
+    TopBarFogScrim({
+      visible: this.topFogVisible,
+      coreHeight: this.statusBarH,
+      featherHeight: STATUS_BAR_FOG_FEATHER_VP,
+      hdsPaired: false
+    })
+    }
+    .width('100%')
+    .height('100%')
   }
 
   /** 四格数据中的缺失值仍用 `—`，避免把取数失败误报为零。 */
@@ -300,7 +355,7 @@ export struct ProfileView {
     SettingsEntryRow({
       label: '发帖',
       icon: $r('sys.symbol.doc_plaintext_and_pencil_fill'),
-      iconColor: '#0A84FF',
+      iconColor: this.entryIconColor('compose'),
       showDivider: true,
       onTap: (): void => { NavigationService.openCompose(); }
     })
@@ -314,7 +369,7 @@ export struct ProfileView {
     SettingsEntryRow({
       label: row.label,
       icon: row.symbol,
-      iconColor: row.iconColor,
+      iconColor: this.entryIconColor(row.kind),
       imageIcon: row.icon,
       showDivider: row.showDivider,
       onTap: (): void => {

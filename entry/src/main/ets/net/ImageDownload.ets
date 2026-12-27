@@ -2,9 +2,8 @@
 import { HttpClient, HttpResult } from './HttpClient';
 
 /** 贴吧图片 CDN 与主站同一套 UA 约定（空 UA 会被拦） */
-import { TiebaClientProfile } from './TiebaClientProfile';
+import { getClientProfile } from './ClientProfile';
 
-const IMAGE_UA: string = TiebaClientProfile.USER_AGENT;
 const MAX_IMAGE_BYTES: number = 24 * 1024 * 1024;
 const MAX_CACHE_ENTRIES: number = 6;
 const MAX_CACHE_BYTES: number = 32 * 1024 * 1024;
@@ -68,7 +67,7 @@ export function clearImageBytesCache(): void {
 
 async function downloadImageBytes(url: string): Promise<Uint8Array> {
   const client: HttpClient = new HttpClient();
-  client.userAgent = IMAGE_UA;
+  client.userAgent = getClientProfile().appUserAgent();
   const result: HttpResult = await client.get(url);
   if (!result.ok) {
     throw new Error(result.error.length > 0 ? result.error : `下载失败（HTTP ${result.code}）`);

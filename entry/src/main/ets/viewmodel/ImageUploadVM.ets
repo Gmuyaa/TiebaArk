@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { authSession } from '../auth/AuthSession';
-import { TiebaApi } from '../api/TiebaApi';
+import { MediaApi } from '../api/MediaApi';
+import { UserApi } from '../api/UserApi';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { createReplyImagePreview, pickUploadImage } from '../utils/ImagePrepare';
 import { CryptoUtil } from '../utils/CryptoUtil';
@@ -15,7 +16,8 @@ export class ImageUploadVM {
   @Trace uploadedBytes: number = 0;
   @Trace error: string = '';
   @Trace image: UploadedPostImage | undefined = undefined;
-  private api: TiebaApi = new TiebaApi();
+  private mediaApi: MediaApi = new MediaApi();
+  private userApi: UserApi = new UserApi();
   private account: string = '';
   private epoch: number = 0;
   private disposed: boolean = false;
@@ -69,7 +71,7 @@ export class ImageUploadVM {
       const session = authSession.session();
       let watermarkType: number = 0;
       if (!forCollection) {
-        const watermark = await this.api.fetchImageWatermark(device, session);
+        const watermark = await this.userApi.fetchImageWatermark(device, session);
         if (!this.current(mine)) { return; }
         if (!watermark.ok) { this.error = watermark.describeFailure(); return; }
         watermarkType = watermark.data.type;
@@ -96,7 +98,7 @@ export class ImageUploadVM {
         chunk.watermarkType = watermarkType;
         const chunkError: string = imageUploadChunkError(chunk);
         if (chunkError.length > 0) { this.error = chunkError; return; }
-        const response = await this.api.uploadImageChunk(device, session, chunk);
+        const response = await this.mediaApi.uploadImageChunk(device, session, chunk);
         if (!this.current(mine)) { return; }
         if (!response.ok) {
           // 当前 c27 只对明确 CHUNK_ERROR 指定的不同正片号续传；未知写结果不重发。

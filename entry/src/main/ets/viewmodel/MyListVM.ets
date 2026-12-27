@@ -3,7 +3,9 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { authSession } from '../auth/AuthSession';
-import { TiebaApi, UserPostsResponse } from '../api/TiebaApi';
+import { ForumApi } from '../api/ForumApi';
+import { ThreadApi } from '../api/ThreadApi';
+import { UserApi, UserPostsResponse } from '../api/UserApi';
 import { ApiResult } from '../api/ApiResult';
 import { DirectoryResponse, SubPostResponse, ThreadDetailResponse } from '../api/ApiResponses';
 import { mergeUserReplies, StoredThread, UserPostItem, userReplyKey } from '../model/MyContent';
@@ -160,7 +162,9 @@ export class MyListVM {
   private agreeStates: Map<string, AgreeState> = new Map();
   @Trace private agreeStateVersion: number = 0;
 
-  private api: TiebaApi = new TiebaApi();
+  private userApi: UserApi = new UserApi();
+  private threadApi: ThreadApi = new ThreadApi();
+  private forumApi: ForumApi = new ForumApi();
 
   private static forumMetaById: Map<number, ForumMetaCache> = new Map();
   private static replyContextCache: Map<string, ReplyContextSnapshot> = new Map();
@@ -357,7 +361,7 @@ export class MyListVM {
       {
         const isThread: number = this.kind === 'thread' ? 1 : 0;
         const res: UserPostsResponse =
-          await this.api.fetchUserPosts(device, session, uid, isThread, 1, 20);
+          await this.userApi.fetchUserPosts(device, session, uid, isThread, 1, 20);
         if (!current()) { return; }
         if (!res.ok) {
           this.errorText = res.describeFailure();
@@ -420,8 +424,8 @@ export class MyListVM {
       const uid: number = action === 'delete' ? 0 : await this.resolveUid(context, session);
       if (!current()) { return '账号或页面已变化，未继续操作'; }
       const result: ApiResult = action === 'delete'
-        ? await this.api.deleteMyThread(device, session, item.forumId, item.tid)
-        : await this.api.setMyThreadVisibility(device, session, uid, item.forumId, item.tid, item.pid, hidden);
+        ? await this.threadApi.deleteMyThread(device, session, item.forumId, item.tid)
+        : await this.threadApi.setMyThreadVisibility(device, session, uid, item.forumId, item.tid, item.pid, hidden);
       if (!current()) { return '账号或页面已变化，请刷新核对操作结果'; }
       if (!result.ok) { return `${result.describeFailure()}；请下拉刷新核对后再操作`; }
       if (action === 'delete') {
@@ -487,7 +491,7 @@ export class MyListVM {
       const uid: number = await this.resolveUid(context, session);
       if (!this.favoriteCurrent(request)) { return; }
       if (uid <= 0) { throw new Error('暂时无法获取账号信息，请稍后重试'); }
-      const res = await this.api.fetchStoredThreads(device, session, uid, offset, 20);
+      const res = await this.threadApi.fetchStoredThreads(device, session, uid, offset, 20);
       if (!this.favoriteCurrent(request)) { return; }
       if (!res.ok) { throw new Error(res.describeFailure()); }
       const incoming: MyListItem[] = MyListVM.fromStored(res.data);
@@ -578,7 +582,7 @@ export class MyListVM {
         // 即使超时也可能已执行；这轮偏移分页必须从刷新重新建立。
         this.hasMore = false;
         try {
-          const result = await this.api.removeStoreThread(device, authSession.session(), tid);
+          const result = await this.threadApi.removeStoreThread(device, authSession.session(), tid);
           if (!this.favoriteCurrent(request)) { return ''; }
           if (result.ok) {
             removed.add(tid);
@@ -651,7 +655,7 @@ export class MyListVM {
       if (uid <= 0) {
         throw new Error('暂时无法获取账号信息，请稍后重试');
       }
-      const res: UserPostsResponse = await this.api.fetchUserPosts(device, session, uid, 0, page, 20);
+      const res: UserPostsResponse = await this.userApi.fetchUserPosts(device, session, uid, 0, page, 20);
       if (!current()) {
         return;
       }
@@ -814,7 +818,7 @@ export class MyListVM {
       for (const tid of todo) {
         let deleted: boolean = false;
         try {
-          deleted = await this.api.isThreadDeleted(device, session, tid);
+          deleted = await this.threadApi.isThreadDeleted(device, session, tid);
         } catch (err) {
           // 单次失败不缓存结果：下次进页面还会再问，避免"一次没网就永久误判"
           continue;
@@ -922,7 +926,7 @@ export class MyListVM {
         if (this.disposed || request !== this.replyRequest || owner !== authSession.sessionKey()) { return; }
         const fid: number = fids[cursor++];
         try {
-          const res: DirectoryResponse = await this.api.fetchDirectory(device, session, 'forum', fid);
+          const res: DirectoryResponse = await this.forumApi.fetchDirectory(device, session, 'forum', fid);
           if (this.disposed || request !== this.replyRequest || owner !== authSession.sessionKey()) { return; }
           if (!res.ok) { continue; }
           const name: string = res.data.forum.name.trim();
@@ -982,7 +986,7 @@ export class MyListVM {
       const memoKey: string = `${tid}:${targetPid}`;
       const existing: Promise<ThreadDetail | undefined> | undefined = detailMemo.get(memoKey);
       if (existing !== undefined) { return existing; }
-      const pending: Promise<ThreadDetail | undefined> = this.api
+      const pending: Promise<ThreadDetail | undefined> = this.threadApi
         .fetchThreadDetail(device, session, tid, 1, 15, ReplySortType.ASC, targetPid)
         .then((res: ThreadDetailResponse): ThreadDetail | undefined => res.ok ? res.data : undefined)
         .catch((): ThreadDetail | undefined => undefined);
@@ -1010,7 +1014,7 @@ export class MyListVM {
         try {
           const snap: ReplyContextSnapshot = new ReplyContextSnapshot();
           if (item.isComment) {
-            const subRes: SubPostResponse = await this.api.fetchSubPostsBySpid(device, session, item.tid, item.pid, 0, 20);
+            const subRes: SubPostResponse = await this.threadApi.fetchSubPostsBySpid(device, session, item.tid, item.pid, 0, 20);
             if (this.disposed || request !== this.replyRequest || owner !== authSession.sessionKey()) { return; }
             if (subRes.ok) {
               const page: SubPostPage = subRes.data;
@@ -1149,7 +1153,7 @@ export class MyListVM {
       plan.stopped = (): boolean => this.disposed;
       // getforumdetail 优先、frs/page 回退，收敛在接口层（耗时由那里打点）。
       plan.fetch = async (name: string, forumId: number): Promise<string> =>
-        this.api.fetchForumAvatar(device, session, name, forumId, 'mylist');
+        this.forumApi.fetchForumAvatar(device, session, name, forumId, 'mylist');
       plan.apply = (name: string, _forumId: number, url: string): void => {
         warmLocalForumAvatar(context, name, url);
         this.applyAvatar(name, url);
@@ -1185,7 +1189,7 @@ export class MyListVM {
       if (touched) { this.refreshItems(); }
       const device: TiebaDevice = await DeviceIdentity.ensure(context);
       const known: number = getForumAvatarId(name);
-      const avatar: string = await this.api.fetchForumAvatar(device, authSession.session(), name, known, 'mylist-retry');
+      const avatar: string = await this.forumApi.fetchForumAvatar(device, authSession.session(), name, known, 'mylist-retry');
       if (this.disposed || avatar.length === 0) {
         return;
       }
@@ -1230,10 +1234,10 @@ export class MyListVM {
     if (snapshotUid > 0) {
       return snapshotUid;
     }
-    const base: UserProfileInfo = await this.api.fetchUserInfo(session);
+    const base: UserProfileInfo = await this.userApi.fetchUserInfo(session);
     const device: TiebaDevice = await DeviceIdentity.ensure(context);
     const self: UserProfileInfo | undefined =
-      await this.api.fetchSelfProfile(session, device, base.portrait);
+      await this.userApi.fetchSelfProfile(session, device, base.portrait);
     return self === undefined ? 0 : self.uid;
   }
 

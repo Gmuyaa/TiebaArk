@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { authSession } from '../auth/AuthSession';
-import { TiebaApi } from '../api/TiebaApi';
+import { UserApi } from '../api/UserApi';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { OfficialMessageSetting } from '../model/OfficialMessages';
 import { accountWithPortrait } from './SessionOwner';
@@ -13,7 +13,7 @@ export class OfficialMessagesVM {
   private account: string = '';
   private epoch: number = 0;
   private disposed: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private api: UserApi = new UserApi();
   private current(mine: number): boolean { return !this.disposed && mine === this.epoch && this.account === accountWithPortrait(); }
 
   async load(context: common.UIAbilityContext): Promise<void> {

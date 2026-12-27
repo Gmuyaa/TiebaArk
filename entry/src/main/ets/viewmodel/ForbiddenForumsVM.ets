@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { ForumApi } from '../api/ForumApi';
 import { authSession } from '../auth/AuthSession';
 import { ForbiddenForum, mergeForbiddenForums } from '../model/ForbiddenForums';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
@@ -34,7 +34,7 @@ export class ForbiddenForumsVM {
   private epoch: number = 0;
   private page: number = 0;
   private disposed: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private api: ForumApi = new ForumApi();
 
   async load(context: common.UIAbilityContext, more: boolean = false, onStarted: () => void = (): void => {},
     onSettled: () => void = (): void => {}): Promise<void> {

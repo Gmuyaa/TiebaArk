@@ -5,6 +5,7 @@
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { applyNativeTheme } from '../theme/NativeTheme';
 import { forumLevelStore } from '../common/appearance/ForumLevelStore';
+import { threadBadgeStore } from '../common/appearance/ThreadBadgeStore';
 import { followLayoutStore } from '../common/appearance/FollowLayoutStore';
 import { signStrategyStore } from '../common/appearance/SignStrategyStore';
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
@@ -41,9 +42,11 @@ import app from '@system.app';
 import { IMAGE_DISK_CACHE_BYTES } from '../model/CachePolicy';
 import { trimExportCache } from '../utils/ExportCachePolicy';
 import { flushForumAvatarCache } from '../utils/ForumAvatarPrefs';
+import { flushBrowseHistoryProgress } from '../utils/BrowseHistory';
 import { launchDisclaimerStore } from '../utils/LaunchDisclaimerStore';
 import { commentRiskWarningStore } from '../utils/CommentRiskWarningStore';
 import { closeSharedHttpSession } from '../net/HttpClient';
+import { imSocket } from '../net/ImSocket';
 import { startPostConsentServices, stopPostConsentServices } from '../viewmodel/AppStartup';
 import { externalLinkRouter } from '../navigation/ExternalLinkRouter';
 
@@ -53,8 +56,11 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     launchDisclaimerStore.load(this.context);
     app.setImageFileCacheSize(IMAGE_DISK_CACHE_BYTES);
-    try { trimExportCache(this.context); }
-    catch (_) { hilog.warn(DOMAIN, 'CachePolicy', 'export cache maintenance failed'); }
+    // 导出缓存清理延后到首帧之后执行，避免冷启动 onCreate 主线程同步扫盘。
+    setTimeout((): void => {
+      try { trimExportCache(this.context); }
+      catch (_) { hilog.warn(DOMAIN, 'CachePolicy', 'export cache maintenance failed'); }
+    }, 0);
     hilog.info(DOMAIN, 'TiebaArk', '%{public}s', 'Ability onCreate');
 
     // 屏蔽名单按账号分键，但落盘层（utils/ThreadBlockStore）不该 import 认证层：
@@ -95,6 +101,7 @@ export default class EntryAbility extends UIAbility {
 
     // 首页顶部频道页签样式偏好：同上（异步、不 await、异常已吞）；`style` 是 `@Trace` 的。
     forumLevelStore.load(this.context).catch(() => {});
+    threadBadgeStore.load(this.context).catch(() => {});
     followLayoutStore.load(this.context).catch(() => {});
     signStrategyStore.load(this.context).catch(() => {});
     homeTopNavStore.load(this.context).catch(() => {});
@@ -114,6 +121,7 @@ export default class EntryAbility extends UIAbility {
   onDestroy(): void {
     motionStore.stopSystemTracking();
     stopPostConsentServices();
+    void imSocket.close();
     closeSharedHttpSession();
     hilog.info(DOMAIN, 'TiebaArk', '%{public}s', 'Ability onDestroy');
   }
@@ -215,8 +223,10 @@ export default class EntryAbility extends UIAbility {
     foregroundRefresh.onBackground();
     void videoPlayback.stop();
     void voicePlayback.stop();
-    // 切后台是落盘点：吧头像索引只在这里（以及 10s 兜底定时器）写盘。
+    void imSocket.close();
+    // 切后台是落盘点：吧头像索引与长帖阅读进度都在这里主动写盘。
     void flushForumAvatarCache();
+    void flushBrowseHistoryProgress();
     hilog.info(DOMAIN, 'TiebaArk', '%{public}s', 'Ability onBackground');
   }
 }

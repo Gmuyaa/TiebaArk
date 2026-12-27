@@ -9,7 +9,8 @@ import {
   personalizedToBriefs
 } from '../model/PersonalizedFeed';
 import { forumAvatarCount, markForumAvatarFetched, putForumAvatar } from '../model/ForumAvatarStore';
-import { PersonalizedFeedResponse, ThreadListResponse, TiebaApi } from '../api/TiebaApi';
+import { ForumApi, ThreadListResponse } from '../api/ForumApi';
+import { PersonalizedFeedResponse, ThreadApi } from '../api/ThreadApi';
 import { PersonalizedParams, TiebaDevice, TiebaSession } from '../net/TiebaParams';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { authSession } from '../auth/AuthSession';
@@ -39,7 +40,8 @@ export class RecommendVM {
   @Trace page: PageInfo = new PageInfo();
   @Trace threads: ThreadBrief[] = [];
 
-  private api: TiebaApi = new TiebaApi();
+  private threadApi: ThreadApi = new ThreadApi();
+  private forumApi: ForumApi = new ForumApi();
   /** 每轮加载的令牌：过期响应（期间又刷新/进吧/切频道）一律丢弃 */
   private loadToken: number = 0;
   private account: string = authSession.sessionKey();
@@ -91,7 +93,7 @@ export class RecommendVM {
         return;
       }
       if (!this.current(token)) { return; }
-      const response: PersonalizedFeedResponse = await this.api.fetchPersonalizedFeed(
+      const response: PersonalizedFeedResponse = await this.threadApi.fetchPersonalizedFeed(
         device, session, PersonalizedParams.LOAD_REFRESH, 1, PersonalizedParams.PAGE_THREAD_COUNT);
       if (!this.current(token)) {
         return;
@@ -169,7 +171,7 @@ export class RecommendVM {
     try {
       const device: TiebaDevice = await DeviceIdentity.ensure(context);
       if (!this.current(token)) { return; }
-      const response: PersonalizedFeedResponse = await this.api.fetchPersonalizedFeed(
+      const response: PersonalizedFeedResponse = await this.threadApi.fetchPersonalizedFeed(
         device, authSession.session(), PersonalizedParams.LOAD_MORE,
         this.recommendPage + 1, PersonalizedParams.PAGE_THREAD_COUNT);
       if (!this.current(token)) {
@@ -214,7 +216,7 @@ export class RecommendVM {
       const device: TiebaDevice = await DeviceIdentity.ensure(context);
       const nextPage: number = this.page.currentPage + 1;
       if (!this.current(token)) { return; }
-      const response: ThreadListResponse = await this.api.fetchThreadList(
+      const response: ThreadListResponse = await this.forumApi.fetchThreadList(
         device, authSession.session(), this.mode, nextPage, REQUEST_PAGE_SIZE);
       if (!this.current(token)) {
         return;
@@ -277,7 +279,7 @@ export class RecommendVM {
     try {
       const device: TiebaDevice = await DeviceIdentity.ensure(context);
       if (!this.current(token)) { return; }
-      const response: ThreadListResponse = await this.api.fetchThreadList(
+      const response: ThreadListResponse = await this.forumApi.fetchThreadList(
         device, authSession.session(), name, 1, REQUEST_PAGE_SIZE);
       if (!this.current(token)) {
         return;

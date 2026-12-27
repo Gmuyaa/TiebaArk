@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { DEFAULT_FEED_CARD_STYLE, FeedCardStyle } from '../common/appearance/FeedCardStyle';
 import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
 import { DEFAULT_THREAD_DETAIL_STYLE } from '../common/appearance/ThreadDetailStyle';
+import { threadBadgeStore } from '../common/appearance/ThreadBadgeStore';
 import { threadDetailStyleStore } from '../common/appearance/ThreadDetailStyleStore';
 import { followLayoutStore } from '../common/appearance/FollowLayoutStore';
 import { HomeNavigationPart, homeNavigationHideStore } from '../common/appearance/HomeNavigationHideStore';
@@ -37,7 +38,7 @@ export const LAYOUT_PRESETS: LayoutPresetSpec[] = [
   {
     key: 'apple_minimal',
     title: '极简舒展',
-    subtitle: '居中胶囊 · 舒展卡片',
+    subtitle: '左侧胶囊 · 舒展卡片',
     feedCard: FeedCardStyle.GROUPED_CARD,
     topNav: HomeTopNavStyle.BALANCED_ISLAND,
     actionBar: ThreadActionBarStyle.SPLIT_IMMERSIVE
@@ -63,6 +64,7 @@ export async function resetNavigationLayoutDefaults(context: common.UIAbilityCon
     smartReachStore.setHomeComposeVisible(true, context),
     smartReachStore.setForumRefreshVisible(true, context),
     followLayoutStore.setShowRecentForums(true, context),
+    threadBadgeStore.resetDefaults(context),
     homeNavigationHideStore.set(HomeNavigationPart.TOP, true, context),
     homeNavigationHideStore.set(HomeNavigationPart.BOTTOM, true, context),
     homeNavigationHideStore.set(HomeNavigationPart.STATUS, false, context)

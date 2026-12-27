@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { authSession } from '../auth/AuthSession';
-import { TiebaApi } from '../api/TiebaApi';
+import { MediaApi } from '../api/MediaApi';
 import { MemeEmojiData, MemePicItem, memeCollectionPayload, sameMemeCollection } from '../model/MemeEmoji';
 import { ImageUploadInput, UploadedPostImage } from '../model/ImageUpload';
 import { TiebaDevice, TiebaSession } from '../net/TiebaParams';
@@ -17,7 +17,7 @@ export class SavedEmojiManagerVM {
   @Trace editing: boolean = false;
   @Trace error: string = '';
   @Trace upload: ImageUploadVM = new ImageUploadVM();
-  private api: TiebaApi = new TiebaApi();
+  private api: MediaApi = new MediaApi();
   private account: string = '';
   private epoch: number = 0;
   private disposed: boolean = false;

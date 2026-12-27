@@ -7,7 +7,7 @@ import { PageSuperResolutionState } from '../viewmodel/ImageSuperResolutionVM';
 import { imageFadeTransition } from './ImageTransition';
 
 const DOCK_BUTTON_SIZE: number = 34;
-const DOCK_TOUCH_WIDTH: number = 40;
+const DOCK_TOUCH_WIDTH: number = 38;
 const DOCK_ROW_HEIGHT: number = 40;
 const DOCK_ICON_SIZE: number = 22;
 const TOGGLE_BADGE_SIZE: number = 32;
@@ -69,7 +69,7 @@ export class ViewerToolbarState {
   /** 导出准备状态：0 未开始｜1 准备中｜2 图片字节就绪｜3 失败 */
   @Trace exportState: number = 0;
   @Trace exportError: string = '';
-  /** 正在执行的动作名（'' | 'save' | 'emoji'） */
+  /** 正在执行的动作名（'' | 'save' | 'emoji' | 'share'） */
   @Trace exportBusy: string = '';
   /** 左下角三角角标控制的整栏显隐（含页码、查看原图、工具钮与底部暗幕） */
   @Trace toolbarHidden: boolean = false;
@@ -117,6 +117,7 @@ export struct ViewerBottomDock {
   @Event onRetryExport: () => void = (): void => {};
   @Event onSaveClick: (result: SaveButtonOnClickResult) => void = (_result: SaveButtonOnClickResult): void => {};
   @Event onCollectClick: () => void = (): void => {};
+  @Event onShareClick: () => void = (): void => {};
   @Event onToggleSr: () => void = (): void => {};
   @Event onToggleToolbar: () => void = (): void => {};
 
@@ -162,6 +163,40 @@ export struct ViewerBottomDock {
 
   private actionDimmed(actionName: string): boolean {
     return this.toolbarState.exportBusy.length > 0 && this.toolbarState.exportBusy !== actionName;
+  }
+
+  @Builder
+  private ShareCircleButton() {
+    Stack({ alignContent: Alignment.Center }) {
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.toolbarState.exportBusy === 'share') {
+          LoadingProgress()
+            .width(DOCK_ICON_SIZE)
+            .height(DOCK_ICON_SIZE)
+            .color(Color.White)
+        } else {
+          SymbolGlyph($r('sys.symbol.share'))
+            .fontSize(DOCK_ICON_SIZE - 1)
+            .fontColor([Color.White])
+        }
+      }
+      .width(DOCK_BUTTON_SIZE)
+      .height(DOCK_BUTTON_SIZE)
+      .borderRadius(DOCK_BUTTON_SIZE / 2)
+      .backgroundColor(GLASS_CIRCLE_TINT)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THIN, { colorMode: ThemeColorMode.DARK })
+      .shadow({ radius: 8, color: GLASS_CIRCLE_SHADOW, offsetX: 0, offsetY: 2 })
+    }
+    .width(DOCK_TOUCH_WIDTH)
+    .height(DOCK_ROW_HEIGHT)
+    .opacity(this.actionDimmed('share') ? 0.45 : 1)
+    .accessibilityText('分享图片')
+    .accessibilityLevel('yes')
+    .id('image-dock-share')
+    .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
+    .onClick((): void => {
+      this.onShareClick();
+    })
   }
 
   @Builder
@@ -274,100 +309,118 @@ export struct ViewerBottomDock {
     })
   }
 
+  private hasAuxiliaryPills(): boolean {
+    return this.toolbarState.originLabel.length > 0 || this.toolbarState.exportState === 3;
+  }
+
   @Builder
   private ExpandedBottomBar() {
     Stack({ alignContent: Alignment.Bottom }) {
       // 极轻底部渐隐暗幕，不拦截触摸，仅在展开态托起底栏可读性。
       Row()
         .width('100%')
-        .height(this.bottomMarginVp() + DOCK_ROW_HEIGHT + 34)
+        .height(this.bottomMarginVp() + DOCK_ROW_HEIGHT + (this.hasAuxiliaryPills() ? 78 : 34))
         .linearGradient({
           direction: GradientDirection.Bottom,
           colors: [['#00000000', 0.0], ['#45000000', 0.52], ['#80000000', 1.0]]
         })
         .hitTestBehavior(HitTestMode.None)
 
-      Row({ space: 10 }) {
-        // 给左下角常驻显隐角标预留对齐占位，收起/展开时角标稳停原地。
-        Row()
-          .width(TOGGLE_BADGE_SIZE + 4)
-          .height(DOCK_ROW_HEIGHT)
+      Column({ space: 10 }) {
+        // 原图与失败重试胶囊独立置于主操作行上方，避免多图页码与工具圆钮横向挤压。
+        if (this.hasAuxiliaryPills()) {
+          Row({ space: 8 }) {
+            if (this.toolbarState.originLabel.length > 0) {
+              Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                Row({ space: 4 }) {
+                  SymbolGlyph($r('sys.symbol.picture'))
+                    .fontSize(13)
+                    .fontColor([Color.White])
+                  Text(this.toolbarState.originLabel)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontFeature('"tnum" 1')
+                    .fontColor(Color.White)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .padding({ left: 12, right: 12 })
+              }
+              .height(32)
+              .backgroundColor(GLASS_CIRCLE_TINT)
+              .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THIN, { colorMode: ThemeColorMode.DARK })
+              .border({ width: 0.6, color: GLASS_CIRCLE_BORDER })
+              .accessibilityText(this.toolbarState.originLabel)
+              .onClick((): void => {
+                this.onRequestOrigin();
+              })
+            }
+
+            if (this.toolbarState.exportState === 3) {
+              Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                Row({ space: 4 }) {
+                  SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
+                    .fontSize(13)
+                    .fontColor(['#FFB4B4'])
+                  Text('重试')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FFE2E2')
+                }
+                .padding({ left: 11, right: 11 })
+              }
+              .height(32)
+              .backgroundColor('#733A1C1E')
+              .border({ width: 0.6, color: '#66FF9A9A' })
+              .accessibilityText('图片下载失败，点击重试')
+              .onClick((): void => {
+                this.onRetryExport();
+              })
+            }
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16 })
+          .justifyContent(FlexAlign.Start)
+          .alignItems(VerticalAlign.Center)
+        }
 
         Row({ space: 8 }) {
-          if (this.toolbarState.totalCount > 1) {
-            Text(`${this.toolbarState.currentIndex + 1} / ${this.toolbarState.totalCount}`)
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontFeature('"tnum" 1')
-              .fontColor(Color.White)
-              .textShadow({ radius: 4, color: '#66000000', offsetX: 0, offsetY: 1 })
-          }
+          // 给左下角常驻显隐角标预留对齐占位，收起/展开时角标稳停原地。
+          Row()
+            .width(TOGGLE_BADGE_SIZE + 4)
+            .height(DOCK_ROW_HEIGHT)
 
-          if (this.toolbarState.originLabel.length > 0) {
-            Button({ type: ButtonType.Capsule, stateEffect: true }) {
-              Row({ space: 4 }) {
-                SymbolGlyph($r('sys.symbol.picture'))
-                  .fontSize(13)
-                  .fontColor([Color.White])
-                Text(this.toolbarState.originLabel)
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontFeature('"tnum" 1')
-                  .fontColor(Color.White)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-              .padding({ left: 11, right: 11 })
+          Row() {
+            if (this.toolbarState.totalCount > 1) {
+              Text(`${this.toolbarState.currentIndex + 1} / ${this.toolbarState.totalCount}`)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontFeature('"tnum" 1')
+                .fontColor(Color.White)
+                .maxLines(1)
+                .textShadow({ radius: 4, color: '#66000000', offsetX: 0, offsetY: 1 })
             }
-            .height(32)
-            .backgroundColor(GLASS_CIRCLE_TINT)
-            .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THIN, { colorMode: ThemeColorMode.DARK })
-            .border({ width: 0.6, color: GLASS_CIRCLE_BORDER })
-            .accessibilityText(this.toolbarState.originLabel)
-            .onClick((): void => {
-              this.onRequestOrigin();
-            })
           }
+          .layoutWeight(1)
+          .alignItems(VerticalAlign.Center)
 
-          if (this.toolbarState.exportState === 3) {
-            Button({ type: ButtonType.Capsule, stateEffect: true }) {
-              Row({ space: 4 }) {
-                SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
-                  .fontSize(13)
-                  .fontColor(['#FFB4B4'])
-                Text('重试')
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFE2E2')
-              }
-              .padding({ left: 10, right: 10 })
+          Row({ space: 4 }) {
+            if (superResolutionStore.enabled) {
+              this.SuperResolutionCircleButton()
             }
-            .height(32)
-            .backgroundColor('#733A1C1E')
-            .border({ width: 0.6, color: '#66FF9A9A' })
-            .accessibilityText('图片下载失败，点击重试')
-            .onClick((): void => {
-              this.onRetryExport();
-            })
+            this.CollectCircleButton()
+            this.ShareCircleButton()
+            this.SaveCircleButton()
           }
+          .alignItems(VerticalAlign.Center)
         }
-        .layoutWeight(1)
-        .alignItems(VerticalAlign.Center)
-
-        Row({ space: 4 }) {
-          if (superResolutionStore.enabled) {
-            this.SuperResolutionCircleButton()
-          }
-          this.CollectCircleButton()
-          this.SaveCircleButton()
-        }
+        .width('100%')
+        .height(DOCK_ROW_HEIGHT)
+        .padding({ left: 16, right: 13 })
         .alignItems(VerticalAlign.Center)
       }
       .width('100%')
-      .height(DOCK_ROW_HEIGHT)
-      .padding({ left: 16, right: 13 })
       .margin({ bottom: this.bottomMarginVp() })
-      .alignItems(VerticalAlign.Center)
       .id('image-bottom-dock')
       .onTouch((event: TouchEvent): void => {
         event.stopPropagation();

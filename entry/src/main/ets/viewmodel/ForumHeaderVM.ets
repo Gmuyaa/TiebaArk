@@ -1,6 +1,6 @@
 import { cachedForumId, restoreForumCache } from './ForumReadCache';
 import { common } from '@kit.AbilityKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { ForumApi } from '../api/ForumApi';
 import { authSession } from '../auth/AuthSession';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { ForumIdentity, ensureForumIdentity, forumIdentity, forumSignDay, registerForumAlias, signForum,
@@ -24,7 +24,7 @@ export class ForumHeaderVM {
   @Trace publicThreadCount: number = -1;
   private introductionSequence: number = 0;
   private introductionLoaded: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private api: ForumApi = new ForumApi();
   private forumId: number = 0;
   private forumName: string = '';
   private owner: string = '';

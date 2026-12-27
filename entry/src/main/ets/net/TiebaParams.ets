@@ -19,17 +19,20 @@ import { CryptoUtil, SignParam, SignSalt } from '../utils/CryptoUtil';
 import { ProtoWriter } from '../proto/ProtoWire';
 import { encodeUtf8 } from '../utils/TextCodec';
 import { TransferStats, TransferStatsSnapshot } from './TransferStats';
-import { TiebaClientProfile } from './TiebaClientProfile';
+import { ClientProfile, getClientProfile } from './ClientProfile';
+import { CommonReqDevice, CommonReqOptions, CommonReqSession, TiebaProtoEnvelope } from './CommonReq';
 
-/** 客户端版本常量。统一由 TiebaClientProfile 驱动，避免各接口混用旧版本。 */
+export { CommonReqOptions, TiebaProtoEnvelope };
+
+/** 客户端版本常量。统一由 ClientProfile 驱动，避免各接口混用旧版本。 */
 export class TiebaVersion {
-  static readonly LATEST: string = TiebaClientProfile.CLIENT_VERSION;
-  static readonly SUB_POST: string = TiebaClientProfile.CLIENT_VERSION;
-  static readonly DETAIL: string = TiebaClientProfile.CLIENT_VERSION;
+  static get LATEST(): string { return getClientProfile().clientVersion; }
+  static get SUB_POST(): string { return getClientProfile().clientVersion; }
+  static get DETAIL(): string { return getClientProfile().clientVersion; }
   /** 部分依赖旧版响应格式的 API（如帖子列表）使用此版本 */
   static readonly LEGACY: string = '12.64.1.1';
   static readonly CHAT: string = '12.68.1.0';
-  static readonly TIEBA_V12: string = TiebaClientProfile.CLIENT_VERSION;
+  static get TIEBA_V12(): string { return getClientProfile().clientVersion; }
 }
 
 export class TiebaHost {
@@ -213,37 +216,8 @@ export class SearchPostForumParams {
   static readonly CMD: string = '309466';
 
   static buildRequest(word: string, device: TiebaDevice, session: TiebaSession): Uint8Array {
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2);
-    common.writeString(2, device.clientVersion.length > 0 ? device.clientVersion : TiebaClientProfile.CLIENT_VERSION);
-    if (device.clientId.length > 0) {
-      common.writeString(3, device.clientId);
-    }
-    if (device.androidId.length > 0) {
-      common.writeString(5, device.androidId);
-    }
-    if (device.cuid.length > 0) {
-      common.writeString(7, device.cuid);
-    }
-    common.writeString(9, device.model.length > 0 ? device.model : TiebaClientProfile.MODEL);
-    if (session.bduss.length > 0) {
-      common.writeString(10, session.bduss);
-    }
-    const netType: number = Number.parseInt(device.netType, 10);
-    common.writeInt32(12, !Number.isNaN(netType) && netType > 0 ? netType : 1);
-    common.writeString(25, device.osVersion.length > 0 ? device.osVersion : TiebaClientProfile.OS_VERSION);
-    if (session.stoken.length > 0) {
-      common.writeString(30, session.stoken);
-    }
-    if (device.cuidGalaxy2.length > 0) {
-      common.writeString(32, device.cuidGalaxy2);
-    }
-    if (device.c3Aid.length > 0) {
-      common.writeString(35, device.c3Aid);
-    }
-
     const data: ProtoWriter = new ProtoWriter();
-    data.writeMessage(1, common.toUint8Array());
+    data.writeMessage(1, TiebaProtoEnvelope.buildCommonReq(device, session));
     data.writeString(2, word);
 
     const root: ProtoWriter = new ProtoWriter();
@@ -252,7 +226,7 @@ export class SearchPostForumParams {
   }
 
   static wrapMultipart(pb: Uint8Array): Uint8Array {
-    return SelfProfileParams.wrapMultipart(pb);
+    return TiebaProtoEnvelope.wrapMultipart(pb);
   }
 
   static url(host: string): string {
@@ -260,7 +234,7 @@ export class SearchPostForumParams {
   }
 
   static headers(session: TiebaSession): Record<string, string> {
-    return SelfProfileParams.headers(session);
+    return TiebaProtoEnvelope.headers(session);
   }
 }
 
@@ -268,25 +242,14 @@ export class SearchPostForumParams {
 export class OfficialMessagesParams {
   static url(): string { return `https://${TiebaHost.APP}/c/u/user/getOfficialSwitch?cmd=309620`; }
   static build(device: TiebaDevice, session: TiebaSession): Uint8Array {
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2); common.writeString(2, device.clientVersion);
-    common.writeString(3, device.clientId); common.writeString(7, device.cuid);
-    common.writeInt64(8, BigInt(Date.now())); common.writeString(9, TiebaClientProfile.MODEL);
-    common.writeString(10, session.bduss);
-    if (session.tbs.length > 0) { common.writeString(11, session.tbs); }
-    common.writeInt32(12, 1);
-    common.writeString(25, TiebaClientProfile.OS_VERSION);
-    if (session.stoken.length > 0) { common.writeString(30, session.stoken); }
-    if (device.cuidGalaxy2.length > 0) { common.writeString(32, device.cuidGalaxy2); }
-    if (device.c3Aid.length > 0) { common.writeString(35, device.c3Aid); }
-    const data: ProtoWriter = new ProtoWriter(); data.writeMessage(1, common.toUint8Array());
-    const root: ProtoWriter = new ProtoWriter(); root.writeMessage(1, data.toUint8Array());
-    return SelfProfileParams.wrapMultipart(root.toUint8Array());
+    const data: ProtoWriter = new ProtoWriter();
+    data.writeMessage(1, TiebaProtoEnvelope.buildCommonReq(device, session));
+    return TiebaProtoEnvelope.wrapDataMultipart(data.toUint8Array());
   }
 }
 
 /** 设备与身份参数：决定服务端把请求当成哪台设备上的哪个客户端，缺失或格式不符会鉴权失败或返回降级内容；字段长度与字符集有协议约束，不要随意截断或补位。 */
-export class TiebaDevice {
+export class TiebaDevice implements CommonReqDevice {
   /** 16 位小写十六进制，8 字节。例：91be894d01799c49 */
   androidId: string = '';
   /** 设备 UUID，含 16 字节信息。例：e4200716-58a8-4170-af15-ea7edeb8e513 */
@@ -300,11 +263,11 @@ export class TiebaDevice {
   /** 形如 wappc_1653660000000_123 */
   clientId: string = '';
   clientVersion: string = TiebaVersion.LATEST;
-  /** _os_version 使用 deviceInfo.sdkApiVersion，空串不发送。 */
+  /** 虚拟系统版本，由 ClientProfile 初始化。 */
   osVersion: string = '';
   /** net_type 固定为 1（尚无官方取值证据）；空串不发送。 */
   netType: string = '';
-  /** model 使用 deviceInfo.model，空串不发送。 */
+  /** 虚拟机型标识，由 ClientProfile 初始化。 */
   model: string = '';
 
   isUsable(): boolean {
@@ -313,7 +276,7 @@ export class TiebaDevice {
 }
 
 /** 登录态。凭证只应存在于内存与安全存储中，不得写入日志或源码。 */
-export class TiebaSession {
+export class TiebaSession implements CommonReqSession {
   /** BDUSS，客户端接口的鉴权载体；属账号凭证，日志与异常信息中必须脱敏。 */
   bduss: string = '';
   /** 网页 STOKEN。仅部分网页接口需要。 */
@@ -396,16 +359,16 @@ export class AgreeParams {
   static readonly HOST: string = 'tiebac.baidu.com';
   /** 与官方 `PB_FLOOR_AGREE_URL` 一致（官方写作相对路径，无前导斜杠） */
   static readonly PATH: string = '/c/c/agree/opAgree';
-  /** 统一读取虚拟安卓设备配置。 */
-  static readonly CLIENT_VERSION: string = TiebaClientProfile.CLIENT_VERSION;
+  /** 统一读取当前激活的 ClientProfile 配置。 */
+  static get CLIENT_VERSION(): string { return getClientProfile().clientVersion; }
   /** 官方设备标识回退值：固定 15 个 0（`DeviceInfoHelper.java:36-37`） */
-  static readonly PHONE_IMEI: string = '000000000000000';
+  static get PHONE_IMEI(): string { return getClientProfile().defaultPhoneImei; }
   /** 待定：本项目沿用的网络类型值，尚无官方取证 */
-  static readonly NET_TYPE: string = '1';
-  static readonly OS_VERSION: string = TiebaClientProfile.OS_VERSION;
-  static readonly FROM: string = TiebaClientProfile.FROM;
-  static readonly BRAND: string = TiebaClientProfile.BRAND;
-  static readonly MODEL: string = TiebaClientProfile.MODEL;
+  static get NET_TYPE(): string { return getClientProfile().defaultNetType; }
+  static get OS_VERSION(): string { return getClientProfile().osVersion; }
+  static get FROM(): string { return getClientProfile().from; }
+  static get BRAND(): string { return getClientProfile().brand; }
+  static get MODEL(): string { return getClientProfile().model; }
   /** 待定：本项目沿用的 Cookie，尚无官方取证 */
   static readonly COOKIE: string = 'ka=open';
 
@@ -413,6 +376,7 @@ export class AgreeParams {
   static build(device: TiebaDevice, session: TiebaSession, uid: number, tid: number,
     pid: number, opType: string, objType: AgreeObjType, antiSpam: SignParam[],
     forumId: number = 0): SignParam[] {
+    const profile: ClientProfile = getClientProfile();
     const params: SignParam[] = [];
 
     // ① opAgree 自带的 5 个
@@ -436,18 +400,18 @@ export class AgreeParams {
     }
     params.push(new SignParam('tbs', session.tbs));
 
-    // ③ 设备身份（官方公共字段）
+    // ③ 设备身份（官方公共字段，与 ClientProfile 严格同源）
     params.push(new SignParam('cuid', device.cuid));
     params.push(new SignParam('cuid_galaxy2', device.cuidGalaxy2));
     params.push(new SignParam('_client_id', device.clientId));
-    params.push(new SignParam('_client_type', TiebaClientProfile.CLIENT_TYPE));
-    params.push(new SignParam('_client_version', AgreeParams.CLIENT_VERSION));
-    params.push(new SignParam('_os_version', AgreeParams.OS_VERSION));
-    params.push(new SignParam('brand', AgreeParams.BRAND));
-    params.push(new SignParam('from', AgreeParams.FROM));
-    params.push(new SignParam('model', AgreeParams.MODEL));
-    params.push(new SignParam('net_type', AgreeParams.NET_TYPE));
-    params.push(new SignParam('_phone_imei', AgreeParams.PHONE_IMEI));
+    params.push(new SignParam('_client_type', profile.clientType));
+    params.push(new SignParam('_client_version', profile.clientVersion));
+    params.push(new SignParam('_os_version', profile.osVersion));
+    params.push(new SignParam('brand', profile.brand));
+    params.push(new SignParam('from', profile.from));
+    params.push(new SignParam('model', profile.model));
+    params.push(new SignParam('net_type', profile.defaultNetType));
+    params.push(new SignParam('_phone_imei', profile.defaultPhoneImei));
 
     // ④ 反爬组（本项目自己测量的传输统计，见 AntiSpamParams）
     for (let i = 0; i < antiSpam.length; i++) {
@@ -467,11 +431,11 @@ export class AgreeParams {
     return params;
   }
 
-  /** 本项目当前请求头组（尚无官方取证）：UA 由 `_client_version` 拼出，`client_user_token` 是账号 uid。 */
+  /** 本项目当前请求头组（尚无官方取证）：UA 由 ClientProfile 拼出，`client_user_token` 是账号 uid。 */
   static headers(uid: number): Record<string, string> {
     const h: Record<string, string> = {};
     h['Content-Type'] = 'application/x-www-form-urlencoded';
-    h['User-Agent'] = TiebaClientProfile.USER_AGENT;
+    h['User-Agent'] = getClientProfile().appUserAgent();
     h['Accept'] = 'application/json, text/plain, */*';
     h['Accept-Language'] = 'zh-CN,en-US;q=0.9';
     h['Cookie'] = AgreeParams.COOKIE;
@@ -485,15 +449,19 @@ export class AgreeParams {
 export class TiebaCommonParams {
 
   /** 构造待签名的公共参数；调用方使用 CryptoUtil.appendSign 追加签名。 */
-  static build(device: TiebaDevice, session: TiebaSession): SignParam[] {
+  static build(device: TiebaDevice, session: TiebaSession, versionOverride: string = ''): SignParam[] {
+    const profile: ClientProfile = getClientProfile();
+    const version: string = versionOverride.length > 0
+      ? versionOverride
+      : (device.clientVersion.length > 0 ? device.clientVersion : profile.clientVersion);
     const params: SignParam[] = [];
 
-    params.push(new SignParam('_client_type', TiebaClientProfile.CLIENT_TYPE));
-    params.push(new SignParam('_client_version', device.clientVersion.length > 0 ? device.clientVersion : TiebaClientProfile.CLIENT_VERSION));
+    params.push(new SignParam('_client_type', profile.clientType));
+    params.push(new SignParam('_client_version', version));
     params.push(new SignParam('_phone_imei', device.androidId));
-    params.push(new SignParam('brand', TiebaClientProfile.BRAND));
-    params.push(new SignParam('from', TiebaClientProfile.FROM));
-    params.push(new SignParam('model', TiebaClientProfile.MODEL));
+    params.push(new SignParam('brand', profile.brand));
+    params.push(new SignParam('from', profile.from));
+    params.push(new SignParam('model', profile.model));
 
     // 设备身份字段要与请求头、客户端版本保持一致
     if (device.cuid.length > 0) {
@@ -509,7 +477,7 @@ export class TiebaCommonParams {
     if (device.clientId.length > 0) {
       params.push(new SignParam('_client_id', device.clientId));
     }
-    params.push(new SignParam('_os_version', TiebaClientProfile.OS_VERSION));
+    params.push(new SignParam('_os_version', profile.osVersion));
     if (device.netType.length > 0) {
       params.push(new SignParam('net_type', device.netType));
     }
@@ -573,39 +541,6 @@ export class SelfProfileParams {
   /** @param uidField 定位字段号：1 真实 uid、3 friend_uid（他人）；portrait 非空时走 16，忽略它 */
   private static build(uid: number, uidField: number, portrait: string, device: TiebaDevice,
     page: number, session?: TiebaSession, fromUserCenter: boolean = false): Uint8Array {
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2);                       // _client_type = 2（客户端）
-    common.writeString(2, device.clientVersion);   // _client_version
-    if (device.clientId.length > 0) {
-      common.writeString(3, device.clientId);      // _client_id
-    }
-    if (device.androidId.length > 0) {
-      common.writeString(5, device.androidId);     // _phone_imei
-    }
-    if (device.cuid.length > 0) {
-      common.writeString(7, device.cuid);          // cuid
-    }
-    common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS'); // model
-    if (session !== undefined && session.bduss.length > 0) {
-      common.writeString(10, session.bduss);       // BDUSS
-    }
-    const netType: number = Number.parseInt(device.netType, 10);
-    if (!Number.isNaN(netType) && netType > 0) {
-      common.writeInt32(12, netType);              // net_type
-    }
-    if (device.osVersion.length > 0) {
-      common.writeString(25, device.osVersion);    // _os_version
-    }
-    if (session !== undefined && session.stoken.length > 0) {
-      common.writeString(30, session.stoken);      // stoken
-    }
-    if (device.cuidGalaxy2.length > 0) {
-      common.writeString(32, device.cuidGalaxy2);  // cuid_galaxy2
-    }
-    if (device.c3Aid.length > 0) {
-      common.writeString(35, device.c3Aid);        // c3_aid
-    }
-
     const data: ProtoWriter = new ProtoWriter();
     if (portrait.length > 0) {
       data.writeString(16, portrait);              // friend_uid_portrait 优先定位
@@ -614,7 +549,7 @@ export class SelfProfileParams {
     }
     data.writeInt32(2, 1);                         // need_post_count = 1
     data.writeInt32(6, page);                      // pn
-    data.writeMessage(9, common.toUint8Array());   // common
+    data.writeMessage(9, TiebaProtoEnvelope.buildCommonReq(device, session));
     if (fromUserCenter) {
       data.writeInt32(14, 1);                      // is_from_usercenter = 1
       // 实测 303012 在两种定位参数下都不下发 task_info(5)，成长任务明细只能走 H5
@@ -628,15 +563,7 @@ export class SelfProfileParams {
   }
 
   static wrapMultipart(pb: Uint8Array): Uint8Array {
-    const head: Uint8Array = encodeUtf8(
-      `--${SelfProfileParams.BOUNDARY}\r\nContent-Disposition: form-data;`
-        + ` name="data"; filename="file"\r\n\r\n`);
-    const tail: Uint8Array = encodeUtf8(`\r\n--${SelfProfileParams.BOUNDARY}--\r\n`);
-    const out: Uint8Array = new Uint8Array(head.length + pb.length + tail.length);
-    out.set(head, 0);
-    out.set(pb, head.length);
-    out.set(tail, head.length + pb.length);
-    return out;
+    return TiebaProtoEnvelope.wrapMultipart(pb);
   }
 
   /** 完整请求 URL（携带凭据的请求只使用 HTTPS） */
@@ -646,11 +573,7 @@ export class SelfProfileParams {
 
   /** 必须含 `x_bd_data_type: protobuf`，否则服务端回 110001；pb 通道不签名，身份靠 Cookie（BDUSS/STOKEN）。 */
   static headers(session: TiebaSession): Record<string, string> {
-    const h: Record<string, string> = {};
-    h['Content-Type'] = `multipart/form-data; boundary=${SelfProfileParams.BOUNDARY}`;
-    h[SelfProfileParams.PROTO_HEADER] = SelfProfileParams.PROTO_HEADER_VALUE;
-    h['Cookie'] = `BDUSS=${session.bduss}; STOKEN=${session.stoken}`;
-    return h;
+    return TiebaProtoEnvelope.headers(session);
   }
 }
 
@@ -663,36 +586,6 @@ export class UserPostParams {
   /** `uid` 必须是真实贴吧 uid，**不是** `json_userinfo.open_uid`；`isThread` 1 = 主题帖，0 = 回复。 */
   static buildRequest(uid: number, isThread: number, pn: number, rn: number,
     device: TiebaDevice, session: TiebaSession): Uint8Array {
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2);                       // _client_type = 2（客户端）
-    common.writeString(2, device.clientVersion);   // _client_version
-    if (device.clientId.length > 0) {
-      common.writeString(3, device.clientId);      // _client_id
-    }
-    if (device.androidId.length > 0) {
-      common.writeString(5, device.androidId);     // _phone_imei
-    }
-    if (device.cuid.length > 0) {
-      common.writeString(7, device.cuid);          // cuid
-    }
-    common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS'); // model
-    if (session.bduss.length > 0) {
-      common.writeString(10, session.bduss);       // BDUSS
-    }
-    const netType: number = Number.parseInt(device.netType, 10);
-    if (!Number.isNaN(netType) && netType > 0) {
-      common.writeInt32(12, netType);              // net_type
-    }
-    if (device.osVersion.length > 0) {
-      common.writeString(25, device.osVersion);    // _os_version
-    }
-    if (device.cuidGalaxy2.length > 0) {
-      common.writeString(32, device.cuidGalaxy2);  // cuid_galaxy2
-    }
-    if (device.c3Aid.length > 0) {
-      common.writeString(35, device.c3Aid);        // c3_aid
-    }
-
     const data: ProtoWriter = new ProtoWriter();
     data.writeInt64(1, BigInt(uid));               // uid
     data.writeInt32(2, rn);                        // rn
@@ -700,7 +593,7 @@ export class UserPostParams {
     data.writeInt32(5, 1);                         // need_content = 1（要正文）
     data.writeInt32(26, pn);                       // pn
     data.writeInt32(33, 1);                        // is_view_card
-    data.writeMessage(27, common.toUint8Array());  // common
+    data.writeMessage(27, TiebaProtoEnvelope.buildCommonReq(device, session));
 
     const root: ProtoWriter = new ProtoWriter();
     root.writeMessage(1, data.toUint8Array());     // data
@@ -708,7 +601,7 @@ export class UserPostParams {
   }
 
   static wrapMultipart(pb: Uint8Array): Uint8Array {
-    return SelfProfileParams.wrapMultipart(pb);
+    return TiebaProtoEnvelope.wrapMultipart(pb);
   }
 
   static url(host: string): string {
@@ -716,7 +609,7 @@ export class UserPostParams {
   }
 
   static headers(session: TiebaSession): Record<string, string> {
-    return SelfProfileParams.headers(session);
+    return TiebaProtoEnvelope.headers(session);
   }
 }
 
@@ -732,23 +625,8 @@ export class PersonalizedParams {
 
   static buildRequest(loadType: number, pn: number, pageThreadCount: number,
     device: TiebaDevice, session: TiebaSession, requestTimes: number = 0): Uint8Array {
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2);                       // _client_type = 2（客户端）
-    common.writeString(2, device.clientVersion);   // _client_version
-    if (device.cuid.length > 0) {
-      common.writeString(7, device.cuid);          // cuid
-    }
-    common.writeInt64(8, BigInt(Date.now()));      // _timestamp（毫秒）
-    if (session.bduss.length > 0) {
-      common.writeString(10, session.bduss);       // BDUSS（V12 必传）
-    }
-    common.writeInt32(12, 1);                      // net_type = 1
-    if (session.stoken.length > 0) {
-      common.writeString(30, session.stoken);      // stoken（可选，非空才发）
-    }
-
     const data: ProtoWriter = new ProtoWriter();
-    data.writeMessage(1, common.toUint8Array());   // common
+    data.writeMessage(1, TiebaProtoEnvelope.buildCommonReq(device, session));
     data.writeInt32(4, loadType);                  // load_type：1=刷新 / 2=加载更多
     data.writeInt32(5, pageThreadCount);           // page_thread_count
     data.writeInt32(6, pn);                        // pn
@@ -764,7 +642,7 @@ export class PersonalizedParams {
   }
 
   static wrapMultipart(pb: Uint8Array): Uint8Array {
-    return SelfProfileParams.wrapMultipart(pb);
+    return TiebaProtoEnvelope.wrapMultipart(pb);
   }
 
   static url(host: string): string {
@@ -772,7 +650,7 @@ export class PersonalizedParams {
   }
 
   static headers(session: TiebaSession): Record<string, string> {
-    return SelfProfileParams.headers(session);
+    return TiebaProtoEnvelope.headers(session);
   }
 }
 
@@ -845,38 +723,8 @@ export class AddPostParams {
     device: TiebaDevice, session: TiebaSession,
     target?: AddPostTarget, nickname?: string, withTail?: boolean): Uint8Array {
     if (withTail !== undefined && typeof withTail !== 'boolean') { throw new Error('小尾巴附加选项无效'); }
-    const nowMs: number = Date.now();
-    const nowSec: number = Math.floor(nowMs / 1000);
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2);                        // _client_type = 2（客户端）
-    common.writeString(2, device.clientVersion);    // _client_version
-    if (device.clientId.length > 0) {
-      common.writeString(3, device.clientId);       // _client_id
-    }
-    if (device.cuid.length > 0) {
-      common.writeString(7, device.cuid);           // cuid
-    }
-    common.writeInt64(8, BigInt(nowMs));            // _timestamp（毫秒）
-    common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS'); // model
-    if (session.bduss.length > 0) {
-      common.writeString(10, session.bduss);        // BDUSS（pb 通道的身份载体）
-    }
-    if (session.tbs.length > 0) {
-      common.writeString(11, session.tbs);          // tbs（写操作必传）
-    }
-    common.writeInt32(12, 1);                       // net_type = 1
-    if (device.osVersion.length > 0) {
-      common.writeString(25, device.osVersion);     // _os_version
-    }
-    if (session.stoken.length > 0) {
-      common.writeString(30, session.stoken);       // stoken（可选）
-    }
-    if (device.cuidGalaxy2.length > 0) {
-      common.writeString(32, device.cuidGalaxy2);   // cuid_galaxy2
-    }
-
     const data: ProtoWriter = new ProtoWriter();
-    data.writeMessage(1, common.toUint8Array());    // common
+    data.writeMessage(1, TiebaProtoEnvelope.buildCommonReq(device, session));
     data.writeString(16, AddPostParams.CLIENT_TYPE_TAG); // 本项目当前固定值，尚无官方取值证据
     data.writeString(19, content);                  // content = 19（正文）
     data.writeString(26, fid);                      // fid = 26（吧 id）
@@ -915,7 +763,7 @@ export class AddPostParams {
   }
 
   static wrapMultipart(pb: Uint8Array): Uint8Array {
-    return SelfProfileParams.wrapMultipart(pb);
+    return TiebaProtoEnvelope.wrapMultipart(pb);
   }
 
   static url(host: string): string {
@@ -923,7 +771,7 @@ export class AddPostParams {
   }
 
   static headers(session: TiebaSession): Record<string, string> {
-    return SelfProfileParams.headers(session);
+    return TiebaProtoEnvelope.headers(session);
   }
 }
 
@@ -998,27 +846,22 @@ export class AddThreadParams {
   }
 }
 
-/** PC 吧头图接口，响应取 activityhead.head_imgs[].img_url；签名前先对 kw 做一次 URL 编码，用 SignSalt.PC。 */
+/** 吧头图接口：走 `/c/f/frs/frsBottom`（`_client_type=4`，`SignSalt.APP`），避免 PC/安卓通道被商业广告横幅覆盖真实吧自定义头图。 */
 export class FrsHeadlineParams {
-  static readonly PATH: string = '/c/f/frs/frsBottom_pc';
+  static readonly PATH: string = '/c/f/frs/frsBottom';
 
-  /**
-   * `kw` 先 `encodeURIComponent` 再参与 MD5，发送时 `encodeForm` 又编码一次 → 服务端收到双编码值，
-   * decode 两次得到吧名，与浏览器 HAR 逐字节一致。`tbs` 传空也能通。
-   */
   static async buildBody(kw: string): Promise<string> {
     const params: SignParam[] = [
-      new SignParam('kw', encodeURIComponent(kw)),
-      new SignParam('tbs', ''),
-      new SignParam('subapp_type', 'pc'),
-      new SignParam('_client_type', '20')
+      new SignParam('_client_type', '4'),
+      new SignParam('_client_version', TiebaVersion.LATEST),
+      new SignParam('kw', kw)
     ];
-    const signed: SignParam[] = await CryptoUtil.appendSign(params, SignSalt.PC);
+    const signed: SignParam[] = await CryptoUtil.appendSign(params, SignSalt.APP);
     return TiebaCommonParams.encodeForm(signed);
   }
 
   static url(): string {
-    return `https://${TiebaHost.WEB}${FrsHeadlineParams.PATH}`;
+    return `https://${TiebaHost.APP}${FrsHeadlineParams.PATH}`;
   }
 }
 
@@ -1046,27 +889,10 @@ export class ForumMemberParams {
   }
 
   static build(device: TiebaDevice, session: TiebaSession, forumId: number): Uint8Array {
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2);
-    common.writeString(2, device.clientVersion);
-    common.writeString(3, device.clientId);
-    common.writeString(7, device.cuid);
-    common.writeInt64(8, BigInt(Date.now()));
-    common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS');
-    common.writeString(10, session.bduss);
-    if (session.tbs.length > 0) { common.writeString(11, session.tbs); }
-    common.writeInt32(12, 1);
-    if (device.osVersion.length > 0) { common.writeString(25, device.osVersion); }
-    if (session.stoken.length > 0) { common.writeString(30, session.stoken); }
-    if (device.cuidGalaxy2.length > 0) { common.writeString(32, device.cuidGalaxy2); }
-
     const data: ProtoWriter = new ProtoWriter();
     data.writeInt64(1, BigInt(forumId));
-    data.writeMessage(2, common.toUint8Array());
-
-    const root: ProtoWriter = new ProtoWriter();
-    root.writeMessage(1, data.toUint8Array());
-    return SelfProfileParams.wrapMultipart(root.toUint8Array());
+    data.writeMessage(2, TiebaProtoEnvelope.buildCommonReq(device, session));
+    return TiebaProtoEnvelope.wrapDataMultipart(data.toUint8Array());
   }
 }
 
@@ -1087,27 +913,10 @@ export class BawuTeamParams {
 
   /** `root{ data{ common=1, forum_id=2 } }` */
   static build(device: TiebaDevice, session: TiebaSession, forumId: number): Uint8Array {
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2);
-    common.writeString(2, device.clientVersion);
-    common.writeString(3, device.clientId);
-    common.writeString(7, device.cuid);
-    common.writeInt64(8, BigInt(Date.now()));
-    common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS');
-    common.writeString(10, session.bduss);
-    if (session.tbs.length > 0) { common.writeString(11, session.tbs); }
-    common.writeInt32(12, 1);
-    if (device.osVersion.length > 0) { common.writeString(25, device.osVersion); }
-    if (session.stoken.length > 0) { common.writeString(30, session.stoken); }
-    if (device.cuidGalaxy2.length > 0) { common.writeString(32, device.cuidGalaxy2); }
-
     const data: ProtoWriter = new ProtoWriter();
-    data.writeMessage(1, common.toUint8Array());
+    data.writeMessage(1, TiebaProtoEnvelope.buildCommonReq(device, session));
     data.writeInt64(2, BigInt(forumId));
-
-    const root: ProtoWriter = new ProtoWriter();
-    root.writeMessage(1, data.toUint8Array());
-    return SelfProfileParams.wrapMultipart(root.toUint8Array());
+    return TiebaProtoEnvelope.wrapDataMultipart(data.toUint8Array());
   }
 }
 
@@ -1126,21 +935,8 @@ export class AuthorBlockParams {
   }
   private static buildWithScope(device: TiebaDevice, session: TiebaSession, uid: number,
     scope: AuthorBlockScope | undefined): Uint8Array {
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2);
-    common.writeString(2, device.clientVersion);
-    common.writeString(3, device.clientId);
-    common.writeString(7, device.cuid);
-    common.writeInt64(8, BigInt(Date.now()));
-    common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS');
-    common.writeString(10, session.bduss);
-    if (session.tbs.length > 0) { common.writeString(11, session.tbs); }
-    common.writeInt32(12, 1);
-    if (device.osVersion.length > 0) { common.writeString(25, device.osVersion); }
-    if (session.stoken.length > 0) { common.writeString(30, session.stoken); }
-    if (device.cuidGalaxy2.length > 0) { common.writeString(32, device.cuidGalaxy2); }
     const data: ProtoWriter = new ProtoWriter();
-    data.writeMessage(1, common.toUint8Array());
+    data.writeMessage(1, TiebaProtoEnvelope.buildCommonReq(device, session));
     data.writeInt64(2, BigInt(uid));
     if (scope !== undefined) {
       const permissions: ProtoWriter = new ProtoWriter();
@@ -1149,9 +945,7 @@ export class AuthorBlockParams {
       permissions.writeInt32(3, scope.chat ? 1 : 0);
       data.writeMessage(3, permissions.toUint8Array());
     }
-    const root: ProtoWriter = new ProtoWriter();
-    root.writeMessage(1, data.toUint8Array());
-    return SelfProfileParams.wrapMultipart(root.toUint8Array());
+    return TiebaProtoEnvelope.wrapDataMultipart(data.toUint8Array());
   }
 }
 
@@ -1165,27 +959,10 @@ export class ReplyMeParams {
 
   /** `ReplyMeReqIdl.DataReq`：`pn=1`、`ids=2`、`common=3`；不能把 `common` 写进 2，否则服务端按旧版客户端裁剪最新回复。 */
   static build(device: TiebaDevice, session: TiebaSession, page: number): Uint8Array {
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2);
-    common.writeString(2, device.clientVersion);
-    common.writeString(3, device.clientId);
-    common.writeString(7, device.cuid);
-    common.writeInt64(8, BigInt(Date.now()));
-    common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS');
-    common.writeString(10, session.bduss);
-    if (session.tbs.length > 0) { common.writeString(11, session.tbs); }
-    common.writeInt32(12, 1);
-    if (device.osVersion.length > 0) { common.writeString(25, device.osVersion); }
-    if (session.stoken.length > 0) { common.writeString(30, session.stoken); }
-    if (device.cuidGalaxy2.length > 0) { common.writeString(32, device.cuidGalaxy2); }
-
     const data: ProtoWriter = new ProtoWriter();
     data.writeInt32(1, page);
-    data.writeMessage(3, common.toUint8Array());
-
-    const root: ProtoWriter = new ProtoWriter();
-    root.writeMessage(1, data.toUint8Array());
-    return SelfProfileParams.wrapMultipart(root.toUint8Array());
+    data.writeMessage(3, TiebaProtoEnvelope.buildCommonReq(device, session));
+    return TiebaProtoEnvelope.wrapDataMultipart(data.toUint8Array());
   }
 }
 
@@ -1271,19 +1048,10 @@ export class PrivacyMarksParams {
   static url(): string { return `https://${TiebaHost.APP}/c/u/user/getPrivateInfo?cmd=303016`; }
   static build(device: TiebaDevice, session: TiebaSession, uid: number): Uint8Array {
     if (!Number.isSafeInteger(uid) || uid <= 0) { throw new Error('隐私标记账号参数无效'); }
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2); common.writeString(2, device.clientVersion); common.writeString(3, device.clientId);
-    common.writeString(7, device.cuid); common.writeInt64(8, BigInt(Date.now()));
-    common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS'); common.writeString(10, session.bduss);
-    if (session.tbs.length > 0) { common.writeString(11, session.tbs); }
-    common.writeInt32(12, 1);
-    if (device.osVersion.length > 0) { common.writeString(25, device.osVersion); }
-    if (session.stoken.length > 0) { common.writeString(30, session.stoken); }
-    if (device.cuidGalaxy2.length > 0) { common.writeString(32, device.cuidGalaxy2); }
-    if (device.c3Aid.length > 0) { common.writeString(35, device.c3Aid); }
-    const data: ProtoWriter = new ProtoWriter(); data.writeInt64(1, BigInt(uid)); data.writeMessage(2, common.toUint8Array());
-    const root: ProtoWriter = new ProtoWriter(); root.writeMessage(1, data.toUint8Array());
-    return SelfProfileParams.wrapMultipart(root.toUint8Array());
+    const data: ProtoWriter = new ProtoWriter();
+    data.writeInt64(1, BigInt(uid));
+    data.writeMessage(2, TiebaProtoEnvelope.buildCommonReq(device, session));
+    return TiebaProtoEnvelope.wrapDataMultipart(data.toUint8Array());
   }
 }
 
@@ -1307,25 +1075,10 @@ export class ForbiddenForumsParams {
     if (!Number.isSafeInteger(uid) || uid <= 0 || !Number.isInteger(page) || page < 1 || page > 2147483647) {
       throw new Error('屏蔽吧请求参数无效');
     }
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2);
-    common.writeString(2, device.clientVersion);
-    common.writeString(3, device.clientId);
-    common.writeString(7, device.cuid);
-    common.writeInt64(8, BigInt(Date.now()));
-    common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS');
-    common.writeString(10, session.bduss);
-    if (session.tbs.length > 0) { common.writeString(11, session.tbs); }
-    common.writeInt32(12, 1);
-    if (device.osVersion.length > 0) { common.writeString(25, device.osVersion); }
-    if (session.stoken.length > 0) { common.writeString(30, session.stoken); }
-    if (device.cuidGalaxy2.length > 0) { common.writeString(32, device.cuidGalaxy2); }
-    if (device.c3Aid.length > 0) { common.writeString(35, device.c3Aid); }
     const data: ProtoWriter = new ProtoWriter();
-    data.writeMessage(1, common.toUint8Array());
+    data.writeMessage(1, TiebaProtoEnvelope.buildCommonReq(device, session));
     data.writeInt64(2, BigInt(uid)); data.writeInt32(3, page); data.writeInt32(4, 20);
-    const root: ProtoWriter = new ProtoWriter(); root.writeMessage(1, data.toUint8Array());
-    return SelfProfileParams.wrapMultipart(root.toUint8Array());
+    return TiebaProtoEnvelope.wrapDataMultipart(data.toUint8Array());
   }
 }
 
@@ -1386,27 +1139,11 @@ export class TailsParams {
   }
 
   private static commonBytes(device: TiebaDevice, session: TiebaSession): Uint8Array {
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2);
-    common.writeString(2, device.clientVersion);
-    common.writeString(3, device.clientId);
-    common.writeString(7, device.cuid);
-    common.writeInt64(8, BigInt(Date.now()));
-    common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS');
-    common.writeString(10, session.bduss);
-    if (session.tbs.length > 0) { common.writeString(11, session.tbs); }
-    common.writeInt32(12, 1);
-    if (device.osVersion.length > 0) { common.writeString(25, device.osVersion); }
-    if (session.stoken.length > 0) { common.writeString(30, session.stoken); }
-    if (device.cuidGalaxy2.length > 0) { common.writeString(32, device.cuidGalaxy2); }
-    if (device.c3Aid.length > 0) { common.writeString(35, device.c3Aid); }
-    return common.toUint8Array();
+    return TiebaProtoEnvelope.buildCommonReq(device, session);
   }
 
   private static wrapData(data: ProtoWriter): Uint8Array {
-    const root: ProtoWriter = new ProtoWriter();
-    root.writeMessage(1, data.toUint8Array());
-    return SelfProfileParams.wrapMultipart(root.toUint8Array());
+    return TiebaProtoEnvelope.wrapDataMultipart(data.toUint8Array());
   }
 
   static changeUrl(action: TailAction): string {
@@ -1456,28 +1193,11 @@ export class AgreeMeParams {
   }
 
   static build(device: TiebaDevice, session: TiebaSession, cursor: number, rn: number): Uint8Array {
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2);
-    common.writeString(2, device.clientVersion);
-    common.writeString(3, device.clientId);
-    common.writeString(7, device.cuid);
-    common.writeInt64(8, BigInt(Date.now()));
-    common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS');
-    common.writeString(10, session.bduss);
-    if (session.tbs.length > 0) { common.writeString(11, session.tbs); }
-    common.writeInt32(12, 1);
-    if (device.osVersion.length > 0) { common.writeString(25, device.osVersion); }
-    if (session.stoken.length > 0) { common.writeString(30, session.stoken); }
-    if (device.cuidGalaxy2.length > 0) { common.writeString(32, device.cuidGalaxy2); }
-
     const data: ProtoWriter = new ProtoWriter();
-    data.writeMessage(1, common.toUint8Array());
+    data.writeMessage(1, TiebaProtoEnvelope.buildCommonReq(device, session));
     data.writeInt64(2, BigInt(cursor));
     data.writeInt32(3, rn);
-
-    const root: ProtoWriter = new ProtoWriter();
-    root.writeMessage(1, data.toUint8Array());
-    return SelfProfileParams.wrapMultipart(root.toUint8Array());
+    return TiebaProtoEnvelope.wrapDataMultipart(data.toUint8Array());
   }
 }
 
@@ -1492,29 +1212,11 @@ export class AddPollPostParams {
 
   static build(device: TiebaDevice, session: TiebaSession, tid: number, forumId: number,
     optionIds: number[]): Uint8Array {
-    const common: ProtoWriter = new ProtoWriter();
-    common.writeInt32(1, 2);
-    common.writeString(2, device.clientVersion);
-    common.writeString(3, device.clientId);
-    common.writeString(7, device.cuid);
-    common.writeInt64(8, BigInt(Date.now()));
-    common.writeString(9, device.model.length > 0 ? device.model : 'HarmonyOS');
-    common.writeString(10, session.bduss);
-    if (session.tbs.length > 0) { common.writeString(11, session.tbs); }
-    common.writeInt32(12, 1);
-    if (device.osVersion.length > 0) { common.writeString(25, device.osVersion); }
-    if (session.stoken.length > 0) { common.writeString(30, session.stoken); }
-    if (device.cuidGalaxy2.length > 0) { common.writeString(32, device.cuidGalaxy2); }
-    if (device.c3Aid.length > 0) { common.writeString(35, device.c3Aid); }
-
     const data: ProtoWriter = new ProtoWriter();
     data.writeInt64(1, BigInt(tid));
     data.writeString(2, optionIds.join(','));
-    data.writeMessage(3, common.toUint8Array());
+    data.writeMessage(3, TiebaProtoEnvelope.buildCommonReq(device, session));
     data.writeInt64(4, BigInt(forumId));
-
-    const root: ProtoWriter = new ProtoWriter();
-    root.writeMessage(1, data.toUint8Array());
-    return SelfProfileParams.wrapMultipart(root.toUint8Array());
+    return TiebaProtoEnvelope.wrapDataMultipart(data.toUint8Array());
   }
 }

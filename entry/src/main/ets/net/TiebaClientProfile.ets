@@ -1,13 +1,51 @@
 /**
- * 统一的虚拟安卓设备配置常量（红米 K90 国行版）。
- * 所有贴吧客户端接口统一从此处读取，不再混入鸿蒙真机的 device.model 或系统 API 等级。
+ * 兼容旧静态访问入口，实际统一委托给 `ClientProfile`。
+ * 新代码优先直接读取 `getClientProfile()`。
  */
+import { ClientProfile, getClientProfile } from './ClientProfile';
+
 export class TiebaClientProfile {
-  static readonly CLIENT_TYPE: string = '2';
-  static readonly CLIENT_VERSION: string = '22.12.1.1';
-  static readonly USER_AGENT: string = `bdtb for Android ${TiebaClientProfile.CLIENT_VERSION}`;
-  static readonly OS_VERSION: string = '16';
-  static readonly BRAND: string = 'Redmi';
-  static readonly MODEL: string = '2510DRK44C';
-  static readonly FROM: string = '1020011';
+  static current(): ClientProfile {
+    return getClientProfile();
+  }
+
+  static get CLIENT_TYPE(): string {
+    return getClientProfile().clientType;
+  }
+
+  static get CLIENT_VERSION(): string {
+    return getClientProfile().clientVersion;
+  }
+
+  static get USER_AGENT(): string {
+    return getClientProfile().appUserAgent();
+  }
+
+  static get MOBILE_WEB_USER_AGENT(): string {
+    return getClientProfile().mobileWebUserAgent();
+  }
+
+  static get DESKTOP_WEB_USER_AGENT(): string {
+    return getClientProfile().desktopWebUserAgent();
+  }
+
+  static get OS_VERSION(): string {
+    return getClientProfile().osVersion;
+  }
+
+  static get BRAND(): string {
+    return getClientProfile().brand;
+  }
+
+  static get MODEL(): string {
+    return getClientProfile().model;
+  }
+
+  static get FROM(): string {
+    return getClientProfile().from;
+  }
+
+  static appUserAgent(versionOverride: string = ''): string {
+    return getClientProfile().appUserAgent(versionOverride);
+  }
 }

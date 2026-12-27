@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { UserApi } from '../api/UserApi';
 import { authSession } from '../auth/AuthSession';
 import { MessageSettingField, MessageSettings, validMessageSetting } from '../model/MessageSettings';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
@@ -16,7 +16,7 @@ export class MessageSettingsVM {
   private epoch: number = 0;
   private disposed: boolean = false;
   private account: string = accountWithPortrait();
-  private api: TiebaApi = new TiebaApi();
+  private api: UserApi = new UserApi();
 
   private current(mine: number): boolean {
     return !this.disposed && mine === this.epoch && this.account === accountWithPortrait();

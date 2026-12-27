@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
-import { NotifyUnreadResponse, TiebaApi } from '../api/TiebaApi';
+import { ForumApi } from '../api/ForumApi';
+import { MessageApi, NotifyUnreadResponse } from '../api/MessageApi';
 import { authSession } from '../auth/AuthSession';
 import { NotifyPreviews, NotifyUnreadCounts, NotifyUnreadKind, fanActionPreview, notifyActionPreview } from '../model/NotifyUnread';
 import { NotifyKind } from '../model/Notify';
@@ -22,7 +23,8 @@ export class NotifyUnreadVM {
   private account: string = '';
   private epoch: number = 0;
   private disposed: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private messageApi: MessageApi = new MessageApi();
+  private forumApi: ForumApi = new ForumApi();
 
   /** 并发调用等待同一个真实请求；下拉不会因后台请求已在途而提前结束。 */
   refresh(context: common.UIAbilityContext): Promise<void> {
@@ -44,7 +46,7 @@ export class NotifyUnreadVM {
       if (!this.current(mine)) { return; }
       const device = await DeviceIdentity.ensure(context);
       if (!this.current(mine)) { return; }
-      const response: NotifyUnreadResponse = await this.api.fetchNotifyUnread(device, session);
+      const response: NotifyUnreadResponse = await this.messageApi.fetchNotifyUnread(device, session);
       if (!this.current(mine)) { return; }
       if (!response.ok) { this.error = response.describeFailure(); return; }
       this.counts = response.data; this.loaded = true;
@@ -103,7 +105,7 @@ export class NotifyUnreadVM {
     try {
       const device = await DeviceIdentity.ensure(context);
       if (!this.current(mine)) { return ''; }
-      const before = await this.api.fetchNotifyUnread(device, session);
+      const before = await this.messageApi.fetchNotifyUnread(device, session);
       if (!this.current(mine)) { return ''; }
       if (!before.ok) { this.error = before.describeFailure(); return '提醒读取失败，请重试'; }
       this.counts = before.data; this.loaded = true;
@@ -114,7 +116,7 @@ export class NotifyUnreadVM {
         if (!this.current(mine)) { return ''; }
         if (before.data.count(kind) === 0) { continue; }
         try {
-          const result = await this.api.fetchNotifyFeed(device, session, kind, 1, 0, uid);
+          const result = await this.messageApi.fetchNotifyFeed(device, session, kind, 1, 0, uid);
           if (!this.current(mine)) { return ''; }
           if (!result.ok) { failed = true; }
           else { this.acceptPreview(kind, notifyActionPreview(result.items.length > 0 ? result.items[0] : undefined), expectedAccount); }
@@ -125,7 +127,7 @@ export class NotifyUnreadVM {
         if (!Number.isSafeInteger(uid) || uid <= 0) { failed = true; }
         else {
           try {
-            const fans = await this.api.fetchDirectory(device, session, 'fans', uid, 1);
+            const fans = await this.forumApi.fetchDirectory(device, session, 'fans', uid, 1);
             if (!this.current(mine)) { return ''; }
             if (!fans.ok) { failed = true; }
             else {
@@ -136,7 +138,7 @@ export class NotifyUnreadVM {
         }
       }
       if (!this.current(mine)) { return ''; }
-      const after = await this.api.fetchNotifyUnread(device, session);
+      const after = await this.messageApi.fetchNotifyUnread(device, session);
       if (!this.current(mine)) { return ''; }
       if (!after.ok) {
         this.error = after.describeFailure(); return '已读状态未确认，请下拉刷新核对';

@@ -11,6 +11,7 @@ import { AnimatorResult, KeyboardAvoidMode as PageKeyboardAvoidMode, LengthMetri
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
 import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
+import { TopBarFogScrim, isTopFogTriggered } from '../components/TopBarBlurScrim';
 import { ChatBubble } from '../components/ChatBubble';
 import { ForumTitlePill } from '../components/ForumTitlePill';
 import { emojiPanelDialogOptions, emojiPanelGridHeight, emojiPanelHeight } from '../components/EmojiPanelDialog';
@@ -153,6 +154,14 @@ export struct ChatPage {
   }
   @Local draft: string = '';
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
+  @Local private topFogVisible: boolean = false;
+
+  private syncTopFog(): void {
+    const next: boolean = isTopFogTriggered(this.scroller);
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
   @Local bottomInset: number = 0;
   @Local showEmoji: boolean = false;
   @Local emojiAwaitKeyboard: boolean = false;
@@ -860,6 +869,8 @@ export struct ChatPage {
     .maintainVisibleContentPosition(true)
     .edgeEffect(EdgeEffect.Spring)
     .scrollBar(BarState.Off)
+    .onDidScroll((): void => { this.syncTopFog(); })
+    .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
     .onClick((): void => { this.dismissInput(); })
     .onTouch((event: TouchEvent): void => { this.handleListTouch(event); })
     .onAreaChange((_old: Area, area: Area): void => {
@@ -1191,6 +1202,13 @@ export struct ChatPage {
       Stack({ alignContent: Alignment.Bottom }) {
         this.MessageList()
 
+        TopBarFogScrim({
+          visible: this.topFogVisible && !this.viewerOpen,
+          coreHeight: this.statusBarH + NAV_BAR_HEIGHT,
+          hdsPaired: true
+        })
+          .position({ x: 0, y: 0 })
+
         if (!this.conversationBroken()) {
           this.ComposerBar()
         }
@@ -1223,8 +1241,8 @@ export struct ChatPage {
     .hideBackButton(true)
     .hideTitleBar(this.viewerOpen)
     .systemBarStyle(
-      { statusBarContentColor: this.viewerOpen || themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B' },
-      { statusBarContentColor: this.viewerOpen || themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B' }
+      { statusBarContentColor: AppTheme.statusBarColor(this.viewerOpen || themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(this.viewerOpen || themeModeStore.isDark) }
     )
     .bindToScrollable([this.scroller])
     .onShown((): void => {

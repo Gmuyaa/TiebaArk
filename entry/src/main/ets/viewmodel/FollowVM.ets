@@ -2,7 +2,7 @@ import { cachedForumMembership, cachedFollowForums, forumReadFresh, readFollowFo
 import { applyFollowGuide, applyForumRead, confirmSign, forumIdentity, forumSignDay } from './ForumStateStore';
 
 import { common } from '@kit.AbilityKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { ForumApi } from '../api/ForumApi';
 import { FollowForumItem } from '../model/FollowForum';
 import { TiebaDevice } from '../net/TiebaParams';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
@@ -125,7 +125,7 @@ export class FollowVM {
     }
   }
 
-  private api: TiebaApi = new TiebaApi();
+  private api: ForumApi = new ForumApi();
   private disposed: boolean = false;
   private readEpoch: number = 0;
   private readAccount: string = '';

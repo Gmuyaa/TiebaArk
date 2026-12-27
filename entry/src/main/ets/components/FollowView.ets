@@ -16,12 +16,14 @@ import { GlassCircleButton } from './GlassCircleButton';
 import { ForumLevelBadge } from './ForumLevelBadge';
 import { FollowForumItem } from '../model/FollowForum';
 import { FollowForumDataSource, followForumRowId } from '../model/FollowForumDataSource';
+import { ListDataSource } from '../model/ListDataSource';
 import { displayForumName, RecentForumItem, splitRecentTwoRows } from '../model/RecentForums';
 import { authSession, AuthSession } from '../auth/AuthSession';
 import { LoginEmptyView } from './LoginEmptyView';
 import { ForumAvatarImage, forumAvatarRadius } from './ForumAvatarImage';
 import { BrowseHistoryChanges, browseHistoryChanges } from '../utils/BrowseHistory';
 import { AppTheme } from '../theme/Theme';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import { FONT_SCALE_MAX_DISPLAY } from '../common/appearance/FontSizeScale';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 import { NavigationService } from '../navigation/AppNavigation';
@@ -36,6 +38,7 @@ import { motionConfig, motionGeometryId, popupMotion } from '../common/appearanc
 import { haptics } from '../common/appearance/Haptics';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
 import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
+import { TopBarFogScrim, isTopFogTriggered } from './TopBarBlurScrim';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { ForegroundRefresh, foregroundRefresh } from '../viewmodel/ForegroundRefresh';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from './RefreshSpinner';
@@ -74,6 +77,14 @@ export struct FollowView {
   private overDragLatched: boolean = false;
   private navStack: NavPathStack = new NavPathStack();
   private listScroller: ListScroller = new ListScroller();
+  @Local private topFogVisible: boolean = false;
+
+  private syncTopFog(): void {
+    const next: boolean = isTopFogTriggered(this.listScroller);
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
   private recentScroller: Scroller = new Scroller();
   private refreshGestureId: number = 0;
   private consumedRefreshGestureId: number = -1;
@@ -189,6 +200,7 @@ export struct FollowView {
   private visibleStartIndex: number = -1;
   private visibleEndIndex: number = -1;
   private forumSource: FollowForumDataSource = new FollowForumDataSource();
+  private cardRowSource: ListDataSource<FollowForumItem[]> = new ListDataSource<FollowForumItem[]>();
   @Local private capsuleForums: FollowForumItem[] = [];
   @Local private listScrolling: boolean = false;
   /** 推入/返回子页或切 Tab 转场期间暂撤行内按钮实时材质，避免双页叠加 20+ 次 TakeSnapshot 拖垮转场帧率。 */
@@ -302,6 +314,11 @@ export struct FollowView {
     if (changed || this.capsuleForums.length !== ordered.length) {
       this.capsuleForums = this.forumSource.snapshot();
     }
+    // 复用 forumSource 的稳定 @ObservedV2 实例；不能改传 ordered，否则签到原地 applyFrom 后卡片仍持旧副本不刷新。
+    this.cardRowSource.sync(
+      this.buildCardRowPairs(this.capsuleForums),
+      (pair: FollowForumItem[]): string => pair.map((it: FollowForumItem): string => followForumRowId(it)).join('|')
+    );
   }
   @Monitor('changes.forums')
   refreshRelationships(): void {
@@ -387,13 +404,23 @@ export struct FollowView {
 
   build() {
     HdsNavigation(this.navStack) {
-      Column() {
-        this.FollowContent()
+      Stack({ alignContent: Alignment.Top }) {
+        Column() {
+          this.FollowContent()
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(AppTheme.BG)
+        .renderGroup(this.navTransitioning)
+
+        TopBarFogScrim({
+          visible: this.topFogVisible,
+          coreHeight: this.headerHeight(),
+          hdsPaired: true
+        })
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(AppTheme.BG)
-      .renderGroup(this.navTransitioning)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM],
         [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     }
@@ -407,8 +434,8 @@ export struct FollowView {
     .hideBackButton(true)
     .hideTitleBar(false)
     .systemBarStyle(
-      { statusBarContentColor: themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B' },
-      { statusBarContentColor: themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B' }
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) }
     )
     .mode(NavigationMode.Stack)
     .bindToScrollable([this.listScroller])
@@ -585,13 +612,13 @@ export struct FollowView {
     return $r('sys.symbol.text_and_arrow_down');
   }
 
-  private cardRowPairs(): FollowForumItem[][] {
+  private buildCardRowPairs(items: FollowForumItem[]): FollowForumItem[][] {
     const pairs: FollowForumItem[][] = [];
-    for (let i: number = 0; i < this.capsuleForums.length; i += 2) {
-      if (i + 1 < this.capsuleForums.length) {
-        pairs.push([this.capsuleForums[i], this.capsuleForums[i + 1]]);
+    for (let i: number = 0; i < items.length; i += 2) {
+      if (i + 1 < items.length) {
+        pairs.push([items[i], items[i + 1]]);
       } else {
-        pairs.push([this.capsuleForums[i]]);
+        pairs.push([items[i]]);
       }
     }
     return pairs;
@@ -717,7 +744,7 @@ export struct FollowView {
             .height(LAYOUT_TAB_H)
             .borderRadius(12)
             .backgroundColor(AppTheme.CARD)
-            .shadow({ radius: 4, color: '#14000000', offsetX: 0, offsetY: 1 })
+            .shadow(CardSurfaceStyle.subtleShadow())
             .translate({ x: this.selectedLayoutIndex * LAYOUT_TAB_W })
             .animation(motionConfig.responsiveParam())
           Row() {
@@ -900,6 +927,8 @@ export struct FollowView {
     .layoutWeight(1)
     .clip(true)
     .scrollBar(BarState.Off)
+    .onDidScroll((): void => { this.syncTopFog(); })
+    .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
   }
 
   @Builder
@@ -1049,7 +1078,7 @@ export struct FollowView {
             this.FollowCapsuleFlow()
           }.id('follow-capsule-flow')
         } else if (this.layoutStore.isCard) {
-          ForEach(this.cardRowPairs(), (pair: FollowForumItem[], rowIndex: number) => {
+          LazyForEach(this.cardRowSource, (pair: FollowForumItem[], rowIndex: number) => {
             ListItem() {
               Row({ space: this.layoutStore.compact ? 8 : 10 }) {
                 FollowForumCard({
@@ -1112,6 +1141,8 @@ export struct FollowView {
     .onScrollVisibleContentChange((start: VisibleListContentInfo, end: VisibleListContentInfo): void => {
       this.updateVisibleForums(start, end);
     })
+    .onDidScroll((): void => { this.syncTopFog(); })
+    .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
   }
 
 }

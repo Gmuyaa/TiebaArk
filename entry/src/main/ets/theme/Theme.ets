@@ -14,13 +14,6 @@ export class AppTheme {
   static get NOTIFY_BADGE_TEXT(): Resource {
     return $r('app.color.notify_badge_text');
   }
-  /** 光边资源仅为历史兼容保留；官方材质下不再自绘光边。 */
-  static get FORUM_TAB_GLOW_BORDER(): Resource {
-    return $r('app.color.forum_tab_glow_border');
-  }
-  static get FORUM_TAB_GLOW_SHADOW(): Resource {
-    return $r('app.color.forum_tab_glow_shadow');
-  }
   static get SR_ACTIVE_BACKGROUND(): Resource {
     return pickTheme($r('app.color.sr_active_background'), $r('app.color.paper_sr_active_background'));
   }
@@ -84,29 +77,13 @@ export class AppTheme {
   static get SEARCH_HINT(): Resource {
     return pickTheme($r('app.color.app_search_hint'), $r('app.color.paper_app_search_hint'));
   }
-  /** 楼中楼与弱化信息字色 */
-  static get META_TEXT(): Resource {
-    return pickTheme($r('app.color.app_meta_text'), $r('app.color.paper_app_meta_text'));
-  }
   /** 吧页页签字色 */
   static get BAR_TAB_TEXT(): Resource {
     return pickTheme($r('app.color.app_bar_tab_text'), $r('app.color.paper_app_bar_tab_text'));
   }
-  /** 「我的」页功能行字色 */
-  static get TEXT_ROW(): Resource {
-    return pickTheme($r('app.color.app_text_row'), $r('app.color.paper_app_text_row'));
-  }
-  /** 页脚小字 */
-  static get TEXT_CAPTION(): Resource {
-    return pickTheme($r('app.color.app_text_caption'), $r('app.color.paper_app_text_caption'));
-  }
   /** 功能行右箭头 › 的颜色 */
   static get ARROW_ROW(): Resource {
     return pickTheme($r('app.color.app_arrow_row'), $r('app.color.paper_app_arrow_row'));
-  }
-  /** 消息列表右箭头 */
-  static get ARROW_LIST(): Resource {
-    return pickTheme($r('app.color.app_arrow_list'), $r('app.color.paper_app_arrow_list'));
   }
   /** 设置页右侧值文字 */
   static get VALUE_TEXT(): Resource {
@@ -140,20 +117,6 @@ export class AppTheme {
   static get FORUM_TAB_BG(): Resource {
     return pickTheme($r('app.color.app_forum_tab_bg'), $r('app.color.paper_app_forum_tab_bg'));
   }
-  /** 设置页顶栏渐隐的起始色，透明终点沿用同一页面色相。
-   *  ⚠️ 当前无调用点：设置页顶栏已改用官方玻璃材质，保留资源供后续复用。 */
-  static get NAV_FADE(): Resource {
-    return pickTheme($r('app.color.app_nav_fade'), $r('app.color.paper_app_nav_fade'));
-  }
-
-  static get NAV_FADE_CLEAR(): Resource {
-    return pickTheme($r('app.color.app_nav_fade_clear'), $r('app.color.paper_app_nav_fade_clear'));
-  }
-  /** 首页底栏 `gradientMask.maskColor`。
-   *  ⚠️ 当前首页底栏不再叠这层蒙层（`Index` 传 `Color.Transparent`），保留资源供后续复用。 */
-  static get BOTTOM_BAR_MASK(): Resource {
-    return pickTheme($r('app.color.app_bottom_mask'), $r('app.color.paper_app_bottom_mask'));
-  }
   /** 消息页分类徽章四组「浅彩底 + 彩字」；深色为深彩底 + 亮字 */
   static get MSG_BADGE_RED_BG(): Resource {
     return pickTheme($r('app.color.app_msg_badge_red_bg'), $r('app.color.paper_emphasis_light'));
@@ -179,9 +142,10 @@ export class AppTheme {
   static get MSG_BADGE_BLUE_FG(): Resource {
     return pickTheme($r('app.color.app_msg_badge_blue_fg'), $r('app.color.paper_app_accent_dark'));
   }
-  /** 系统状态栏 / 手势条的内容色（EntryAbility 按 `themeModeStore.isDark` 取值） */
-  static get STATUS_BAR_CONTENT(): Resource {
-    return $r('app.color.app_status_bar_content');
+
+  /** 系统状态栏内容色（浅色文字用于深色模式或沉浸暗底，深色文字用于浅色普通页）。 */
+  static statusBarColor(light: boolean): string {
+    return light ? '#F2F3F4' : '#1B1B1B';
   }
 
   /** 情感强调（点赞高亮、醒目标签）与金色、绿色语义分别独立映射，与黑白主强调解耦。 */
@@ -205,9 +169,6 @@ export class AppTheme {
   }
   static get JADE(): Resource {
     return pickTheme($r('app.color.app_jade'), $r('app.color.paper_jade'));
-  }
-  static get JADE_LIGHT(): Resource {
-    return pickTheme($r('app.color.app_jade_light'), $r('app.color.paper_jade_light'));
   }
   static get HEADER_START(): Resource {
     return pickTheme($r('app.color.app_card'), $r('app.color.paper_header_start'));
@@ -254,14 +215,6 @@ export class AppTheme {
   }
   static get MEDIA_ACCENT(): Resource {
     return pickTheme($r('app.color.theme_classic_media_accent'), $r('app.color.theme_paper_media_accent'));
-  }
-  /** 首页顶栏「明度保护层」的渐隐色（页面底 → 透明）。
-   *  ⚠️ 当前无调用点：顶栏不再铺这层渐隐，保留资源供后续复用。 */
-  static get HOME_TOP_BACKDROP(): Resource {
-    return pickTheme($r('app.color.theme_classic_home_top_backdrop'), $r('app.color.theme_paper_home_top_backdrop'));
-  }
-  static get HOME_TOP_BACKDROP_CLEAR(): Resource {
-    return pickTheme($r('app.color.theme_classic_home_top_backdrop_clear'), $r('app.color.theme_paper_home_top_backdrop_clear'));
   }
   /** 发帖按钮的沉浸光感着色：默认主题随深浅呈墨黑 / 柔白反色，圆内图标必须跟随 `ON_ACCENT`。 */
   static get COMPOSE_TINT(): Resource {
@@ -318,9 +271,6 @@ export class DetailTheme {
   static get AUTHOR_BADGE_BACKGROUND(): Resource {
     return pickTheme($r('app.color.detail_author_badge_background'), $r('app.color.paper_detail_author_badge_background'));
   }
-  static get BOTTOM_FLOAT_SHADOW(): Resource {
-    return pickTheme($r('app.color.detail_bottom_float_shadow'), $r('app.color.paper_detail_bottom_float_shadow'));
-  }
   static get BG(): Resource {
     return pickTheme($r('app.color.detail_page_background'), $r('app.color.paper_detail_page_background'));
   }
@@ -375,9 +325,6 @@ export class DetailTheme {
     return pickTheme($r('app.color.app_emoji_panel_text'), $r('app.color.paper_app_emoji_panel_text'));
   }
 
-  static get FLOAT_SHADOW(): Resource {
-    return pickTheme($r('app.color.detail_float_shadow'), $r('app.color.paper_detail_float_shadow'));
-  }
   static get EMOJI_PANEL_SUB_TEXT(): Resource {
     return pickTheme($r('app.color.app_emoji_panel_sub_text'), $r('app.color.paper_app_emoji_panel_sub_text'));
   }

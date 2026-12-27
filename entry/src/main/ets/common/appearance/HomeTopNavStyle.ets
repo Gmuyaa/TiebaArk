@@ -15,7 +15,7 @@ export enum HomeTopNavStyle {
   HERO_DROPDOWN = 7,
   /** 3. 搜索下沉底栏 + 顶部居中微胶囊（iOS 26） */
   BOTTOM_SEARCH_ISLAND = 8,
-  /** 4. 居中玻璃微胶囊 + 右侧搜索球（Balanced，无头像） */
+  /** 4. 左侧玻璃微胶囊 + 右侧搜索球（Balanced，无头像） */
   BALANCED_ISLAND = 9
 }
 
@@ -27,7 +27,7 @@ export interface HomeTopNavOption {
   desc: string;
 }
 
-/** 仅开放杂志大字号、大标题下拉与居中微岛；持久化编号与显示下标分开。 */
+/** 仅开放杂志大字号、大标题下拉与左侧胶囊；持久化编号与显示下标分开。 */
 export const ALL_HOME_TOP_NAV_OPTIONS: HomeTopNavOption[] = [
   {
     value: HomeTopNavStyle.EDITORIAL,
@@ -41,8 +41,8 @@ export const ALL_HOME_TOP_NAV_OPTIONS: HomeTopNavOption[] = [
   },
   {
     value: HomeTopNavStyle.BALANCED_ISLAND,
-    label: '居中胶囊',
-    desc: '顶部居中三段玻璃微胶囊，右侧独立圆形搜索球'
+    label: '左侧胶囊',
+    desc: '顶部左侧三段玻璃微胶囊，右侧独立圆形搜索球'
   }
 ];
 

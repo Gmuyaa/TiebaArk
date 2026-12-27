@@ -16,6 +16,7 @@ import { chatHistoryOwner, loggedInSessionKey } from './SessionOwner';
 import { imSocket } from '../net/ImSocket';
 import { chatLocalPrefs } from './ChatLocalPrefsStore';
 import { HttpClient, HttpResult } from '../net/HttpClient';
+import { getClientProfile } from '../net/ClientProfile';
 import { decodeUtf8 } from '../utils/TextCodec';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { TiebaDevice } from '../net/TiebaParams';
@@ -362,6 +363,7 @@ export class ChatStore {
     this.officialLoadedOnce = false;
     this.officialLoading = false;
     this.loginTask = undefined;
+    void imSocket.close();
     this.notify();
   }
 
@@ -627,8 +629,7 @@ export class ChatStore {
       const session = authSession.session();
       if (session.bduss.length === 0) { return; }
       const client: HttpClient = new HttpClient();
-      client.userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        + ' (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+      client.userAgent = getClientProfile().desktopWebUserAgent();
       const cookie: string = `BDUSS=${session.bduss}; STOKEN=${session.stoken}`;
       const url: string = `https://tieba.baidu.com/im/pcmsg/query/getContacts?offset=0&_=${Date.now()}`;
       const res: HttpResult = await client.getWithCookie(url, cookie, {
@@ -1446,7 +1447,7 @@ export class ChatStore {
     return false;
   }
 
-  private recordReadWatermark(context: common.UIAbilityContext, group: ChatGroup): void {
+  private collectReadWatermarks(group: ChatGroup, out: Array<[string, bigint]>): void {
     let maxId: bigint = group.lastMsgId > BigInt(0) ? group.lastMsgId : BigInt(0);
     if (group.lastMessage !== undefined && group.lastMessage.msgId > maxId) {
       maxId = group.lastMessage.msgId;
@@ -1458,21 +1459,29 @@ export class ChatStore {
         break;
       }
     }
-    void chatLocalPrefs.setReadWatermark(context, group.groupIdText, maxId);
+    out.push([group.groupIdText, maxId]);
     if (group.peer.uid > BigInt(0)) {
-      void chatLocalPrefs.setReadWatermark(context, `uid:${group.peer.uidText}`, maxId);
+      out.push([`uid:${group.peer.uidText}`, maxId]);
     }
+  }
+
+  private recordReadWatermark(context: common.UIAbilityContext, group: ChatGroup): void {
+    const entries: Array<[string, bigint]> = [];
+    this.collectReadWatermarks(group, entries);
+    void chatLocalPrefs.setReadWatermarks(context, entries);
   }
 
   /** 将当前所有未读私信会话标记为已读，返回清除的未读会话数量。 */
   async markAllRead(context: common.UIAbilityContext): Promise<number> {
     const unreadGroups: ChatGroup[] = this.groupList().filter((group: ChatGroup): boolean => group.unread > 0);
     if (unreadGroups.length === 0) { return 0; }
+    const watermarkBatch: Array<[string, bigint]> = [];
     for (let i = 0; i < unreadGroups.length; i++) {
       const group: ChatGroup = unreadGroups[i];
       group.unread = 0;
-      this.recordReadWatermark(context, group);
+      this.collectReadWatermarks(group, watermarkBatch);
     }
+    void chatLocalPrefs.setReadWatermarks(context, watermarkBatch);
     this.notify();
     this.schedulePersist();
     await Promise.allSettled(unreadGroups.map((group: ChatGroup): Promise<void> =>

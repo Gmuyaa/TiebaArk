@@ -14,12 +14,65 @@ const KEY_BUCKET_INDEX: string = 'buckets_v1';
 const KEY_ACCOUNT_PREFIX: string = 'items_acct_';
 const KEY_FORUMS_PREFIX: string = 'forums_acct_';
 
+const PROGRESS_FLUSH_DEBOUNCE_MS: number = 3000;
+
 // 所有读改写共用队列，清空也必须排在已开始的写入之后。
 let historyWrite: Promise<void> = Promise.resolve();
 function enqueueHistory<T>(write: () => Promise<T>): Promise<T> {
   const pending: Promise<T> = historyWrite.then(write, write);
   historyWrite = pending.then((): void => {}, (): void => {});
   return pending;
+}
+
+/** 当前账号浏览历史内存镜像，避免阅读长帖滚动时频繁全量 JSON.parse / JSON.stringify。 */
+let cachedAccount: string = '';
+let cachedItems: BrowseItem[] | undefined = undefined;
+const cachedByTid: Map<number, BrowseItem> = new Map<number, BrowseItem>();
+let dirtyProgressAccount: string = '';
+let dirtyProgressContext: common.UIAbilityContext | undefined = undefined;
+let progressFlushTimer: number = -1;
+
+function setMemoryCache(account: string, items: BrowseItem[]): void {
+  cachedAccount = account;
+  cachedItems = items.slice();
+  cachedByTid.clear();
+  for (let i: number = 0; i < cachedItems.length; i++) {
+    cachedByTid.set(cachedItems[i].tid, cachedItems[i]);
+  }
+}
+
+function clearProgressTimer(): void {
+  if (progressFlushTimer >= 0) {
+    clearTimeout(progressFlushTimer);
+    progressFlushTimer = -1;
+  }
+}
+
+async function flushPendingProgressNow(): Promise<void> {
+  clearProgressTimer();
+  const account: string = dirtyProgressAccount;
+  const ctx: common.UIAbilityContext | undefined = dirtyProgressContext;
+  dirtyProgressAccount = '';
+  dirtyProgressContext = undefined;
+  if (account.length === 0 || ctx === undefined || cachedAccount !== account || cachedItems === undefined) {
+    return;
+  }
+  const snapshot: BrowseItem[] = cachedItems.slice();
+  try {
+    const store: preferences.Preferences = await preferences.getPreferences(ctx, STORE_NAME);
+    await store.put(storageKeyOf(account), JSON.stringify(snapshot));
+    await store.flush();
+  } catch {
+    // 写失败不影响阅读
+  }
+}
+
+/** 切后台或离页前主动把防抖中的阅读进度立刻落盘。 */
+export function flushBrowseHistoryProgress(): Promise<void> {
+  if (dirtyProgressAccount.length === 0) {
+    return Promise.resolve();
+  }
+  return enqueueHistory((): Promise<void> => flushPendingProgressNow());
 }
 
 /** 历史上限。超出后从最旧的（尾部）开始淘汰 */
@@ -172,10 +225,15 @@ interface RawBrowseItem {
 /** 读取当前账号全部历史（最近在前）。读不到/格式不对一律返回空数组，不让界面崩 */
 export async function loadBrowseHistory(context: common.UIAbilityContext,
   account?: string): Promise<BrowseItem[]> {
+  const resolvedAccount: string = currentAccountKey(account);
+  if (cachedAccount === resolvedAccount && cachedItems !== undefined) {
+    return cachedItems.slice();
+  }
   try {
     const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
-    const raw: string = await readRawForAccount(store, currentAccountKey(account));
+    const raw: string = await readRawForAccount(store, resolvedAccount);
     if (raw.length === 0) {
+      setMemoryCache(resolvedAccount, []);
       return [];
     }
     const parsed: RawBrowseItem[] = JSON.parse(raw) as RawBrowseItem[];
@@ -204,7 +262,8 @@ export async function loadBrowseHistory(context: common.UIAbilityContext,
       out.lastPid = typeof item.lastPid === 'number' && item.lastPid > 0 ? Math.floor(item.lastPid) : 0;
       items.push(out);
     }
-    return items;
+    setMemoryCache(resolvedAccount, items);
+    return items.slice();
   } catch {
     return [];
   }
@@ -356,6 +415,12 @@ async function addBrowseHistoryNow(context: common.UIAbilityContext,
   while (updated.length > BROWSE_HISTORY_MAX) {
     updated.pop();
   }
+  setMemoryCache(account, updated);
+  if (dirtyProgressAccount === account) {
+    clearProgressTimer();
+    dirtyProgressAccount = '';
+    dirtyProgressContext = undefined;
+  }
   try {
     const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
     await store.put(storageKeyOf(account), JSON.stringify(updated));
@@ -391,6 +456,7 @@ async function markBrowseDeletedNow(context: common.UIAbilityContext,
   if (!hit) {
     return false;
   }
+  setMemoryCache(account, history);
   try {
     const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
     await store.put(storageKeyOf(account), JSON.stringify(history));
@@ -411,13 +477,14 @@ export async function readBrowseProgress(context: common.UIAbilityContext,
   tid: number, account?: string): Promise<BrowseProgress> {
   const out: BrowseProgress = new BrowseProgress();
   if (tid <= 0) { return out; }
-  const history: BrowseItem[] = await loadBrowseHistory(context, account);
-  for (const item of history) {
-    if (item.tid === tid) {
-      out.floor = item.lastFloor;
-      out.pid = item.lastPid;
-      break;
-    }
+  const resolvedAccount: string = currentAccountKey(account);
+  if (cachedAccount !== resolvedAccount || cachedItems === undefined) {
+    await loadBrowseHistory(context, resolvedAccount);
+  }
+  const item: BrowseItem | undefined = cachedAccount === resolvedAccount ? cachedByTid.get(tid) : undefined;
+  if (item !== undefined) {
+    out.floor = item.lastFloor;
+    out.pid = item.lastPid;
   }
   return out;
 }
@@ -431,31 +498,35 @@ export async function saveBrowseProgress(context: common.UIAbilityContext,
 
 async function saveBrowseProgressNow(context: common.UIAbilityContext,
   tid: number, floor: number, pid: number, account: string): Promise<void> {
-  const history: BrowseItem[] = await loadBrowseHistory(context, account);
-  let changed: boolean = false;
-  for (const item of history) {
-    if (item.tid === tid) {
-      const nextFloor: number = Math.floor(floor);
-      const nextPid: number = pid > 0 ? Math.floor(pid) : 0;
-      if (item.lastFloor !== nextFloor || item.lastPid !== nextPid) {
-        item.lastFloor = nextFloor;
-        item.lastPid = nextPid;
-        changed = true;
-      }
-      break;
-    }
+  if (cachedAccount !== account || cachedItems === undefined) {
+    await loadBrowseHistory(context, account);
   }
-  if (!changed) { return; }
-  try {
-    const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
-    await store.put(storageKeyOf(account), JSON.stringify(history));
-    await store.flush();
-  } catch {
-    // 写失败不影响阅读
+  const item: BrowseItem | undefined = cachedAccount === account ? cachedByTid.get(tid) : undefined;
+  if (item === undefined) { return; }
+  const nextFloor: number = Math.floor(floor);
+  const nextPid: number = pid > 0 ? Math.floor(pid) : 0;
+  if (item.lastFloor === nextFloor && item.lastPid === nextPid) { return; }
+  item.lastFloor = nextFloor;
+  item.lastPid = nextPid;
+  dirtyProgressAccount = account;
+  dirtyProgressContext = context;
+  if (progressFlushTimer < 0) {
+    progressFlushTimer = setTimeout((): void => {
+      progressFlushTimer = -1;
+      void enqueueHistory((): Promise<void> => flushPendingProgressNow());
+    }, PROGRESS_FLUSH_DEBOUNCE_MS);
   }
 }
 
 async function clearBrowseHistoryNow(context: common.UIAbilityContext, account: string): Promise<void> {
+  if (dirtyProgressAccount === account) {
+    clearProgressTimer();
+    dirtyProgressAccount = '';
+    dirtyProgressContext = undefined;
+  }
+  if (cachedAccount === account) {
+    setMemoryCache(account, []);
+  }
   try {
     const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
     await store.put(storageKeyOf(account), '');

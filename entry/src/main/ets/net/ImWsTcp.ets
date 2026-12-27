@@ -9,14 +9,13 @@
 
 import { socket } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
-import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { encodeUtf8, decodeUtf8 } from '../utils/TextCodec';
 
-const DOMAIN: number = 0x0000;
-const TAG: string = 'ImWsTcp';
 const CONNECT_TIMEOUT_MS: number = 12000;
 const HANDSHAKE_TIMEOUT_MS: number = 12000;
+const INITIAL_RX_CAPACITY: number = 4096;
+const RX_SHRINK_THRESHOLD: number = 65536;
 
 /** 收到一帧（已重组分片）。 */
 export type ImWsMessage = (data: Uint8Array) => void;
@@ -25,7 +24,9 @@ export type ImWsFailed = (error: Error) => void;
 
 export class ImWsTcp {
   private tcp: socket.TCPSocket | undefined = undefined;
-  private buffer: Uint8Array = new Uint8Array(0);
+  private rxBuf: Uint8Array = new Uint8Array(0);
+  private rxRead: number = 0;
+  private rxWrite: number = 0;
   private fragments: Uint8Array[] = [];
   private opened: boolean = false;
   private closed: boolean = false;
@@ -122,6 +123,10 @@ export class ImWsTcp {
     this.tcp = undefined;
     this.opened = false;
     this.closed = true;
+    this.rxBuf = new Uint8Array(0);
+    this.rxRead = 0;
+    this.rxWrite = 0;
+    this.fragments = [];
     if (tcp === undefined) { return; }
     try { await tcp.close(); } catch (err) { /* 已断开 */ }
   }
@@ -131,7 +136,10 @@ export class ImWsTcp {
   private async sendRaw(bytes: Uint8Array): Promise<void> {
     const tcp: socket.TCPSocket | undefined = this.tcp;
     if (tcp === undefined) { throw new Error('tcp not connected'); }
-    await tcp.send({ data: bytes.buffer as ArrayBuffer });
+    const payload: ArrayBuffer = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+      ? (bytes.buffer as ArrayBuffer)
+      : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    await tcp.send({ data: payload });
   }
 
   private makeKey(): string {
@@ -140,15 +148,59 @@ export class ImWsTcp {
     return new util.Base64Helper().encodeToStringSync(bytes);
   }
 
+  private rxAvailable(): number {
+    return this.rxWrite - this.rxRead;
+  }
+
+  private appendRx(chunk: Uint8Array): void {
+    if (chunk.length === 0) { return; }
+    if (this.rxRead === this.rxWrite) {
+      this.rxRead = 0;
+      this.rxWrite = 0;
+    }
+    const available: number = this.rxWrite - this.rxRead;
+    const needed: number = available + chunk.length;
+    if (this.rxBuf.length - this.rxWrite < chunk.length) {
+      if (this.rxBuf.length >= needed && this.rxRead > 0) {
+        this.rxBuf.copyWithin(0, this.rxRead, this.rxWrite);
+        this.rxRead = 0;
+        this.rxWrite = available;
+      } else {
+        let nextCap: number = Math.max(INITIAL_RX_CAPACITY, this.rxBuf.length * 2);
+        while (nextCap < needed) { nextCap *= 2; }
+        const grown: Uint8Array = new Uint8Array(nextCap);
+        if (available > 0) {
+          grown.set(this.rxBuf.subarray(this.rxRead, this.rxWrite), 0);
+        }
+        this.rxBuf = grown;
+        this.rxRead = 0;
+        this.rxWrite = available;
+      }
+    }
+    this.rxBuf.set(chunk, this.rxWrite);
+    this.rxWrite += chunk.length;
+  }
+
+  private resetRxIfDrained(): void {
+    if (this.rxRead === this.rxWrite) {
+      this.rxRead = 0;
+      this.rxWrite = 0;
+      if (this.rxBuf.length > RX_SHRINK_THRESHOLD) {
+        this.rxBuf = new Uint8Array(0);
+      }
+    }
+  }
+
   /** 累积字节：握手阶段先切 HTTP 头，之后按 WS 帧解析。 */
   private ingest(chunk: Uint8Array): void {
-    this.buffer = concat(this.buffer, chunk);
+    this.appendRx(chunk);
     if (!this.opened && this.handshakeWaiter !== undefined) {
-      const end: number = indexOfHeaderEnd(this.buffer);
+      const end: number = indexOfHeaderEnd(this.rxBuf, this.rxRead, this.rxWrite);
       if (end < 0) { return; }
-      const head: string = decodeUtf8(this.buffer.subarray(0, end));
-      const rest: Uint8Array = this.buffer.slice(end + 4);
-      this.buffer = new Uint8Array(0);
+      const head: string = decodeUtf8(this.rxBuf.subarray(this.rxRead, end));
+      const rest: Uint8Array = this.rxBuf.slice(end + 4, this.rxWrite);
+      this.rxRead = 0;
+      this.rxWrite = 0;
       const statusLine: string = head.split('\r\n')[0];
       const status: number = Number(statusLine.split(' ')[1]);
       const waiter = this.handshakeWaiter;
@@ -160,39 +212,52 @@ export class ImWsTcp {
   }
 
   private drainFrames(): void {
-    while (this.buffer.length >= 2) {
-      const first: number = this.buffer[0];
-      const second: number = this.buffer[1];
+    while (this.rxAvailable() >= 2) {
+      const base: number = this.rxRead;
+      const avail: number = this.rxWrite - base;
+      const first: number = this.rxBuf[base];
+      const second: number = this.rxBuf[base + 1];
       const fin: boolean = (first & 0x80) !== 0;
       const opcode: number = first & 0x0f;
       const masked: boolean = (second & 0x80) !== 0;
       let length: number = second & 0x7f;
       let offset: number = 2;
       if (length === 126) {
-        if (this.buffer.length < 4) { return; }
-        length = (this.buffer[2] << 8) | this.buffer[3];
+        if (avail < 4) { return; }
+        length = (this.rxBuf[base + 2] << 8) | this.rxBuf[base + 3];
         offset = 4;
       } else if (length === 127) {
-        if (this.buffer.length < 10) { return; }
+        if (avail < 10) { return; }
         let big: number = 0;
-        for (let i = 0; i < 8; i++) { big = big * 256 + this.buffer[2 + i]; }
+        for (let i = 0; i < 8; i++) { big = big * 256 + this.rxBuf[base + 2 + i]; }
         length = big;
         offset = 10;
       }
-      let mask: Uint8Array | undefined = undefined;
+      let maskOffset: number = -1;
       if (masked) {
-        if (this.buffer.length < offset + 4) { return; }
-        mask = this.buffer.slice(offset, offset + 4);
+        if (avail < offset + 4) { return; }
+        maskOffset = base + offset;
         offset += 4;
       }
-      if (this.buffer.length < offset + length) { return; }
-      let payload: Uint8Array = this.buffer.slice(offset, offset + length);
-      this.buffer = this.buffer.slice(offset + length);
-      if (mask !== undefined) { payload = xor(payload, mask); }
+      if (avail < offset + length) { return; }
+      const payloadStart: number = base + offset;
+      const payload: Uint8Array = this.rxBuf.slice(payloadStart, payloadStart + length);
+      if (maskOffset >= 0) {
+        const m0: number = this.rxBuf[maskOffset];
+        const m1: number = this.rxBuf[maskOffset + 1];
+        const m2: number = this.rxBuf[maskOffset + 2];
+        const m3: number = this.rxBuf[maskOffset + 3];
+        const maskBytes: number[] = [m0, m1, m2, m3];
+        for (let i = 0; i < payload.length; i++) {
+          payload[i] ^= maskBytes[i & 3];
+        }
+      }
+      this.rxRead = payloadStart + length;
       if (opcode === 0x8) {
         const code: number = payload.length >= 2 ? (payload[0] << 8) | payload[1] : 1005;
         const reason: string = payload.length > 2 ? decodeUtf8(payload.subarray(2)) : '';
         this.opened = false;
+        this.resetRxIfDrained();
         this.onClose(code, reason);
         continue;
       }
@@ -202,72 +267,67 @@ export class ImWsTcp {
       }
       if (opcode === 0xA) { continue; }
       if (opcode === 0x1 || opcode === 0x2 || opcode === 0x0) {
-        this.fragments.push(payload);
-        if (fin) {
-          let total: number = 0;
-          for (let i = 0; i < this.fragments.length; i++) { total += this.fragments[i].length; }
-          const full: Uint8Array = new Uint8Array(total);
-          let at: number = 0;
-          for (let i = 0; i < this.fragments.length; i++) {
-            full.set(this.fragments[i], at);
-            at += this.fragments[i].length;
+        if (fin && this.fragments.length === 0) {
+          this.onMessage(payload);
+        } else {
+          this.fragments.push(payload);
+          if (fin) {
+            let total: number = 0;
+            for (let i = 0; i < this.fragments.length; i++) { total += this.fragments[i].length; }
+            const full: Uint8Array = new Uint8Array(total);
+            let at: number = 0;
+            for (let i = 0; i < this.fragments.length; i++) {
+              full.set(this.fragments[i], at);
+              at += this.fragments[i].length;
+            }
+            this.fragments = [];
+            this.onMessage(full);
           }
-          this.fragments = [];
-          this.onMessage(full);
         }
       }
     }
+    this.resetRxIfDrained();
   }
 
-  /** 客户端帧必须掩码；长度三档。 */
+  /** 客户端帧必须掩码；单次分配并原地异或写入，避免二次缓冲拷贝。 */
   private encodeFrame(opcode: number, payload: Uint8Array): Uint8Array {
     const length: number = payload.length;
-    let header: Uint8Array;
+    const headerLen: number = length < 126 ? 2 : (length < 65536 ? 4 : 10);
+    const out: Uint8Array = new Uint8Array(headerLen + 4 + length);
+    out[0] = 0x80 | opcode;
     if (length < 126) {
-      header = new Uint8Array([0x80 | opcode, 0x80 | length]);
+      out[1] = 0x80 | length;
     } else if (length < 65536) {
-      header = new Uint8Array(4);
-      header[0] = 0x80 | opcode;
-      header[1] = 0x80 | 126;
-      header[2] = (length >>> 8) & 0xff;
-      header[3] = length & 0xff;
+      out[1] = 0x80 | 126;
+      out[2] = (length >>> 8) & 0xff;
+      out[3] = length & 0xff;
     } else {
-      header = new Uint8Array(10);
-      header[0] = 0x80 | opcode;
-      header[1] = 0x80 | 127;
+      out[1] = 0x80 | 127;
       let remaining: number = length;
       for (let i = 9; i >= 2; i--) {
-        header[i] = remaining & 0xff;
+        out[i] = remaining & 0xff;
         remaining = Math.floor(remaining / 256);
       }
     }
-    const mask: Uint8Array = new Uint8Array(4);
-    for (let i = 0; i < 4; i++) { mask[i] = Math.floor(Math.random() * 256); }
-    const masked: Uint8Array = xor(payload, mask);
-    const out: Uint8Array = new Uint8Array(header.length + 4 + masked.length);
-    out.set(header, 0);
-    out.set(mask, header.length);
-    out.set(masked, header.length + 4);
+    const m0: number = Math.floor(Math.random() * 256);
+    const m1: number = Math.floor(Math.random() * 256);
+    const m2: number = Math.floor(Math.random() * 256);
+    const m3: number = Math.floor(Math.random() * 256);
+    out[headerLen] = m0;
+    out[headerLen + 1] = m1;
+    out[headerLen + 2] = m2;
+    out[headerLen + 3] = m3;
+    const mask: number[] = [m0, m1, m2, m3];
+    const bodyStart: number = headerLen + 4;
+    for (let i = 0; i < length; i++) {
+      out[bodyStart + i] = payload[i] ^ mask[i & 3];
+    }
     return out;
   }
 }
 
-function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
-  if (a.length === 0) { return b.slice(); }
-  const out: Uint8Array = new Uint8Array(a.length + b.length);
-  out.set(a, 0);
-  out.set(b, a.length);
-  return out;
-}
-
-function xor(data: Uint8Array, mask: Uint8Array): Uint8Array {
-  const out: Uint8Array = new Uint8Array(data.length);
-  for (let i = 0; i < data.length; i++) { out[i] = data[i] ^ mask[i % 4]; }
-  return out;
-}
-
-function indexOfHeaderEnd(data: Uint8Array): number {
-  for (let i = 0; i + 3 < data.length; i++) {
+function indexOfHeaderEnd(data: Uint8Array, start: number, end: number): number {
+  for (let i = start; i + 3 < end; i++) {
     if (data[i] === 13 && data[i + 1] === 10 && data[i + 2] === 13 && data[i + 3] === 10) { return i; }
   }
   return -1;

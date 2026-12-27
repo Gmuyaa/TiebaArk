@@ -21,8 +21,6 @@ export const DUAL_SEARCH_ROW_H: number = 40;
 export const DUAL_CHANNEL_ROW_H: number = 30;
 /** 搜索行与频道行间距（vp） */
 export const DUAL_ROW_GAP: number = 2;
-/** 玻璃面板内容高（搜索 + 间距 + 频道，不含状态栏与系统内容盒内距） */
-export const DUAL_CONTENT_H: number = DUAL_SEARCH_ROW_H + DUAL_ROW_GAP + DUAL_CHANNEL_ROW_H;
 /** 官方悬浮面内容盒上下各留的内距（barHeight 48 → 内容盒 40） */
 export const DUAL_BOX_INSET: number = 4;
 /** 官方悬浮面内容盒左右各留的内距，与栏高无关 */
@@ -139,7 +137,7 @@ export struct HomeDualRowTopBar {
       Row()
         .width('100%')
         .height(1)
-        .onAreaChange((_old: Area, area: Area) => {
+        .onSizeChange((_old: SizeOptions, area: SizeOptions) => {
           const w: number = Number(area.width);
           if (w <= 0 || Math.abs(w - this.visW) < 0.5) { return; }
           this.visW = w;

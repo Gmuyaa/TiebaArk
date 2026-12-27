@@ -2,6 +2,7 @@ import { motionConfig } from '../common/appearance/MotionPolicy';
 import { haptics } from '../common/appearance/Haptics';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
 import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
+import { TOP_BAR_FOG_SCROLL_THRESHOLD_VP, TopBarFogScrim } from '../components/TopBarBlurScrim';
 import { UiLayout } from '../common/appearance/UiLayout';
 import { FONT_SCALE_MAX_CHROME } from '../common/appearance/FontSizeScale';
 import { PageState, ListFooter } from '../components/PageState';
@@ -9,6 +10,12 @@ import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpi
 import { FollowButton } from '../components/FollowButton';
 import { ForumActionButton } from '../components/ForumActionButton';
 import { GlassBackButton } from '../components/GlassBackButton';
+import { GlassCircleButton } from '../components/GlassCircleButton';
+import { buildShareMoreMenu } from '../components/ShareMenuHelper';
+import {
+  buildUserShareUrl, formatShareDescription, formatShareTitle
+} from '../model/SharePayload';
+import { ShareWebPageOptions, shareWebPage } from '../utils/SystemShare';
 import { MaterialTabs } from '../components/MaterialTabs';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { materialManager } from '../common/material/MaterialManager';
@@ -27,7 +34,7 @@ import {
 import { ImageLoadStore, imageLoadStore } from '../common/appearance/ImageLoadStore';
 import { ImageViewer } from '../components/ImageViewer';
 import { ImageTransitionSource, closeImageTransition, imageLayerRetentionTransition } from '../components/ImageTransition';
-import { ThreadCardActionsVM } from '../viewmodel/ThreadCardActionsVM';
+import { ThreadCardActionsVM, buildCardShareMeta } from '../viewmodel/ThreadCardActionsVM';
 import { formatFeedTime } from '../model/TimeFormatter';
 import { UserPostItem, userReplyKey } from '../model/MyContent';
 import { ListDataSource } from '../model/ListDataSource';
@@ -39,6 +46,7 @@ import { openContentPiece } from '../navigation/ContentNavigation';
 import { UserPageVM } from '../viewmodel/UserPageVM';
 import { contentDeletionRevision } from '../viewmodel/ContentDeletionRevision';
 import { AppTheme } from '../theme/Theme';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
@@ -159,6 +167,7 @@ export struct UserPage {
       (forum: ProfileForum): string => forum.name);
   }
   private cardActions: ThreadCardActionsVM = new ThreadCardActionsVM();
+  private userSharing: boolean = false;
   @Local viewerImages: string[] = [];
   @Local viewerItems: ViewerImage[] = [];
   @Local viewerIndex: number = 0;
@@ -391,6 +400,53 @@ export struct UserPage {
       targetIsSubPost: this.vm.tab === 1 && item.pid > 0 && item.isComment ? true : undefined });
   }
 
+  private userShareTitle(): string {
+    const nick: string = this.name().trim();
+    return formatShareTitle(nick.length > 0 ? `${nick}的贴吧主页` : '', '贴吧用户主页');
+  }
+
+  private userShareUrl(): string {
+    const uid: number = this.vm.profile.uid || this.routeParams?.uid || 0;
+    const portrait: string = this.vm.profile.portrait || this.routeParams?.portrait || '';
+    return buildUserShareUrl(uid, portrait);
+  }
+
+  private userShareDescription(): string {
+    const parts: string[] = [];
+    if (this.vm.profile.intro.trim().length > 0) {
+      parts.push(this.vm.profile.intro.trim());
+    }
+    if (this.vm.profileLoaded) {
+      if (this.vm.profile.fansNum > 0) {
+        parts.push(`${formatCount(this.vm.profile.fansNum)} 粉丝`);
+      }
+      if (this.vm.profile.likeForumNum > 0) {
+        parts.push(`关注 ${formatCount(this.vm.profile.likeForumNum)} 个吧`);
+      }
+    }
+    return formatShareDescription(parts);
+  }
+
+  private async shareUserProfile(): Promise<void> {
+    if (this.userSharing) { return; }
+    const url: string = this.userShareUrl();
+    if (url.length === 0) {
+      this.getUIContext().getPromptAction().showToast({ message: '用户主页链接暂不可用' });
+      return;
+    }
+    this.userSharing = true;
+    try {
+      const opts: ShareWebPageOptions = new ShareWebPageOptions();
+      opts.description = this.userShareDescription();
+      opts.thumbnailUrl = this.avatarUrl();
+      await shareWebPage(this.context(), this.userShareTitle(), url, opts);
+    } catch (_) {
+      this.getUIContext().getPromptAction().showToast({ message: '暂时无法打开系统分享，请稍后重试' });
+    } finally {
+      this.userSharing = false;
+    }
+  }
+
   @Builder
   UserNavBar() {
     Column() {
@@ -404,6 +460,18 @@ export struct UserPage {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
+        Row({ space: 8 }) {
+          GlassCircleButton({ symbol: $r('sys.symbol.share'), iconSize: 21,
+            accessibilityLabel: '分享个人主页', onTap: (): void => { void this.shareUserProfile(); } })
+            .id('user-share-button')
+          GlassCircleButton({ symbol: $r('sys.symbol.more'), iconSize: 21,
+            accessibilityLabel: '更多操作', onTap: (): void => {} })
+            .id('user-more-button')
+            .bindMenu(buildShareMoreMenu(this.getUIContext(), this.userShareTitle(),
+              this.userShareUrl(), this.userShareDescription()))
+        }
+        .alignItems(VerticalAlign.Center)
+        .clip(false)
       }
       .width('100%')
       .height(USER_NAV_BAR_HEIGHT)
@@ -442,7 +510,7 @@ export struct UserPage {
       }
       .width('100%')
       .height(32)
-      .onAreaChange((_old: Area, area: Area): void => {
+      .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
         const w: number = Number(area.width);
         if (w > 0 && Math.abs(w - this.tabBarInnerWidth) > 0.5) {
           this.tabBarInnerWidth = w;
@@ -495,11 +563,8 @@ export struct UserPage {
         .width('100%')
         .height(USER_TAB_BAR_HEIGHT)
         .borderRadius(USER_TAB_BAR_HEIGHT / 2)
-        .backgroundColor(themeModeStore.isDark ? '#18181B' : AppTheme.CARD)
-        .border({
-          width: 0.5,
-          color: themeModeStore.isDark ? '#24FFFFFF' : AppTheme.DIVIDER
-        })
+        .backgroundColor(AppTheme.CARD)
+        .border(CardSurfaceStyle.subReplyBorder())
       }
     }
     .width('100%')
@@ -512,7 +577,7 @@ export struct UserPage {
     })
     .alignItems(VerticalAlign.Center)
     .clip(false)
-    .onAreaChange((_old: Area, area: Area): void => {
+    .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
       const inner: number = Math.max(0, Number(area.width) - ThreadCardLayout.CARD_OUTER_MARGIN * 2);
       if (inner > 0 && Math.abs(inner - this.tabBarOuterWidth) > 0.5) {
         this.tabBarOuterWidth = inner;
@@ -577,7 +642,7 @@ export struct UserPage {
                   }
                 }
                 .width('100%')
-                .onAreaChange((_old: Area, area: Area): void => {
+                .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
                   const h: number = Number(area.height);
                   if (h > 0 && Math.abs(h - this.profileHeaderHeight) > 0.5) {
                     this.profileHeaderHeight = h;
@@ -711,7 +776,7 @@ export struct UserPage {
                 .loop(false)
                 .duration(motionConfig.duration(280))
                 .curve(motionConfig.swiperCurve())
-                .onAreaChange((_old: Area, area: Area): void => {
+                .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
                   const w: number = Number(area.width);
                   if (w > 0 && Math.abs(w - this.pageViewportW) > 0.5) {
                     this.pageViewportW = w;
@@ -772,7 +837,7 @@ export struct UserPage {
           })
         }.width('100%').height('100%').backgroundColor(AppTheme.BG)
         .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP])
-        .onAreaChange((_old: Area, area: Area): void => {
+        .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
           const w: number = Number(area.width);
           const h: number = Number(area.height);
           if (w > 0 && Math.abs(w - this.pageViewportW) > 0.5) {
@@ -786,6 +851,12 @@ export struct UserPage {
         .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number): void => {
           if (isVisible && ratio > 0) { avatarTrace('page-visible', 0, 'page=user'); }
         })
+        TopBarFogScrim({
+          visible: this.outerScrollOffset > TOP_BAR_FOG_SCROLL_THRESHOLD_VP && this.viewerImages.length === 0,
+          coreHeight: this.headerHeight(),
+          hdsPaired: true
+        })
+          .position({ x: 0, y: 0 })
         if (this.profileHeaderHeight > 0) {
           Row() {
             Column() {
@@ -819,8 +890,8 @@ export struct UserPage {
     .hideBackButton(true)
     .hideTitleBar(false)
     .systemBarStyle(
-      { statusBarContentColor: themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B' },
-      { statusBarContentColor: themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B' }
+      { statusBarContentColor: AppTheme.statusBarColor(this.viewerImages.length > 0 || themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(this.viewerImages.length > 0 || themeModeStore.isDark) }
     )
     .bindToScrollable([this.outerScroller])
     .onBackPressed((): boolean => {
@@ -1066,7 +1137,9 @@ export struct UserPage {
           .then((reason: string): void => { this.showCardActionResult(reason); });
       },
       onShare: (): void => {
-        void this.cardActions.share(this.context(), item.tid, item.title)
+        const thumb: string = item.images.length > 0 ? item.images[0] : '';
+        void this.cardActions.share(this.context(), item.tid, item.title,
+          buildCardShareMeta(item.forumName, item.content, item.authorName || this.name(), thumb))
           .then((reason: string): void => { this.showCardActionResult(reason); });
       }
     })

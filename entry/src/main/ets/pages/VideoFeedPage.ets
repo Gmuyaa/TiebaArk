@@ -4,12 +4,15 @@ import { PageState, ListFooter } from '../components/PageState';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
 import { common } from '@kit.AbilityKit';
 import { HdsNavDestination } from '@kit.UIDesignKit';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { PageHeader } from '../components/PageHeader';
 import { imageLoadStore } from '../common/appearance/ImageLoadStore';
+import { ListDataSource } from '../model/ListDataSource';
 import { VideoFeedItem } from '../model/VideoFeed';
 import { NavigationService } from '../navigation/AppNavigation';
 import { AppTheme } from '../theme/Theme';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
+import { pxSourceSize } from '../utils/ImageDecodeSize';
 import { VideoFeedVM } from '../viewmodel/VideoFeedVM';
 
 @ComponentV2
@@ -19,8 +22,16 @@ export struct VideoFeedPage {
   @Local vm: VideoFeedVM = new VideoFeedVM();
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
   @Local refreshing: boolean = false;
+  private itemSource: ListDataSource<VideoFeedItem> = new ListDataSource<VideoFeedItem>();
+
+  @Monitor('vm.items')
+  private syncItemSource(): void {
+    this.itemSource.sync(this.vm.items, (item: VideoFeedItem): string => item.id);
+  }
+
   private context(): common.UIAbilityContext { return this.getUIContext().getHostContext() as common.UIAbilityContext; }
   aboutToAppear(): void {
+    this.syncItemSource();
     readStatusBarVp(this.context()).then((vp: number) => { this.statusBarH = vp; }).catch(() => {});
     void this.vm.refresh(this.context());
   }
@@ -42,6 +53,7 @@ export struct VideoFeedPage {
             .fontSize(12).fontColor(AppTheme.TEXT_SUB).backgroundColor(AppTheme.SURFACE_MUTED).borderRadius(12)
         } else {
           Image(item.clip.cover).width('100%').height(190).objectFit(ImageFit.Cover).borderRadius(12)
+            .sourceSize(pxSourceSize(360, 190)).autoResize(true)
         }
       }
       Text(item.title.length > 0 ? item.title : '视频帖').fontSize(16).fontColor(AppTheme.TEXT_MAIN)
@@ -75,12 +87,13 @@ export struct VideoFeedPage {
                 actionLabel: '重试', onAction: (): void => { void this.reload(); } }) }
             }
             if (this.vm.loading && !this.vm.loaded) { ListItem() { PageState({ loading: true, message: '正在加载…' }) } }
-            ForEach(this.vm.items, (item: VideoFeedItem) => { ListItem() { this.Card(item) } }, (item: VideoFeedItem) => item.id)
+            LazyForEach(this.itemSource, (item: VideoFeedItem) => { ListItem() { this.Card(item) } }, (item: VideoFeedItem): string => item.id)
             if (this.vm.loaded && this.vm.items.length === 0 && this.vm.error.length === 0) {
               ListItem() { PageState({ message: '暂无视频' }) }
             }
             if (this.vm.loaded) { ListItem() { this.Footer() } }
           }.width('100%').height('100%').padding({ left: 12, right: 12, top: 8 }).scrollBar(BarState.Off)
+            .cachedCount(6)
             .edgeEffect(motionEdgeEffect()).onReachEnd(() => {
               if (this.vm.moreError.length === 0) { void this.vm.loadMore(this.context()); }
             })
@@ -98,5 +111,9 @@ export struct VideoFeedPage {
         }).layoutWeight(1).onRefreshing(() => { void this.reload(); })
       }.width('100%').height('100%').padding({ top: this.statusBarH }).backgroundColor(AppTheme.BG)
     }.hideTitleBar(true)
+    .systemBarStyle(
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) }
+    )
   }
 }

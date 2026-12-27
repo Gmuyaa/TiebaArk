@@ -15,12 +15,14 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { authSession } from '../auth/AuthSession';
 import { extractBdussFromCookie, extractStokenFromCookie } from '../auth/AuthModel';
 import { TiebaSession } from '../net/TiebaParams';
+import { getClientProfile } from '../net/ClientProfile';
 import { DEFAULT_WAPPASS_VERIFY_URL, isWappassChallengeUrl } from '../model/RiskControl';
 import { AppTheme } from '../theme/Theme';
 
 const TAG: string = 'RiskVerifySheet';
-const WEB_UA: string =
-  'Mozilla/5.0 (Linux; Android 16; Redmi 2510DRK44C) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+function riskVerifyWebUa(): string {
+  return getClientProfile().mobileWebUserAgent();
+}
 
 @ComponentV2
 export struct RiskVerifySheet {
@@ -235,7 +237,7 @@ export struct RiskVerifySheet {
           .javaScriptAccess(true)
           .onlineImageAccess(true)
           .mixedMode(MixedMode.Compatible)
-          .userAgent(WEB_UA)
+          .userAgent(riskVerifyWebUa())
           .onPageBegin((event) => {
             this.pageLoading = true;
             const url: string = event?.url ?? '';

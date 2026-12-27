@@ -4,7 +4,7 @@
  * 换号清空；「今日已签」是单调事实，由 `confirmForumSign` 记下后不再重读。
  */
 import { common } from '@kit.AbilityKit';
-import { TiebaApi, ThreadListResponse } from '../api/TiebaApi';
+import { ForumApi, ThreadListResponse } from '../api/ForumApi';
 import { ForumMembership, ForumTab } from '../model/ThreadList';
 import { FollowForumItem, FollowForumList } from '../model/FollowForum';
 import { SignStats } from '../model/SignStats';
@@ -15,6 +15,8 @@ import { loadForumSnapshot, saveForumSnapshot, StoredForumHeader, StoredForumIte
   StoredForumSnapshot } from '../utils/ForumSnapshotStore';
 
 const FRESH_MS: number = 30000;
+/** 同时保留完整首屏帖子列表的最近新鲜吧上限；其余条目只留轻量吧头、页签与签到态。 */
+const MAX_FRESH_THREAD_LISTS: number = 6;
 function account(): string {
   return authSession.forumCacheSessionKey();
 }
@@ -144,6 +146,25 @@ export class ForumCacheGuard {
       this.version === (this.name.length > 0 ? (versions.get(this.name) ?? 0) : guideRevision);
   }
 }
+function pruneStaleThreadLists(now: number, today: string): void {
+  const activeWithThreads: ForumSnapshot[] = [];
+  forums.forEach((entry: ForumSnapshot): void => {
+    if (entry.response.data.threads.length === 0) { return; }
+    if (entry.day !== today || now - entry.at >= FRESH_MS) {
+      entry.response.data.threads = [];
+    } else {
+      activeWithThreads.push(entry);
+    }
+  });
+  if (activeWithThreads.length > MAX_FRESH_THREAD_LISTS) {
+    activeWithThreads.sort((a: ForumSnapshot, b: ForumSnapshot): number => a.accessedAt - b.accessedAt);
+    const excess: number = activeWithThreads.length - MAX_FRESH_THREAD_LISTS;
+    for (let i = 0; i < excess; i++) {
+      activeWithThreads[i].response.data.threads = [];
+    }
+  }
+}
+
 export function publishForumRead(guard: ForumCacheGuard, name: string, response: ThreadListResponse): void {
   if (!guard.current() || owner.length === 0 || !response.ok || response.data.forum.id <= 0) { return; }
   const previous: ForumSnapshot | undefined = forums.get(name);
@@ -156,8 +177,11 @@ export function publishForumRead(guard: ForumCacheGuard, name: string, response:
       response.data.forum.heroColor = previous.response.data.forum.heroColor;
     }
   }
-  if (confirmedSigns.get(name) === forumCacheDay()) { response.data.membership.signed = true; }
+  const today: string = forumCacheDay();
+  if (confirmedSigns.get(name) === today) { response.data.membership.signed = true; }
   forums.set(name, new ForumSnapshot(response));
+  const now: number = Date.now();
+  pruneStaleThreadLists(now, today);
   if (forums.size > 256) {
     let oldestName: string = '';
     let oldestAt: number = Number.MAX_SAFE_INTEGER;
@@ -166,7 +190,7 @@ export function publishForumRead(guard: ForumCacheGuard, name: string, response:
     });
     if (oldestName.length > 0) { forums.delete(oldestName); }
   }
-  fetchedAt = Date.now(); store();
+  fetchedAt = now; store();
 }
 export function forumReadFresh(name: string): boolean {
   bind(); const value: ForumSnapshot | undefined = forums.get(name);
@@ -231,7 +255,7 @@ export function cachedForumFollowStamp(name: string, id: number): number {
 export function cachedForumMembership(name: string, id: number): ForumMembership | undefined {
   bind(); const value: ForumSnapshot | undefined = forums.get(name);
   if (value === undefined || value.response.data.forum.id !== id) { return undefined; }
-  value.accessedAt = Date.now(); store();
+  value.accessedAt = Date.now();
   const source: ForumMembership = value.response.data.membership;
   if (source === undefined) { return undefined; }
   const out: ForumMembership = new ForumMembership();
@@ -270,7 +294,7 @@ export async function readForumShared(context: common.UIAbilityContext, name: st
     const device = await DeviceIdentity.ensure(context);
     if (!guard.current()) { throw new Error('账号或吧状态已变化'); }
     hilog.info(0x0000, 'ForumReadCache', 'forum request started force=%{public}s', String(force));
-    const response = await new TiebaApi().fetchThreadList(device, authSession.session(), name, 1, 1);
+    const response = await new ForumApi().fetchThreadList(device, authSession.session(), name, 1, 1);
     if (!guard.current()) { throw new Error('账号或吧状态已变化'); }
     if (response.ok && response.data.forum.id === id) { publishForumRead(guard, name, response); }
     const signed: boolean | undefined = response.ok ? response.data.membership?.signed : undefined;
@@ -317,7 +341,7 @@ export async function readFollowForumsShared(context: common.UIAbilityContext, f
     if (authSession.session().tbs.length === 0) { await authSession.refreshTbs(context); }
     if (!guard.current()) { throw new Error('账号或吧状态已变化'); }
     hilog.info(0x0000, 'ForumReadCache', 'guide request started force=%{public}s', String(force));
-    const api: TiebaApi = new TiebaApi();
+    const api: ForumApi = new ForumApi();
     const seen: Set<number> = new Set<number>();
     const all: FollowForumItem[] = [];
     let complete: boolean = false;

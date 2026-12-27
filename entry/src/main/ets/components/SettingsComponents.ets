@@ -1,6 +1,7 @@
 /** 设置页共享行、分组、分段胶囊与状态组件，尺寸来自 SettingsLayout，颜色来自 AppTheme。 */
 import { AppTheme } from '../theme/Theme';
 import { SettingsLayout, summaryGoesBelow } from '../common/appearance/SettingsLayout';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
 import { SettingsOptionItem } from '../model/SettingsModel';
 import { materialManager } from '../common/material/MaterialManager';
@@ -20,7 +21,7 @@ export function summaryBelow(label: string, summary: string): boolean {
   return summaryGoesBelow(label, summary, SettingsLayout.LABEL_SIZE * scale, SettingsLayout.VALUE_SIZE * scale);
 }
 
-/** 卡片：圆角 + 卡底 + 裁剪，内容由调用方以 @BuilderParam 传入。 */
+/** 卡片：圆角 + 卡底 + 裁剪，外层承载柔和投影不裁切。 */
 @ComponentV2
 export struct SettingsCard {
   @Param marginTop: number = 0;
@@ -32,13 +33,18 @@ export struct SettingsCard {
 
   build() {
     Column() {
-      this.content()
+      Column() {
+        this.content()
+      }
+      .width('100%')
+      .backgroundColor(AppTheme.CARD)
+      .borderRadius(SettingsLayout.CARD_RADIUS)
+      .clip(true)
     }
     .width('100%')
-    .backgroundColor(AppTheme.CARD)
     .borderRadius(SettingsLayout.CARD_RADIUS)
+    .shadow(CardSurfaceStyle.cardShadow(true))
     .margin({ top: this.marginTop })
-    .clip(true)
   }
 }
 
@@ -179,7 +185,7 @@ struct RowChevron {
 }
 
 /**
- * 入口行：支持单色图标或精致微渐变实彩圆角徽章（纯白字形）+ 名称 + 预览图（可选）+ 摘要 + 箭头。
+ * 入口行：支持无壳彩色符号图标 / 图片图标 / 吧头像 + 名称 + 预览图（可选）+ 摘要 + 箭头。
  */
 @ComponentV2
 export struct SettingsEntryRow {
@@ -187,11 +193,8 @@ export struct SettingsEntryRow {
   @Param sub: string = '';
   @Param summary: string = '';
   @Param icon: Resource | undefined = undefined;
-  /** 独立单色图标染色（不传 badgeStart/badgeEnd 时生效）。 */
+  /** 无壳图标染色；未传时跟随 AppTheme.ICON。 */
   @Param iconColor: ResourceColor | undefined = undefined;
-  /** 微渐变实彩徽章起止色（传非空串启用精致纯白图标徽章）。 */
-  @Param badgeStart: string = '';
-  @Param badgeEnd: string = '';
   @Param imageIcon: Resource | undefined = undefined;
   @Param previewImage: Resource | undefined = undefined;
   @Param avatarUrl: string = '';
@@ -204,14 +207,7 @@ export struct SettingsEntryRow {
     return this.avatarUrl.length > 0 || this.avatarName.length > 0;
   }
 
-  private hasGradientBadge(): boolean {
-    return this.icon !== undefined && this.badgeStart.length > 0 && this.badgeEnd.length > 0;
-  }
-
   private computedDividerInset(): number {
-    if (this.hasGradientBadge()) {
-      return SettingsLayout.ROW_PAD_L + SettingsLayout.ICON_BADGE_SIZE + 12;
-    }
     if (this.icon !== undefined || this.imageIcon !== undefined || this.hasAvatar()) {
       return 52;
     }
@@ -238,24 +234,6 @@ export struct SettingsEntryRow {
         avatarSize: SettingsLayout.ICON_BOX, radius: forumAvatarRadius(SettingsLayout.ICON_BOX)
       })
         .margin({ right: 12 })
-    } else if (this.hasGradientBadge() && this.icon !== undefined) {
-      Row() {
-        SymbolGlyph(this.icon)
-          .fontSize(SettingsLayout.ICON_BADGE_GLYPH).maxFontScale(1)
-          .fontWeight(FontWeight.Medium)
-          .fontColor([Color.White])
-      }
-      .width(SettingsLayout.ICON_BADGE_SIZE)
-      .height(SettingsLayout.ICON_BADGE_SIZE)
-      .borderRadius(SettingsLayout.ICON_BADGE_RADIUS)
-      .linearGradient({
-        direction: GradientDirection.Bottom,
-        colors: [[this.badgeStart, 0.0], [this.badgeEnd, 1.0]]
-      })
-      .shadow({ radius: 4, color: '#18000000', offsetX: 0, offsetY: 1 })
-      .justifyContent(FlexAlign.Center)
-      .alignItems(VerticalAlign.Center)
-      .margin({ right: 12 })
     } else if (this.icon !== undefined) {
       Row() {
         SymbolGlyph(this.icon)
@@ -418,7 +396,7 @@ export struct SettingsSegmentRow {
             .height(fullWidth ? SettingsLayout.SEGMENT_H : 30)
             .borderRadius(SettingsLayout.SEGMENT_RADIUS - 2)
             .backgroundColor(AppTheme.CARD)
-            .shadow({ radius: 4, color: '#14000000', offsetX: 0, offsetY: 1 })
+            .shadow(CardSurfaceStyle.subtleShadow())
             .translate({ x: this.selectedIndex * this.slotWidth(fullWidth), y: 0 })
             .animation(motionConfig.responsiveParam())
             .hitTestBehavior(HitTestMode.None)
@@ -753,100 +731,5 @@ export struct SettingsFooter {
         .width('100%')
         .padding({ left: 16, right: 16, top: 6, bottom: 2 })
     }
-  }
-}
-
-/** 设置分组容器：可选顶部标题 + SettingsCard + 可选底部说明。 */
-@ComponentV2
-export struct PrefSection {
-  @Param title: string = '';
-  @Param footer: string = '';
-  @Param first: boolean = false;
-  @Param marginTop: number = 0;
-  @BuilderParam content: () => void = this.emptyContent;
-
-  @Builder
-  emptyContent() {
-  }
-
-  build() {
-    Column() {
-      if (this.title.length > 0) {
-        SettingsGroupTitle({ title: this.title, first: this.first })
-      }
-      SettingsCard({
-        marginTop: this.title.length > 0 ? 0 : this.marginTop,
-        content: (): void => { this.content(); }
-      })
-      if (this.footer.length > 0) {
-        SettingsFooter({ text: this.footer })
-      }
-    }
-    .width('100%')
-  }
-}
-
-/** 滑块设置行：左侧标题 + 右上角等宽数字值徽章 + 下方系统材质滑块。 */
-@ComponentV2
-export struct PrefSliderRow {
-  @Param label: string = '';
-  @Param valueText: string = '';
-  @Param value: number = 0;
-  @Param min: number = 0;
-  @Param max: number = 100;
-  @Param step: number = 1;
-  @Param showDivider: boolean = false;
-  @Event onChange: (value: number, mode: SliderChangeMode) => void = (_v: number, _m: SliderChangeMode): void => {};
-
-  build() {
-    Column() {
-      Column({ space: 6 }) {
-        Row({ space: 8 }) {
-          Text(this.label)
-            .fontSize(SettingsLayout.LABEL_SIZE)
-            .fontColor(AppTheme.TEXT_MAIN)
-            .layoutWeight(1)
-          if (this.valueText.length > 0) {
-            Text(this.valueText)
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(AppTheme.ACCENT_DARK)
-              .fontFeature('"tnum" 1')
-              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-              .borderRadius(8)
-              .backgroundColor(AppTheme.ACCENT_LIGHT)
-          }
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-
-        Slider({
-          value: this.value,
-          min: this.min,
-          max: this.max,
-          step: this.step,
-          style: SliderStyle.InSet
-        })
-          .systemMaterial(sliderMaterial())
-          .width('100%')
-          .selectedColor(AppTheme.ACCENT)
-          .onChange((value: number, mode: SliderChangeMode): void => {
-            this.onChange(value, mode);
-          })
-      }
-      .width('100%')
-      .padding({
-        left: SettingsLayout.ROW_PAD_L, right: SettingsLayout.ROW_PAD_R,
-        top: 12, bottom: 10
-      })
-
-      if (this.showDivider) {
-        Divider()
-          .color(AppTheme.DIVIDER)
-          .strokeWidth(0.5)
-          .margin({ left: SettingsLayout.ROW_PAD_L })
-      }
-    }
-    .width('100%')
   }
 }

@@ -1,8 +1,10 @@
 /** 搜索页：输入、搜索历史管理与结果导航。 */
 
 import { UiLayout } from '../common/appearance/UiLayout';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
-import { ForumLinearBlurParams, resolveLinearTopBarBlur } from '../common/appearance/TopBarBlurStyleBuilder';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
+import { TopBarFogScrim, isTopFogTriggered } from '../components/TopBarBlurScrim';
 import { common } from '@kit.AbilityKit';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AppTheme } from '../theme/Theme';
@@ -24,21 +26,18 @@ export struct SearchPage {
   private submitting: boolean = false;
   /** 状态栏高度（vp），见 SafeArea.ets */
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
-  @Local headerHeight: number = STATUS_BAR_FALLBACK_VP + 58;
-  @Local private scrollOffsetY: number = 0;
-  @Local private viewportHeight: number = 800;
+  @Local private topFogVisible: boolean = false;
   private scroller: Scroller = new Scroller();
 
-  private topBarBlur(): ForumLinearBlurParams {
-    const contentH: number = Math.max(40, this.headerHeight - this.statusBarH);
-    return resolveLinearTopBarBlur(
-      topBarBlurStore.snapshot(),
-      true,
-      this.scrollOffsetY,
-      this.statusBarH,
-      contentH,
-      Math.max(400, this.viewportHeight)
-    );
+  private syncTopFog(): void {
+    const next: boolean = isTopFogTriggered(this.scroller);
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
+
+  private headerHeight(): number {
+    return this.statusBarH + 58;
   }
 
   private hostContext(): common.UIAbilityContext {
@@ -128,7 +127,7 @@ export struct SearchPage {
                 this.HistoryBlock()
               }
               .width('100%')
-              .padding({ top: this.headerHeight + 2, bottom: 24 })
+              .padding({ top: this.headerHeight() + 2, bottom: 24 })
               .alignItems(HorizontalAlign.Start)
             }
             .width('100%')
@@ -136,32 +135,35 @@ export struct SearchPage {
             .scrollBar(BarState.Off)
             .edgeEffect(EdgeEffect.Spring)
             .align(Alignment.TopStart)
-            .onDidScroll((): void => {
-              this.scrollOffsetY = Math.max(0, this.scroller.currentOffset().yOffset);
-            })
+            .onDidScroll((): void => { this.syncTopFog(); })
+            .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
           }
         }
         .width('100%')
         .height('100%')
         .backgroundColor(AppTheme.BG)
-        .onAreaChange((_old: Area, area: Area): void => {
-          const h: number = Number(area.height);
-          if (h > 100 && Math.abs(h - this.viewportHeight) > 0.5) {
-            this.viewportHeight = h;
-          }
+
+        TopBarFogScrim({
+          visible: this.topFogVisible && this.history.length > 0,
+          coreHeight: this.headerHeight(),
+          hdsPaired: true
         })
-        .linearGradientBlur(this.topBarBlur().radius, {
-          fractionStops: this.topBarBlur().stops,
-          direction: GradientDirection.Bottom
-        })
-        this.TopBar()
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(AppTheme.BG)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     }
-    .hideTitleBar(true)
+    .titleBar({
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
+      content: { stackBuilder: (): void => { this.HdsTopBar(); } }
+    })
+    .hideBackButton(true)
+    .hideTitleBar(false)
+    .systemBarStyle(
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) }
+    )
+    .bindToScrollable([this.scroller])
     // 搜索前后保持顶栏原位，避免整页滑动让搜索框跟着移动。
     .systemTransition(NavigationSystemTransitionType.NONE)
     .onBackPressed((): boolean => { this.goBack(); return true; })
@@ -176,13 +178,24 @@ export struct SearchPage {
   }
 
   @Builder
+  HdsTopBar() {
+    Column() {
+      this.TopBar()
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+    .clip(false)
+    .transition(TransitionEffect.IDENTITY)
+  }
+
+  @Builder
   TopBar() {
     SearchPageHeader({
       text: this.input,
       flatBackground: true,
       statusBarHeight: this.statusBarH,
       secondaryHeight: 0,
-      onHeightChange: (height: number): void => { this.headerHeight = height; },
       onChange: (value: string): void => { this.input = value; },
       onSubmit: (): void => { this.submit(this.input); },
       onBack: (): void => { this.goBack(); }

@@ -2,7 +2,7 @@
 
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { ForumBlockResponse, TiebaApi } from '../api/TiebaApi';
+import { ForumApi, ForumBlockResponse } from '../api/ForumApi';
 import { authSession } from '../auth/AuthSession';
 import { HiddenThread, normalizeForumName } from '../model/ThreadBlock';
 import { ThreadBrief } from '../model/ThreadList';
@@ -12,7 +12,7 @@ import { AuthorBlockVM, authorBlockAction } from './AuthorBlockVM';
 import { syncImBlacklistMask } from './BlacklistVM';
 
 export class ThreadBlockActions {
-  private api: TiebaApi = new TiebaApi();
+  private api: ForumApi = new ForumApi();
   /** 三个动作互斥：菜单可以连点，但不并发打同一批接口 */
   private busy: boolean = false;
 

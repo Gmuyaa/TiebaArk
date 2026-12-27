@@ -4,14 +4,16 @@
  * 补取），本模块不持有任何请求状态。
  */
 import { common } from '@kit.AbilityKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { ForumApi } from '../api/ForumApi';
+import { ThreadApi } from '../api/ThreadApi';
 import { authSession } from '../auth/AuthSession';
 import { HotTopicCardInfo } from '../model/HotTopicCard';
 import { TiebaDevice } from '../net/TiebaParams';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 
 /** 无状态实例：设备身份与会话每次调用时取当前值，不缓存账号。 */
-const api: TiebaApi = new TiebaApi();
+const forumApi: ForumApi = new ForumApi();
+const threadApi: ThreadApi = new ThreadApi();
 
 /**
  * 按吧名（可选 fid）取吧头像。
@@ -20,7 +22,7 @@ const api: TiebaApi = new TiebaApi();
 export async function fetchForumAvatarForPage(context: common.UIAbilityContext, name: string,
   forumId: number, tag: string): Promise<string> {
   const device: TiebaDevice = await DeviceIdentity.ensure(context);
-  return api.fetchForumAvatar(device, authSession.session(), name, forumId, tag);
+  return forumApi.fetchForumAvatar(device, authSession.session(), name, forumId, tag);
 }
 
 /**
@@ -31,6 +33,6 @@ export async function fetchHotTopicCardForPage(context: common.UIAbilityContext,
   account: string): Promise<HotTopicCardInfo | undefined> {
   const device: TiebaDevice = await DeviceIdentity.ensure(context);
   if (account !== authSession.sessionKey()) { return undefined; }
-  const response = await api.fetchHotTopicCard(device, authSession.session(), tid);
+  const response = await threadApi.fetchHotTopicCard(device, authSession.session(), tid);
   return response.ok ? response.data : undefined;
 }

@@ -11,6 +11,10 @@ import { ContainerReader, Size, UIUtils, promptAction } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { authSession } from '../auth/AuthSession';
 import { AppTheme } from '../theme/Theme';
+import { UiLayout } from '../common/appearance/UiLayout';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
+import { TopBarFogScrim, isTopFogTriggered } from '../components/TopBarBlurScrim';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import {
@@ -47,7 +51,7 @@ import {
 } from '../utils/StaticGifFrame';
 import { ImageViewer } from '../components/ImageViewer';
 import { closeImageTransition } from '../components/ImageTransition';
-import { ThreadCardActionsVM } from '../viewmodel/ThreadCardActionsVM';
+import { ThreadCardActionsVM, buildCardShareMeta } from '../viewmodel/ThreadCardActionsVM';
 import { contentDeletionRevision } from '../viewmodel/ContentDeletionRevision';
 import { MyListItemDataSource, MyListRow, myListRowKey } from '../model/MyListItemDataSource';
 import { ListDataSource } from '../model/ListDataSource';
@@ -61,6 +65,10 @@ const FAVORITE_ACTION_INSET: number = 84;
 @ComponentV2
 export struct MyListPage {
   @Local pullRefreshDragging: boolean = false;
+  @Local private topFogVisible: boolean = false;
+  private historyScroller: ListScroller = new ListScroller();
+  private favScroller: ListScroller = new ListScroller();
+  private replyScroller: ListScroller = new ListScroller();
   private threadRefreshHapticFired: boolean = false;
   private favRefreshHapticFired: boolean = false;
   private replyRefreshHapticFired: boolean = false;
@@ -368,8 +376,35 @@ export struct MyListPage {
 
   }
 
+  private headerTotalHeight(): number {
+    return this.statusBarH + UiLayout.HEADER_HEIGHT;
+  }
+
+  private syncTopFog(scroller: Scroller): void {
+    const next: boolean = isTopFogTriggered(scroller);
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
+
   @Builder
-  PullHeader() { PullRefreshHeader({ active: this.refreshing || this.pullRefreshDragging }) }
+  private HdsTopBar() {
+    Column() {
+      PageHeader({ title: this.headerTitle(),
+        closeLabel: this.vm.managing ? (this.vm.removing ? '停止取消收藏' : '退出多选') : '',
+        topInset: this.statusBarH,
+        onBack: (): void => { this.goBack(); },
+        actions: (): void => { this.HeaderActions(); } })
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+    .clip(false)
+    .transition(TransitionEffect.IDENTITY)
+  }
+
+  @Builder
+  PullHeader() { PullRefreshHeader({ inset: this.headerTotalHeight(), active: this.refreshing || this.pullRefreshDragging }) }
 
   private handleRefreshState(state: RefreshStatus, fired: boolean): boolean {
     this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
@@ -389,14 +424,8 @@ export struct MyListPage {
         size: this.containerSize!!,
         widthBreakpoint: this.containerWidthBp!!
       }) {
-        Stack() {
+        Stack({ alignContent: Alignment.Top }) {
         Column() {
-          // ── 页头：返回 + 标题（+ 历史页的"清空"）──
-          PageHeader({ title: this.headerTitle(),
-            closeLabel: this.vm.managing ? (this.vm.removing ? '停止取消收藏' : '退出多选') : '',
-            onBack: (): void => { this.goBack(); },
-            actions: (): void => { this.HeaderActions(); } })
-
         if (this.vm.kind === 'fav') {
           this.FavoritesBody()
         } else if (this.vm.kind === 'reply') {
@@ -404,14 +433,17 @@ export struct MyListPage {
         } else if (this.vm.kind === 'thread') {
           this.ThreadBody()
         } else if (this.vm.loading && !this.vm.loadedOnce) {
-          PageState({ fillRemaining: true, loading: true, message: '正在加载…' }).layoutWeight(1)
+          PageState({ fillRemaining: true, loading: true, message: '正在加载…' })
+            .padding({ top: this.headerTotalHeight() }).layoutWeight(1)
         } else if (this.vm.errorText.length > 0) {
           PageState({ fillRemaining: true, title: '加载失败', message: this.vm.errorText, actionLabel: '重试',
-            onAction: (): void => { void this.vm.load(this.hostContext()); } }).layoutWeight(1)
+            onAction: (): void => { void this.vm.load(this.hostContext()); } })
+            .padding({ top: this.headerTotalHeight() }).layoutWeight(1)
         } else if (this.vm.items.length === 0) {
-          PageState({ fillRemaining: true, message: this.emptyText() }).layoutWeight(1)
+          PageState({ fillRemaining: true, message: this.emptyText() })
+            .padding({ top: this.headerTotalHeight() }).layoutWeight(1)
         } else {
-          List({ space: this.isFullBleed() ? 0 : 12 }) {
+          List({ space: this.isFullBleed() ? 0 : 12, scroller: this.historyScroller }) {
             LazyForEach(this.listSource, (item: MyListItem) => {
               ListItem() {
                 Column() {
@@ -424,11 +456,10 @@ export struct MyListPage {
               }
             }, (item: MyListItem) => this.myListItemKey(item))
           }
+          .contentStartOffset(this.headerTotalHeight() + (this.isFullBleed() ? 0 : 8))
           .padding({
             left: this.isFullBleed() ? 0 : 12,
-            right: this.isFullBleed() ? 0 : 12,
-            top: this.isFullBleed() ? 0 : 8,
-            bottom: AppTheme.BAR_SAFE_H + 12
+            right: this.isFullBleed() ? 0 : 12
           })
           .width('100%')
           .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
@@ -437,12 +468,21 @@ export struct MyListPage {
           .cachedCount(3)
           .backgroundColor(AppTheme.BG)
           .edgeEffect(motionEdgeEffect())
+          .onDidScroll((): void => { this.syncTopFog(this.historyScroller); })
+          .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
         }
       }
       .width('100%')
       .height('100%')
-      .padding({ top: this.statusBarH })
       .backgroundColor(AppTheme.BG)
+
+        TopBarFogScrim({
+          visible: this.topFogVisible && this.viewerImages.length === 0,
+          coreHeight: this.headerTotalHeight(),
+          hdsPaired: true
+        })
+          .position({ x: 0, y: 0 })
+
         if (this.vm.managing) {
           Row() {
             GlassCircleButton({ symbol: $r('sys.symbol.trash'), iconWeight: FontWeight.Regular,
@@ -464,13 +504,23 @@ export struct MyListPage {
             onClose: (): void => { this.viewerImages = []; this.viewerItems = []; } })
         }
         }.width('100%').height('100%')
+        .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
       }
       .breakpointConfig({ width: FEED_CONTAINER_BREAKPOINTS })
       .width('100%')
       .height('100%')
     }
-    // 本页页头完全由内容自绘（GlassBackButton + 标题在页面流内），绝不显示 HDS 默认标题栏
-    .hideTitleBar(true)
+    .titleBar({
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
+      content: { stackBuilder: (): void => { this.HdsTopBar(); } }
+    })
+    .hideBackButton(true)
+    .hideTitleBar(this.viewerImages.length > 0)
+    .bindToScrollable([this.historyScroller, this.favScroller, this.replyScroller, this.threadFlowScroller])
+    .systemBarStyle(
+      { statusBarContentColor: AppTheme.statusBarColor(this.viewerImages.length > 0 || themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(this.viewerImages.length > 0 || themeModeStore.isDark) }
+    )
     .onShown((): void => { this.pageVisible = true; this.refreshAfterDeletion(); })
     .onHidden((): void => { this.pageVisible = false; this.clearFavoriteResult(); })
     .onBackPressed((): boolean => {
@@ -499,7 +549,7 @@ export struct MyListPage {
 
   private syncThreadSections(): void {
     syncFeedWaterFlowSections(this.threadSections, {
-      headerCount: 0,
+      headerCount: 1,
       feedCount: this.vm.items.length,
       footerCount: 0,
       metrics: this.threadGridMetrics(),
@@ -543,17 +593,26 @@ export struct MyListPage {
             title: this.vm.errorText.length > 0 ? '加载失败' : '',
             message: this.vm.loading ? '正在加载…' : (this.vm.errorText || this.emptyText()),
             actionLabel: this.vm.errorText.length > 0 ? '重试' : '',
-            onAction: (): void => { void this.vm.load(this.hostContext()); } }).layoutWeight(1)
+            onAction: (): void => { void this.vm.load(this.hostContext()); } })
+            .padding({ top: this.headerTotalHeight() }).layoutWeight(1)
         } else {
           if (this.vm.errorText.length > 0) {
             PageState({ compact: true, message: this.vm.errorText, actionLabel: '重试',
               onAction: (): void => { void this.vm.load(this.hostContext()); } })
+              .margin({ top: this.headerTotalHeight() })
           }
           WaterFlow({
             scroller: this.threadFlowScroller,
             sections: this.threadSections,
             layoutMode: WaterFlowLayoutMode.SLIDING_WINDOW
           }) {
+            FlowItem() {
+              Row()
+                .width('100%')
+                .height(this.headerTotalHeight() + (this.threadGridMetrics().columns === 1 && (feedCardStyleStore.isFullBleed || visualThemeStore.isPaper) ? 0 : 8))
+                .accessibilityLevel('no')
+                .hitTestBehavior(HitTestMode.None)
+            }.width('100%')
             LazyForEach(this.listSource, (item: MyListItem) => {
               FlowItem() { this.ThreadCard(item) }
                 .width('100%')
@@ -562,12 +621,13 @@ export struct MyListPage {
                 })
             }, (item: MyListItem) => this.myListItemKey(item))
           }
-          .padding({ top: this.threadGridMetrics().columns === 1 && (feedCardStyleStore.isFullBleed || visualThemeStore.isPaper) ? 0 : 8 })
           .width('100%')
           .layoutWeight(1)
           .cachedCount(Math.max(3, this.threadGridMetrics().columns * 3))
           .edgeEffect(motionEdgeEffect())
           .onAppear(() => { this.syncThreadSections(); })
+          .onDidScroll((): void => { this.syncTopFog(this.threadFlowScroller); })
+          .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
           .onScrollIndex((first: number) => { this.threadAnchor.onScrollIndex(first); })
         }
       }.width('100%').height('100%')
@@ -608,7 +668,9 @@ export struct MyListPage {
           .then((message: string): void => { this.showActionResult(message); });
       },
       onShare: (): void => {
-        void this.cardActions.share(this.hostContext(), item.tid, item.title)
+        const thumb: string = item.images.length > 0 ? item.images[0] : '';
+        void this.cardActions.share(this.hostContext(), item.tid, item.title,
+          buildCardShareMeta(item.forumName, item.content, '', thumb))
           .then((message: string): void => { this.showActionResult(message); });
       },
       onOpenImage: (index: number): void => {
@@ -629,13 +691,15 @@ export struct MyListPage {
               title: this.vm.errorText.length > 0 ? '加载失败' : '',
               message: this.vm.loading ? '正在加载…' : (this.vm.errorText || this.emptyText()),
               actionLabel: this.vm.errorText.length > 0 ? '重试' : '',
-              onAction: (): void => { void this.vm.load(this.hostContext()); } }).layoutWeight(1)
+              onAction: (): void => { void this.vm.load(this.hostContext()); } })
+              .padding({ top: this.headerTotalHeight() }).layoutWeight(1)
           } else {
             if (this.vm.errorText.length > 0) {
               PageState({ compact: true, message: '刷新失败，正在显示上次数据', actionLabel: '重试',
                 onAction: (): void => { void this.vm.load(this.hostContext()); } })
+                .margin({ top: this.headerTotalHeight() })
             }
-            List({ space: this.isFullBleed() ? 0 : 12 }) {
+            List({ space: this.isFullBleed() ? 0 : 12, scroller: this.favScroller }) {
               LazyForEach(this.favSource, (item: MyListRow) => {
                 ListItem() { this.FavoriteRow(item as MyListItem) }
               }, (item: MyListRow): string => myListRowKey(item))
@@ -646,13 +710,17 @@ export struct MyListPage {
               if (this.vm.managing) {
                 ListItem() { Row().height(FAVORITE_ACTION_INSET).width('100%') }
               }
-            }.padding({
+            }
+            .contentStartOffset(this.headerTotalHeight() + (this.isFullBleed() ? 0 : 8))
+            .padding({
               left: this.isFullBleed() ? 0 : 12,
-              right: this.isFullBleed() ? 0 : 12,
-              top: this.isFullBleed() ? 0 : 8
+              right: this.isFullBleed() ? 0 : 12
             }).width('100%').constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
               .alignSelf(ItemAlign.Center).layoutWeight(1)
-              .cachedCount(2).edgeEffect(motionEdgeEffect()).onReachEnd(() => {
+              .cachedCount(2).edgeEffect(motionEdgeEffect())
+              .onDidScroll((): void => { this.syncTopFog(this.favScroller); })
+              .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
+              .onReachEnd(() => {
                 if (this.vm.pagingError.length === 0) { this.vm.loadMore(this.hostContext()); }
               })
           }
@@ -705,13 +773,15 @@ export struct MyListPage {
             title: this.vm.errorText.length > 0 ? '加载失败' : '',
             message: this.vm.loading ? '正在加载…' : (this.vm.errorText || this.emptyText()),
             actionLabel: this.vm.errorText.length > 0 ? '重试' : '',
-            onAction: (): void => { void this.vm.load(this.hostContext()); } }).layoutWeight(1)
+            onAction: (): void => { void this.vm.load(this.hostContext()); } })
+            .padding({ top: this.headerTotalHeight() }).layoutWeight(1)
         } else {
           if (this.vm.errorText.length > 0) {
             PageState({ compact: true, message: '刷新失败，正在显示上次数据', actionLabel: '重试',
               onAction: (): void => { void this.vm.load(this.hostContext()); } })
+              .margin({ top: this.headerTotalHeight() })
           }
-          List({ space: this.isFullBleed() ? 0 : 12 }) {
+          List({ space: this.isFullBleed() ? 0 : 12, scroller: this.replyScroller }) {
             LazyForEach(this.listSource, (item: MyListItem) => {
               ListItem() { this.ReplyCard(item) }
             }, (item: MyListItem) => this.myListItemKey(item))
@@ -720,14 +790,16 @@ export struct MyListPage {
               onRetry: (): void => { void this.vm.loadMore(this.hostContext()); } })
             }
           }
+          .contentStartOffset(this.headerTotalHeight() + (this.isFullBleed() ? 0 : 8))
           .padding({
             left: this.isFullBleed() ? 0 : 12,
-            right: this.isFullBleed() ? 0 : 12,
-            top: this.isFullBleed() ? 0 : 8
+            right: this.isFullBleed() ? 0 : 12
           }).width('100%').constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
           .alignSelf(ItemAlign.Center).layoutWeight(1)
           .cachedCount(3)
           .edgeEffect(motionEdgeEffect())
+          .onDidScroll((): void => { this.syncTopFog(this.replyScroller); })
+          .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
           .onReachEnd(() => {
             if (this.vm.pagingError.length === 0) {
               this.vm.loadMore(this.hostContext());

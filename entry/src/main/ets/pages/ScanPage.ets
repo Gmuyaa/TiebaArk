@@ -1,6 +1,7 @@
 /** H-05：系统扫码界面提供相机与相册入口，不申请应用相机权限。 */
 import { common } from '@kit.AbilityKit';
 import { HdsNavDestination } from '@kit.UIDesignKit';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { PageHeader } from '../components/PageHeader';
 import { ContentDestinationKind } from '../model/ThreadDetail';
 import { NavigationService } from '../navigation/AppNavigation';
@@ -51,5 +52,9 @@ export struct ScanPage {
         }.width('100%').padding({ left: 24, right: 24, top: 64 })
       }.width('100%').height('100%').padding({ top: this.statusBarH }).backgroundColor(AppTheme.BG)
     }.hideTitleBar(true)
+    .systemBarStyle(
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) }
+    )
   }
 }

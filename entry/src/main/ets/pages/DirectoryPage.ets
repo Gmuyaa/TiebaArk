@@ -1,4 +1,5 @@
 import { motionEdgeEffect } from '../common/appearance/MotionPolicy';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { haptics } from '../common/appearance/Haptics';
 import { PageState, ListFooter } from '../components/PageState';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
@@ -24,11 +25,18 @@ import { DirectoryPageParams, NavigationService } from '../navigation/AppNavigat
 import { openContentPiece } from '../navigation/ContentNavigation';
 import { DirectoryVM } from '../viewmodel/DirectoryVM';
 import { AppTheme } from '../theme/Theme';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
+import { UiLayout } from '../common/appearance/UiLayout';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
+import { TopBarFogScrim, isTopFogTriggered } from '../components/TopBarBlurScrim';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 
 @ComponentV2
 export struct DirectoryPage {
   @Local pullRefreshDragging: boolean = false;
+  @Local private topFogVisible: boolean = false;
+  private listScroller: ListScroller = new ListScroller();
   private refreshHapticFired: boolean = false;
   @Param routeParams: DirectoryPageParams | undefined = undefined;
   @Local vm: DirectoryVM = new DirectoryVM();
@@ -121,15 +129,37 @@ export struct DirectoryPage {
     finally { this.removeDialogUid = 0; }
   }
 
+  private headerTotalHeight(): number {
+    return this.statusBarH + UiLayout.HEADER_HEIGHT;
+  }
+
+  private syncTopFog(): void {
+    const next: boolean = isTopFogTriggered(this.listScroller);
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
+
   @Builder
-  PullHeader() { PullRefreshHeader({ active: this.refreshing || this.pullRefreshDragging }) }
+  private HdsTopBar() {
+    Column() {
+      PageHeader({ title: this.title(), topInset: this.statusBarH, onBack: (): void => { NavigationService.back(); } })
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+    .clip(false)
+    .transition(TransitionEffect.IDENTITY)
+  }
+
+  @Builder
+  PullHeader() { PullRefreshHeader({ inset: this.headerTotalHeight(), active: this.refreshing || this.pullRefreshDragging }) }
 
   build() {
     HdsNavDestination() {
-      Column() {
-        PageHeader({ title: this.title(), onBack: (): void => { NavigationService.back(); } })
+      Stack({ alignContent: Alignment.Top }) {
         Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
-          List({ space: (this.kind() === 'fans' || this.kind() === 'following') ? 0 : (this.kind() === 'team' ? 8 : 12) }) {
+          List({ space: (this.kind() === 'fans' || this.kind() === 'following') ? 0 : (this.kind() === 'team' ? 8 : 12), scroller: this.listScroller }) {
             if (this.vm.error.length > 0) {
               ListItem() {
                 PageState({ compact: true, title: '加载失败', message: this.vm.error, actionLabel: '重试',
@@ -143,14 +173,19 @@ export struct DirectoryPage {
                 ListItem() { this.ForumCard() }
                 ListItem() {
                   Column() {
-                    this.GroupedEntryRow($r('sys.symbol.doc_plaintext'), '吧规', (): void => { this.openForumPart('rules'); })
-                    Divider().color(AppTheme.DIVIDER).strokeWidth(0.5).margin({ left: 48 })
-                    this.GroupedEntryRow($r('sys.symbol.person_2'), '吧务团队', (): void => { this.openForumPart('team'); })
+                    Column() {
+                      this.GroupedEntryRow($r('sys.symbol.doc_plaintext'), '吧规', (): void => { this.openForumPart('rules'); })
+                      Divider().color(AppTheme.DIVIDER).strokeWidth(0.5).margin({ left: 48 })
+                      this.GroupedEntryRow($r('sys.symbol.person_2'), '吧务团队', (): void => { this.openForumPart('team'); })
+                    }
+                    .width('100%')
+                    .borderRadius(AppTheme.CARD_RADIUS)
+                    .backgroundColor(AppTheme.CARD)
+                    .clip(true)
                   }
                   .width('100%')
-                  .borderRadius(16)
-                  .backgroundColor(AppTheme.CARD)
-                  .clip(true)
+                  .borderRadius(AppTheme.CARD_RADIUS)
+                  .shadow(CardSurfaceStyle.cardShadow(true))
                 }
                 if (this.routeParams?.fromForum !== true) {
                   ListItem() {
@@ -162,8 +197,9 @@ export struct DirectoryPage {
                     }
                     .width('100%')
                     .height(48)
-                    .borderRadius(16)
+                    .borderRadius(AppTheme.CARD_RADIUS)
                     .backgroundColor(AppTheme.CARD)
+                    .shadow(CardSurfaceStyle.cardShadow(true))
                     .justifyContent(FlexAlign.Center)
                     .alignItems(VerticalAlign.Center)
                     .onClick((): void => {
@@ -199,19 +235,24 @@ export struct DirectoryPage {
                         .width('100%')
                         .padding({ left: 16, top: 10, bottom: 6 })
                       Column() {
-                        ForEach(group.users, (user: DirectoryUser, index: number) => {
-                          Column() {
-                            this.TeamMemberRow(user)
-                            if (index < group.users.length - 1) {
-                              Divider().color(AppTheme.DIVIDER).strokeWidth(0.5).margin({ left: 68 })
+                        Column() {
+                          ForEach(group.users, (user: DirectoryUser, index: number) => {
+                            Column() {
+                              this.TeamMemberRow(user)
+                              if (index < group.users.length - 1) {
+                                Divider().color(AppTheme.DIVIDER).strokeWidth(0.5).margin({ left: 68 })
+                              }
                             }
-                          }
-                        }, (user: DirectoryUser) => `${user.uid}-${user.portrait}`)
+                          }, (user: DirectoryUser) => `${user.uid}-${user.portrait}`)
+                        }
+                        .width('100%')
+                        .borderRadius(AppTheme.CARD_RADIUS)
+                        .backgroundColor(AppTheme.CARD)
+                        .clip(true)
                       }
                       .width('100%')
-                      .borderRadius(16)
-                      .backgroundColor(AppTheme.CARD)
-                      .clip(true)
+                      .borderRadius(AppTheme.CARD_RADIUS)
+                      .shadow(CardSurfaceStyle.cardShadow(true))
                     }
                     .width('100%')
                     .alignItems(HorizontalAlign.Start)
@@ -244,11 +285,16 @@ export struct DirectoryPage {
               }
             }
 
-          }.width('100%').height('100%').padding({ left: 12, right: 12, top: 8 })
-          .edgeEffect(motionEdgeEffect()).onReachEnd(() => {
+          }.width('100%').height('100%')
+          .contentStartOffset(this.headerTotalHeight() + 8)
+          .padding({ left: 12, right: 12 })
+          .edgeEffect(motionEdgeEffect())
+          .onDidScroll((): void => { this.syncTopFog(); })
+          .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
+          .onReachEnd(() => {
             if (this.vm.pagingError.length === 0) { this.reload(true); }
           })
-        }.refreshOffset(PULL_REFRESH_OFFSET)
+        }.width('100%').height('100%').refreshOffset(PULL_REFRESH_OFFSET)
         .onStateChange((state: RefreshStatus) => {
           this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
           if (state === RefreshStatus.OverDrag) {
@@ -259,11 +305,31 @@ export struct DirectoryPage {
           } else {
             this.refreshHapticFired = false;
           }
-        }).layoutWeight(1).onRefreshing(async () => {
+        }).onRefreshing(async () => {
           await this.reload(); this.refreshing = false;
         })
-      }.width('100%').height('100%').padding({ top: this.statusBarH }).backgroundColor(AppTheme.BG)
-    }.hideTitleBar(true)
+
+        TopBarFogScrim({
+          visible: this.topFogVisible,
+          coreHeight: this.headerTotalHeight(),
+          hdsPaired: true
+        })
+          .position({ x: 0, y: 0 })
+      }
+      .width('100%').height('100%').backgroundColor(AppTheme.BG)
+      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    }
+    .titleBar({
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
+      content: { stackBuilder: (): void => { this.HdsTopBar(); } }
+    })
+    .hideBackButton(true)
+    .hideTitleBar(false)
+    .bindToScrollable([this.listScroller])
+    .systemBarStyle(
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) }
+    )
   }
 
   @Builder
@@ -337,6 +403,7 @@ export struct DirectoryPage {
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(20)
     .borderRadius(AppTheme.CARD_RADIUS).backgroundColor(AppTheme.CARD)
+    .shadow(CardSurfaceStyle.cardShadow(true))
   }
 
   @Builder
@@ -351,7 +418,8 @@ export struct DirectoryPage {
             .fontSize(13).fontColor(AppTheme.TEXT_SUB).maxLines(2)
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       }.layoutWeight(1).onClick(() => { this.openUser(user); })
-      FollowButton({ targetId: user.uid, portrait: user.portrait, targetName: user.name, fansStyle: this.ownFans() })
+      FollowButton({ targetId: user.uid, portrait: user.portrait, targetName: user.name,
+        fansStyle: this.ownFans(), flatStyle: true })
     }.width('100%').padding({ left: 4, right: 4, top: 10, bottom: 10 })
     .backgroundColor(AppTheme.BG).enabled(this.vm.removingUid !== user.uid)
     .accessibilityDescription(this.ownFans() ? '左划可移除粉丝' : '')
@@ -466,5 +534,6 @@ export struct DirectoryPage {
         `${index}:${pieces.map((piece: ContentPiece): string => piece.text.length > 0 ? piece.text : piece.imageUrl).join('|')}`)
     }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
     .borderRadius(AppTheme.CARD_RADIUS).backgroundColor(AppTheme.CARD)
+    .shadow(CardSurfaceStyle.cardShadow(true))
   }
 }

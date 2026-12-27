@@ -3,7 +3,7 @@
  * 写后强制回读校准真实服务端状态，不乐观假改、不自动重发写请求。
  */
 import { common } from '@kit.AbilityKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { UserApi } from '../api/UserApi';
 import { authSession } from '../auth/AuthSession';
 import {
   AccountPrivacy, AccountPrivacyField, accountPrivacyLabel, validAccountPrivacy
@@ -24,7 +24,7 @@ export class PrivacySettingsVM {
   private account: string = '';
   private epoch: number = 0;
   private disposed: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private api: UserApi = new UserApi();
 
   private current(mine: number): boolean {
     return !this.disposed && mine === this.epoch && this.account === accountWithPortrait();

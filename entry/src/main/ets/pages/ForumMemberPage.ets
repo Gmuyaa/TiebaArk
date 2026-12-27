@@ -1,4 +1,5 @@
 import { motionEdgeEffect } from '../common/appearance/MotionPolicy';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { haptics } from '../common/appearance/Haptics';
 import { PageState, ListFooter } from '../components/PageState';
 import { ForumLevelBadge } from '../components/ForumLevelBadge';
@@ -15,12 +16,18 @@ import { PageHeader } from '../components/PageHeader';
 import { ForumMemberGroup, ForumMemberItem, groupTitle, previewNote, roleLabel } from '../model/ForumMember';
 import { ForumMemberPageParams, NavigationService } from '../navigation/AppNavigation';
 import { AppTheme } from '../theme/Theme';
+import { UiLayout } from '../common/appearance/UiLayout';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
+import { TopBarFogScrim, isTopFogTriggered } from '../components/TopBarBlurScrim';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 import { ForumMemberVM } from '../viewmodel/ForumMemberVM';
 
 @ComponentV2
 export struct ForumMemberPage {
   @Local pullRefreshDragging: boolean = false;
+  @Local private topFogVisible: boolean = false;
+  private listScroller: ListScroller = new ListScroller();
   private refreshHapticFired: boolean = false;
   @Param routeParams: ForumMemberPageParams | undefined = undefined;
   @Local vm: ForumMemberVM = new ForumMemberVM();
@@ -67,15 +74,37 @@ export struct ForumMemberPage {
     NavigationService.openUser({ uid: member.userId, portrait: member.portrait, name: member.displayName() });
   }
 
+  private headerTotalHeight(): number {
+    return this.statusBarH + UiLayout.HEADER_HEIGHT;
+  }
+
+  private syncTopFog(): void {
+    const next: boolean = isTopFogTriggered(this.listScroller);
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
+
   @Builder
-  PullHeader() { PullRefreshHeader({ active: this.refreshing || this.pullRefreshDragging }) }
+  private HdsTopBar() {
+    Column() {
+      PageHeader({ title: this.title(), topInset: this.statusBarH, onBack: (): void => { NavigationService.back(); } })
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+    .clip(false)
+    .transition(TransitionEffect.IDENTITY)
+  }
+
+  @Builder
+  PullHeader() { PullRefreshHeader({ inset: this.headerTotalHeight(), active: this.refreshing || this.pullRefreshDragging }) }
 
   build() {
     HdsNavDestination() {
-      Column() {
-        PageHeader({ title: this.title(), onBack: (): void => { NavigationService.back(); } })
+      Stack({ alignContent: Alignment.Top }) {
         Refresh({ refreshing: $$this.refreshing, builder: (): void => { this.PullHeader(); } }) {
-          List({ space: 12 }) {
+          List({ space: 12, scroller: this.listScroller }) {
             if (this.vm.error.length > 0) {
               ListItem() {
                 PageState({ compact: true, title: '加载失败', message: this.vm.error, actionLabel: '重试',
@@ -96,9 +125,13 @@ export struct ForumMemberPage {
               }
             }
 
-          }.width('100%').height('100%').padding({ left: 12, right: 12, top: 8 })
+          }.width('100%').height('100%')
+          .contentStartOffset(this.headerTotalHeight() + 8)
+          .padding({ left: 12, right: 12 })
           .edgeEffect(motionEdgeEffect())
-        }.refreshOffset(PULL_REFRESH_OFFSET)
+          .onDidScroll((): void => { this.syncTopFog(); })
+          .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
+        }.width('100%').height('100%').refreshOffset(PULL_REFRESH_OFFSET)
         .onStateChange((state: RefreshStatus) => {
           this.pullRefreshDragging = state === RefreshStatus.Drag || state === RefreshStatus.OverDrag;
           if (state === RefreshStatus.OverDrag) {
@@ -109,11 +142,30 @@ export struct ForumMemberPage {
           } else {
             this.refreshHapticFired = false;
           }
-        }).layoutWeight(1).onRefreshing(async () => {
+        }).onRefreshing(async () => {
           await this.reload(); this.refreshing = false;
         })
-      }.width('100%').height('100%').padding({ top: this.statusBarH }).backgroundColor(AppTheme.BG)
-    }.hideTitleBar(true)
+
+        TopBarFogScrim({
+          visible: this.topFogVisible,
+          coreHeight: this.headerTotalHeight(),
+          hdsPaired: true
+        })
+          .position({ x: 0, y: 0 })
+      }.width('100%').height('100%').backgroundColor(AppTheme.BG)
+      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    }
+    .titleBar({
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
+      content: { stackBuilder: (): void => { this.HdsTopBar(); } }
+    })
+    .hideBackButton(true)
+    .hideTitleBar(false)
+    .bindToScrollable([this.listScroller])
+    .systemBarStyle(
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) }
+    )
   }
 
   @Builder

@@ -129,7 +129,7 @@ function buildThreadTarget(tid: number, query: string): ExternalLinkTarget {
   target.tid = tid;
   const spid: number = positiveSafeInt(queryParam(query, ['spid']));
   const cid: number = positiveSafeInt(queryParam(query, ['cid']));
-  const pid: number = positiveSafeInt(queryParam(query, ['pid']));
+  const pid: number = positiveSafeInt(queryParam(query, ['pid', 'post_id']));
   if (spid > 0) {
     target.targetPid = spid;
     target.targetIsSubPost = true;
@@ -247,14 +247,13 @@ function parseHttpTiebaUrl(url: string): ExternalLinkTarget {
 function parseCustomSchemeUrl(url: string, depth: number): ExternalLinkTarget {
   const invalid: ExternalLinkTarget = new ExternalLinkTarget();
   const match: RegExpMatchArray | null = url.match(
-    /^(com\.baidu\.tieba|tbopen):\/\/([^?#]*)(?:\?([^#]*))?(?:#.*)?$/i
+    /^com\.baidu\.tieba:\/\/([^?#]*)(?:\?([^#]*))?(?:#.*)?$/i
   );
   if (match === null) {
     return invalid;
   }
-  const scheme: string = match[1].toLowerCase();
-  const route: string = match[2].replace(/^\/+|\/+$/g, '').toLowerCase();
-  const query: string = match[3] === undefined ? '' : match[3];
+  const route: string = match[1].replace(/^\/+|\/+$/g, '').toLowerCase();
+  const query: string = match[2] === undefined ? '' : match[2];
 
   // 包装了真实贴吧链接的唤端参数，递归走严格校验（最多 3 层）
   if (depth < MAX_NESTED_LINK_DEPTH) {
@@ -267,27 +266,25 @@ function parseCustomSchemeUrl(url: string, depth: number): ExternalLinkTarget {
     }
   }
 
-  if (scheme === 'com.baidu.tieba') {
-    if (route === 'unidispatch/pb' || route === 'pb') {
-      const tid: number = positiveSafeInt(queryParam(query, ['tid', 'kz']));
-      return buildThreadTarget(tid, query);
-    }
-    if (route === 'unidispatch/frs' || route === 'frs') {
-      return buildForumTarget(queryParam(query, ['kw', 'word']));
-    }
-    if (route === 'unidispatch/hottopic' || route === 'hottopic') {
-      const topicId: number = positiveSafeInt(queryParam(query, ['topic_id']));
-      return buildTopicTarget(topicId, queryParam(query, ['topic_name']));
-    }
-    if (route === 'unidispatch/user' || route === 'user' ||
-      route === 'unidispatch/profile' || route === 'profile') {
-      const uid: number = positiveSafeInt(queryParam(query, ['uid']));
-      const portrait: string = queryParam(query, ['portrait', 'id']);
-      return buildUserTarget(uid, portrait);
-    }
+  if (route === 'unidispatch/pb' || route === 'pb') {
+    const tid: number = positiveSafeInt(queryParam(query, ['tid', 'kz']));
+    return buildThreadTarget(tid, query);
+  }
+  if (route === 'unidispatch/frs' || route === 'frs') {
+    return buildForumTarget(queryParam(query, ['kw', 'word']));
+  }
+  if (route === 'unidispatch/hottopic' || route === 'hottopic') {
+    const topicId: number = positiveSafeInt(queryParam(query, ['topic_id']));
+    return buildTopicTarget(topicId, queryParam(query, ['topic_name']));
+  }
+  if (route === 'unidispatch/user' || route === 'user' ||
+    route === 'unidispatch/profile' || route === 'profile') {
+    const uid: number = positiveSafeInt(queryParam(query, ['uid']));
+    const portrait: string = queryParam(query, ['portrait', 'id']);
+    return buildUserTarget(uid, portrait);
   }
 
-  // tbopen 或未列举子路径的兜底：仅认明确业务参数
+  // 未列举子路径的兜底：仅认明确业务参数
   const fallbackTid: number = positiveSafeInt(queryParam(query, ['tid', 'kz']));
   if (fallbackTid > 0) {
     return buildThreadTarget(fallbackTid, query);
@@ -312,7 +309,7 @@ function parseExternalLinkDepth(raw: string, depth: number): ExternalLinkTarget 
   if (/^https?:\/\//i.test(text)) {
     return parseHttpTiebaUrl(text);
   }
-  if (/^(?:com\.baidu\.tieba|tbopen):\/\//i.test(text)) {
+  if (/^com\.baidu\.tieba:\/\//i.test(text)) {
     return parseCustomSchemeUrl(text, depth);
   }
   return invalid;

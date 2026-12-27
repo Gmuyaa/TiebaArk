@@ -2,7 +2,8 @@ import { common } from '@kit.AbilityKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import hilog from '@ohos.hilog';
 import { AddThreadResponse } from '../api/ApiResponses';
-import { ThreadListResponse, TiebaApi } from '../api/TiebaApi';
+import { ForumApi, ThreadListResponse } from '../api/ForumApi';
+import { ThreadApi } from '../api/ThreadApi';
 import { authSession } from '../auth/AuthSession';
 import { UploadedPostImage, uploadedImageToken } from '../model/ImageUpload';
 import { ForumTab, postableForumTabs } from '../model/ThreadList';
@@ -105,7 +106,8 @@ export class ComposeVM {
   private sectionEpoch: number = 0;
   private sectionCache: Map<string, ForumTab[]> = new Map<string, ForumTab[]>();
   private forumMetaCache: Map<string, ResolvedForumMeta> = new Map<string, ResolvedForumMeta>();
-  private api: TiebaApi = new TiebaApi();
+  private forumApi: ForumApi = new ForumApi();
+  private threadApi: ThreadApi = new ThreadApi();
   private uploader: ImageUploadVM = new ImageUploadVM();
 
   clearError(): void {
@@ -357,7 +359,7 @@ export class ComposeVM {
       const device = await DeviceIdentity.ensure(context);
       if (!current()) { return; }
       const guard: ForumCacheGuard = new ForumCacheGuard(forumName);
-      const response: ThreadListResponse = await this.api.fetchThreadList(device, authSession.session(), forumName, 1, 1);
+      const response: ThreadListResponse = await this.forumApi.fetchThreadList(device, authSession.session(), forumName, 1, 1);
       if (!current()) { return; }
       if (!response.ok) {
         this.sectionsError = response.describeFailure() || '版块分区读取失败，请重试';
@@ -505,7 +507,7 @@ export class ComposeVM {
       if (!current()) { result.message = '发布已取消'; return result; }
       const session = authSession.session();
       const nickname: string = authSession.snapshot.nickname;
-      const response: AddThreadResponse = await this.api.addThread(device, session, title, content,
+      const response: AddThreadResponse = await this.threadApi.addThread(device, session, title, content,
         fid, forumName, nickname, topicId, isHide, contentStatement, tabId, tabName);
       if (!current()) { return result; }
       if (!response.ok) {

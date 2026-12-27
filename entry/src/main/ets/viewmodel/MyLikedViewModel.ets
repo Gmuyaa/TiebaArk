@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
-import { TiebaApi } from '../api/TiebaApi';
-import { MyLikedResult } from '../api/MyLikedApi';
+import { MyLikedResult, UserApi } from '../api/UserApi';
 import { authSession } from '../auth/AuthSession';
+import { ListDataSource } from '../model/ListDataSource';
 import {
   LIKED_ERROR_AUTH, LIKED_TAB_ALL, LIKED_TAB_REPLY, LIKED_TAB_THREAD, MyLikedReply, MyLikedThread
 } from '../model/MyLikedThreads';
@@ -33,15 +33,21 @@ export class MyLikedTabState {
   @Trace errorMessage: string = '';
   loaded: boolean = false;
   readonly scroller: Scroller = new Scroller();
+  readonly dataSource: ListDataSource<MyLikedThread> = new ListDataSource<MyLikedThread>();
   requestSeq: number = 0;
 
   constructor(tab: number) {
     this.tab = tab;
   }
 
+  syncDataSource(): void {
+    this.dataSource.sync(this.items, (item: MyLikedThread): string => item.key);
+  }
+
   reset(): void {
     this.requestSeq++;
     this.items = [];
+    this.syncDataSource();
     this.pn = 0;
     this.hasMore = false;
     this.isLoading = false;
@@ -69,7 +75,7 @@ export class MyLikedViewModel {
     new MyLikedTabState(LIKED_TAB_REPLY)
   ];
 
-  private api: TiebaApi = new TiebaApi();
+  private api: UserApi = new UserApi();
   private agreeActions: AgreeActionVM = new AgreeActionVM();
   private replyStates: Map<string, AgreeState> = new Map();
   @Trace private replyStateVersion: number = 0;
@@ -154,6 +160,7 @@ export class MyLikedViewModel {
       }
       const visible: MyLikedThread[] = this.filterAndSyncItems(result.items);
       state.items = visible;
+      state.syncDataSource();
       state.pn = 1;
       state.hasMore = result.hasMore;
       state.loaded = true;
@@ -206,6 +213,7 @@ export class MyLikedViewModel {
           state.items.push(entry);
         }
       }
+      state.syncDataSource();
       state.pn = nextPn;
       state.hasMore = result.hasMore;
     } catch (_err) {

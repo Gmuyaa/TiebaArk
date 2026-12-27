@@ -27,7 +27,7 @@ export struct SearchTopMaterial {
   CompatibilityPanel() {
     Stack({ alignContent: Alignment.Top }) {
       Row().width('100%').height(1)
-        .onAreaChange((_old: Area, area: Area) => {
+        .onSizeChange((_old: SizeOptions, area: SizeOptions) => {
           const width: number = Number(area.width);
           if (width > 0 && Math.abs(width - this.visibleWidth) > 0.5) { this.visibleWidth = width; }
         })

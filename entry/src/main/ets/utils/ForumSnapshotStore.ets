@@ -107,31 +107,63 @@ export function loadForumSnapshot(context: common.UIAbilityContext, uid: number)
   } catch (_) { return undefined; }
 }
 
+async function trimForumSnapshotFilesAsync(context: common.UIAbilityContext, keepUid: number): Promise<void> {
+  try {
+    const files: SnapshotFile[] = [];
+    const now: number = Date.now();
+    const names: string[] = await fileIo.listFile(context.filesDir);
+    for (const name of names) {
+      if (!/^forum-read-v1-[1-9][0-9]*\.json(?:\.tmp)?$/.test(name)) { continue; }
+      const filename: string = `${context.filesDir}/${name}`;
+      const stat: fileIo.Stat = await fileIo.lstat(filename);
+      if (stat.isSymbolicLink() || !stat.isFile()) { continue; }
+      const age: number = now - stat.mtime * 1000;
+      const temporary: boolean = name.endsWith('.tmp');
+      if ((temporary && age > 10 * 60 * 1000) || age > MAX_AGE_MS || stat.size > MAX_BYTES) {
+        await fileIo.unlink(filename);
+      } else if (!temporary) {
+        const item: SnapshotFile = new SnapshotFile();
+        item.path = filename; item.modified = stat.mtime;
+        files.push(item);
+      }
+    }
+    files.sort((a: SnapshotFile, b: SnapshotFile): number => a.modified - b.modified);
+    let count: number = files.length;
+    const keep: string = path(context, keepUid);
+    for (const item of files) {
+      if (count <= MAX_ACCOUNT_FILES) { break; }
+      if (item.path !== keep) { await fileIo.unlink(item.path); count -= 1; }
+    }
+  } catch (_) { /* 维护失败不影响读取；既有加载仍校验大小、内容和7天有效期。 */ }
+}
+
 function fit(snapshot: StoredForumSnapshot): string {
   // 只有 Header LRU 是有界集合；guide 保留真实已抓取的范围。
   snapshot.headers.sort((a: StoredForumHeader, b: StoredForumHeader): number => a.accessedAt - b.accessedAt);
-  while (snapshot.headers.length > 256) { snapshot.headers.shift(); }
+  if (snapshot.headers.length > 256) {
+    snapshot.headers.splice(0, snapshot.headers.length - 256);
+  }
   while (snapshot.headers.length > 0) {
     const body: string = JSON.stringify(snapshot);
     if (encodeUtf8(body).byteLength <= MAX_BYTES) { return body; }
-    snapshot.headers.shift();
+    // 超限时成批淘汰最旧 header，避免逐条重复全量序列化。
+    snapshot.headers.splice(0, Math.max(1, Math.ceil(snapshot.headers.length / 4)));
   }
   return JSON.stringify(snapshot);
 }
 
-function write(context: common.UIAbilityContext, snapshot: StoredForumSnapshot): void {
+async function write(context: common.UIAbilityContext, snapshot: StoredForumSnapshot): Promise<void> {
   const body: string = fit(snapshot);
   if (encodeUtf8(body).byteLength > MAX_BYTES) { return; }
   const filename: string = path(context, snapshot.uid);
   const temp: string = `${filename}.tmp`;
-  const file: fileIo.File = fileIo.openSync(temp,
+  const file: fileIo.File = await fileIo.open(temp,
     fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
   try {
-    fileIo.writeSync(file.fd, body);
-    fileIo.fsyncSync(file.fd);
-  } finally { fileIo.closeSync(file); }
-  fileIo.renameSync(temp, filename);
-  trimForumSnapshotFiles(context, snapshot.uid);
+    await fileIo.write(file.fd, body);
+  } finally { await fileIo.close(file); }
+  await fileIo.rename(temp, filename);
+  await trimForumSnapshotFilesAsync(context, snapshot.uid);
 }
 
 function flush(): void {
@@ -140,7 +172,7 @@ function flush(): void {
   const context: common.UIAbilityContext | undefined = pendingContext;
   pending = undefined; pendingContext = undefined;
   if (snapshot === undefined || context === undefined) { return; }
-  writeQueue = writeQueue.then((): void => { write(context, snapshot); }).catch((): void => {});
+  writeQueue = writeQueue.then(async (): Promise<void> => { await write(context, snapshot); }).catch((): void => {});
 }
 
 export function saveForumSnapshot(context: common.UIAbilityContext, snapshot: StoredForumSnapshot,
@@ -156,9 +188,9 @@ export function deleteForumSnapshot(context: common.UIAbilityContext, uid: numbe
     if (timer >= 0) { clearTimeout(timer); timer = -1; }
     pending = undefined; pendingContext = undefined;
   }
-  writeQueue = writeQueue.then((): void => {
+  writeQueue = writeQueue.then(async (): Promise<void> => {
     const filename: string = path(context, uid);
-    if (fileIo.accessSync(filename)) { fileIo.unlinkSync(filename); }
+    if (await fileIo.access(filename)) { await fileIo.unlink(filename); }
   }).catch((): void => {});
   return writeQueue;
 }

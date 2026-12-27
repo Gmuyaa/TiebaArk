@@ -1,6 +1,7 @@
 /** 帖子详情独立弹层：单帖评论权限选择面板与跳转楼层弹窗。 */
 
 import { AppTheme as BrandTheme, DetailTheme as AppTheme } from '../theme/Theme';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import {
   ThreadReplyPermission, ThreadReplyPermissionOption, THREAD_REPLY_PERMISSION_OPTIONS
 } from '../model/ThreadDetail';
@@ -158,7 +159,7 @@ export struct ThreadJumpFloorDialog {
       .padding({ left: 22, right: 22, top: 22, bottom: 20 })
       .borderRadius(18)
       .backgroundColor(AppTheme.CARD)
-      .shadow({ radius: 24, color: '#40000000', offsetY: 8 })
+      .shadow(CardSurfaceStyle.elevatedSheetShadow())
       .onClick((): void => {})
     }
     .width('100%')

@@ -1,8 +1,9 @@
-/** 设置 → 外观 → 沉浸材质（三级子页）：顶部实时材质预览、材质等级、材质厚度（按能力显隐）与顶栏模糊入口。 */
+/** 设置 → 外观 → 沉浸材质：顶部实时材质与顶栏预览、材质等级/五档厚度及顶栏模糊（淡雾 / 通透渐变 / 关闭 + 强度）。 */
 import { common } from '@kit.AbilityKit';
-import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
+import { HdsTabs } from '@kit.UIDesignKit';
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { sliderMaterial } from '../common/appearance/MotionPolicy';
 import {
   MaterialMode,
   MaterialSlot,
@@ -18,28 +19,40 @@ import {
   hdsLevelLabel
 } from '../common/material/MaterialStrength';
 import {
+  ALL_TOP_BAR_BLUR_STYLES,
+  TOP_BAR_BLUR_RADIUS_MAX,
+  TOP_BAR_BLUR_RADIUS_MIN,
+  TOP_BAR_BLUR_RADIUS_STEP,
+  TOP_BAR_EXPERIENCE_FADE_VP,
   TopBarBlurStyle,
   forumBaseBlurRadius,
-  forumBlurStopsFor,
-  topBarBlurSummary
+  normalizeTopBarBlurStyle,
+  topBarBlurStyleLabel,
+  topBarBlurUsesBackdropBlur
 } from '../model/TopBarBlur';
+import { linearBlurOptionsArg, linearBlurRadiusArg } from '../common/appearance/TopBarBlurStyleBuilder';
 import { AppTheme } from '../theme/Theme';
+import { BottomScrimSurface } from './BottomFadeScrim';
+import { MaterialTabs } from './MaterialTabs';
+import { TopBarFogScrim } from './TopBarBlurScrim';
 import {
   SettingsCard,
-  SettingsEntryRow,
   SettingsFooter,
   SettingsSegmentRow,
   SettingsStatusKind,
   SettingsStatusLine
 } from './SettingsComponents';
-import { TopBarBlurPane } from './TopBarBlurPane';
 
-const STAGE_HEIGHT_VP: number = 178;
+const STAGE_HEIGHT_VP: number = 220;
+const MOCK_STATUS_H: number = 22;
+const MOCK_TITLE_H: number = 34;
+const MOCK_TOP_CORE_H: number = MOCK_STATUS_H + MOCK_TITLE_H;
+const PREVIEW_BAR_H: number = 46;
+const DUAL_PILL_W: number = 144;
+const SINGLE_PILL_W: number = 220;
 
 @ComponentV2
 export struct ImmersiveMaterialPane {
-  @Local blurSheetOpen: boolean = false;
-
   private hostContext(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
@@ -57,30 +70,34 @@ export struct ImmersiveMaterialPane {
     return THICKNESS_MODES.map((mode: MaterialMode): string => modeLabel(mode));
   }
 
+  private blurStyleOptions(): string[] {
+    return ALL_TOP_BAR_BLUR_STYLES.map((style: TopBarBlurStyle): string => topBarBlurStyleLabel(style));
+  }
+
+  private blurStyleSelectedIndex(): number {
+    const current: TopBarBlurStyle = normalizeTopBarBlurStyle(topBarBlurStore.style as number);
+    const idx: number = ALL_TOP_BAR_BLUR_STYLES.indexOf(current);
+    return idx >= 0 ? idx : 1;
+  }
+
   private previewBlurRadius(): number {
     const config = topBarBlurStore.snapshot();
-    if (config.style === TopBarBlurStyle.OFF) { return 0; }
-    return Math.round(forumBaseBlurRadius(config.style, config.radius) * 1.2 * 10) / 10;
+    if (!topBarBlurUsesBackdropBlur(config.style)) { return 0; }
+    // 迷你舞台视口较小，按 1.6x 映射让 0~128 强度变化在顶部图文上清晰可辨。
+    return Math.round(forumBaseBlurRadius(config.style, config.radius) * 1.6 * 10) / 10;
   }
 
   private previewBlurStops(): FractionStop[] {
-    const config = topBarBlurStore.snapshot();
-    return forumBlurStopsFor(config.style, config.fadeHeight, 10, 34, STAGE_HEIGHT_VP);
+    const statusPos: number = MOCK_STATUS_H / STAGE_HEIGHT_VP;
+    const titlePos: number = MOCK_TOP_CORE_H / STAGE_HEIGHT_VP;
+    const fadeEnd: number = (MOCK_TOP_CORE_H + TOP_BAR_EXPERIENCE_FADE_VP) / STAGE_HEIGHT_VP;
+    return [[1, 0], [0.88, statusPos], [0.54, titlePos], [0, fadeEnd], [0, 1]];
   }
 
-  private previewBarFallbackAlpha(): number {
-    switch (materialManager.mode) {
-      case MaterialMode.ULTRA_THIN:
-      case MaterialMode.THIN:
-        return 0.56;
-      case MaterialMode.THICK:
-      case MaterialMode.ULTRA_THICK:
-        return 0.86;
-      case MaterialMode.REGULAR:
-      case MaterialMode.SYSTEM:
-      default:
-        return 0.72;
-    }
+  private topBarPreviewTag(): string {
+    const style: TopBarBlurStyle = normalizeTopBarBlurStyle(topBarBlurStore.style as number);
+    if (style === TopBarBlurStyle.OFF) { return topBarBlurStyleLabel(style); }
+    return `${topBarBlurStyleLabel(style)} · ${topBarBlurStore.radius}`;
   }
 
   build() {
@@ -101,7 +118,7 @@ export struct ImmersiveMaterialPane {
       SettingsCard({
         marginTop: 4,
         content: (): void => {
-          this.TopBarBlurEntryRow();
+          this.TopBarBlurControlRows();
         }
       })
 
@@ -111,6 +128,14 @@ export struct ImmersiveMaterialPane {
           message: materialManager.saveError,
           retryLabel: '重试保存',
           onRetry: (): void => { void materialManager.retrySave(this.hostContext()); }
+        })
+      }
+      if (topBarBlurStore.loadError.length > 0) {
+        SettingsStatusLine({
+          kind: SettingsStatusKind.ERROR,
+          message: topBarBlurStore.loadError,
+          retryLabel: '重新读取',
+          onRetry: (): void => { void topBarBlurStore.load(this.hostContext()); }
         })
       }
       if (topBarBlurStore.saveError.length > 0) {
@@ -123,42 +148,6 @@ export struct ImmersiveMaterialPane {
       }
     }
     .width('100%')
-    .bindSheet($$this.blurSheetOpen, this.TopBarBlurSheet(), {
-      preferType: windowBreakpoint.sheetType(),
-      height: windowBreakpoint.sheetHeight(SheetSize.LARGE),
-      dragBar: true,
-      showClose: true,
-      backgroundColor: AppTheme.BG,
-      onDisappear: (): void => { this.blurSheetOpen = false; }
-    })
-  }
-
-  @Builder
-  private TopBarBlurSheet() {
-    Column() {
-      Row() {
-        Text('顶栏模糊')
-          .fontSize(18)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(AppTheme.TEXT_MAIN)
-      }
-      .width('100%')
-      .padding({ left: 20, right: 20, top: 14, bottom: 10 })
-
-      Scroll() {
-        Column() {
-          TopBarBlurPane()
-        }
-        .width('100%')
-        .padding({ left: SettingsLayout.PAGE_GUTTER, right: SettingsLayout.PAGE_GUTTER, bottom: 28 })
-      }
-      .layoutWeight(1)
-      .width('100%')
-      .scrollBar(BarState.Off)
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(AppTheme.BG)
   }
 
   @Builder
@@ -171,91 +160,276 @@ export struct ImmersiveMaterialPane {
   }
 
   @Builder
+  private PreviewHdsBarContent() {
+    Row({ space: 6 }) {
+      SymbolGlyph($r('sys.symbol.wand_and_stars_fill'))
+        .fontSize(15)
+        .maxFontScale(1)
+        .fontColor([materialAdapter.ambientLightEnabled() ? AppTheme.ACCENT : AppTheme.TEXT_SUB])
+      Column({ space: 1 }) {
+        Text('材质等级')
+          .fontSize(11)
+          .fontColor(AppTheme.TEXT_SUB)
+          .maxLines(1)
+        Text(hdsLevelLabel(materialManager.hdsLevel))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(AppTheme.TEXT_MAIN)
+          .maxLines(1)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 14, right: 12 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  private PreviewThicknessBarContent() {
+    Row({ space: 6 }) {
+      SymbolGlyph($r('sys.symbol.circle_grid_2x2'))
+        .fontSize(15)
+        .maxFontScale(1)
+        .fontColor([AppTheme.ACCENT])
+      Column({ space: 1 }) {
+        Text('材质厚度')
+          .fontSize(11)
+          .fontColor(AppTheme.TEXT_SUB)
+          .maxLines(1)
+        Text(modeLabel(materialManager.mode))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(AppTheme.TEXT_MAIN)
+          .maxLines(1)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 14, right: 12 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  private PreviewHdsMaterialPill(widthVp: number) {
+    // 随 hdsLevel 切换重建 HdsTabs 样本，确保真机原生 HDS 材质等级即时刷新。
+    ForEach([materialManager.hdsLevel], (_level: HdsMaterialLevelPref) => {
+      HdsTabs({ barPosition: BarPosition.End }) {
+        TabContent() {}.tabBar(this.PreviewHdsBarContent)
+      }
+      .vertical(false)
+      .barMode(BarMode.Fixed)
+      .scrollable(false)
+      .animationDuration(0)
+      .barHeight(PREVIEW_BAR_H)
+      .barOverlap(true)
+      .barBackgroundColor(Color.Transparent)
+      .barBackgroundBlurStyle(BlurStyle.NONE)
+      .barFloatingStyle({
+        barWidth: { smallWidth: widthVp, mediumWidth: widthVp, largeWidth: widthVp },
+        barSideMargin: 0,
+        barBottomMargin: 0,
+        gradientMask: { maskColor: Color.Transparent, maskHeight: 0 },
+        barOpacity: 1,
+        thermoCtrl: false,
+        systemMaterialEffect: materialManager.hdsEffectOf(MaterialSlot.BOTTOM_BAR)
+      })
+      .width(widthVp)
+      .height(PREVIEW_BAR_H)
+      .borderRadius(PREVIEW_BAR_H / 2)
+      .clip(false)
+    }, (level: HdsMaterialLevelPref) => `hds-level-preview-${level}`)
+  }
+
+  @Builder
   private PreviewStageContent() {
-    Stack({ alignContent: Alignment.Center }) {
-      // 高对比彩色底图：叠加色块与柔光圆斑，放大展示通透度、光感与顶栏模糊差异
-      Stack({ alignContent: Alignment.TopStart }) {
-        Column()
+    Stack({ alignContent: Alignment.TopStart }) {
+      // 底层模拟滚动中的高对比信息流：顶部卡片直接穿过状态栏与标题区，底部高饱和色带托住悬浮玻璃胶囊。
+      Column({ space: 10 }) {
+        Column({ space: 8 }) {
+          Row({ space: 6 }) {
+            Row() {
+              Text('置顶')
+                .fontSize(10)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Color.White)
+            }
+            .height(22)
+            .padding({ left: 8, right: 8 })
+            .borderRadius(6)
+            .backgroundColor('#E5484D')
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+
+            Row().layoutWeight(1).height(22).borderRadius(6).backgroundColor('#2563EB')
+            Row().layoutWeight(1).height(22).borderRadius(6).backgroundColor('#16A34A')
+            Row().width(42).height(22).borderRadius(6).backgroundColor('#D97706')
+          }
           .width('100%')
-          .height('100%')
-          .linearGradient({
-            angle: 135,
-            colors: [
-              [AppTheme.ACCENT, 0.0],
-              [AppTheme.JADE, 0.48],
-              [AppTheme.GOLD, 1.0]
-            ]
-          })
-          .opacity(0.82)
 
-        Row()
-          .width(124)
-          .height(124)
-          .borderRadius(62)
-          .backgroundColor(AppTheme.EMPHASIS)
-          .opacity(materialAdapter.ambientLightEnabled() ? 0.56 : 0.24)
-          .position({ x: -18, y: -24 })
+          Text('高对比图文划过顶栏时的清晰度对比')
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(AppTheme.TEXT_MAIN)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
 
-        Row()
-          .width(140)
-          .height(140)
-          .borderRadius(70)
-          .backgroundColor(AppTheme.CARD)
-          .opacity(materialAdapter.ambientLightEnabled() ? 0.36 : 0.16)
-          .position({ x: '62%', y: 58 })
-
-        // 底纹网格色块，便于肉眼直观分辨超薄/常规/厚通透度
-        Row({ space: 8 }) {
-          Row().layoutWeight(1).height(52).borderRadius(12).backgroundColor(AppTheme.ACCENT).opacity(0.68)
-          Row().layoutWeight(1).height(52).borderRadius(12).backgroundColor(AppTheme.GOLD).opacity(0.72)
-          Row().layoutWeight(1).height(52).borderRadius(12).backgroundColor(AppTheme.JADE).opacity(0.68)
+          Row({ space: 8 }) {
+            Row().width(18).height(18).borderRadius(9).backgroundColor('#0EA5E9')
+            Text('贴吧热议 · 1.2万回复 · 刚刚')
+              .fontSize(11.5)
+              .fontColor(AppTheme.TEXT_SUB)
+              .maxLines(1)
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 64 })
+        .padding({ left: 12, right: 12, top: 8, bottom: 10 })
+        .borderRadius(12)
+        .backgroundColor(AppTheme.CARD)
+
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            Column()
+              .layoutWeight(1)
+              .height(68)
+              .borderRadius(10)
+              .linearGradient({
+                angle: 135,
+                colors: [['#2563EB', 0.0], ['#7C3AED', 0.55], ['#EC4899', 1.0]]
+              })
+            Column()
+              .layoutWeight(1)
+              .height(68)
+              .borderRadius(10)
+              .linearGradient({
+                angle: 135,
+                colors: [['#059669', 0.0], ['#10B981', 0.5], ['#F59E0B', 1.0]]
+              })
+            Column()
+              .width(56)
+              .height(68)
+              .borderRadius(10)
+              .linearGradient({
+                angle: 160,
+                colors: [['#EF4444', 0.0], ['#F97316', 1.0]]
+              })
+          }
+          .width('100%')
+
+          Row({ space: 8 }) {
+            Row().width('48%').height(10).borderRadius(5).backgroundColor(AppTheme.TEXT_MAIN).opacity(0.42)
+            Row().layoutWeight(1).height(10).borderRadius(5).backgroundColor('#2563EB').opacity(0.45)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .borderRadius(12)
+        .backgroundColor(AppTheme.CARD)
       }
       .width('100%')
       .height(STAGE_HEIGHT_VP)
-      .linearGradientBlur(this.previewBlurRadius(), {
-        fractionStops: this.previewBlurStops(),
-        direction: GradientDirection.Bottom
+      .padding({ left: 12, right: 12, top: 6, bottom: 8 })
+      .backgroundColor(AppTheme.BG)
+      .linearGradientBlur(
+        linearBlurRadiusArg(this.previewBlurRadius()),
+        linearBlurOptionsArg(this.previewBlurRadius(), this.previewBlurStops())
+      )
+
+      // 顶部柔雾层：严格复用线上 TopBarFogScrim 与体验羽化高度
+      TopBarFogScrim({
+        visible: normalizeTopBarBlurStyle(topBarBlurStore.style as number) !== TopBarBlurStyle.OFF,
+        coreHeight: MOCK_TOP_CORE_H,
+        featherHeight: TOP_BAR_EXPERIENCE_FADE_VP,
+        surfaceMode: BottomScrimSurface.PAGE,
+        hdsPaired: true
       })
+        .position({ x: 0, y: 0 })
 
-      // 悬浮玻璃预览条：优先挂载官方 systemMaterial 实时呈现当前厚度与等级
-      Row({ space: 10 }) {
-        SymbolGlyph($r('sys.symbol.wand_and_stars_fill'))
-          .fontSize(18)
-          .maxFontScale(1)
-          .fontColor([materialAdapter.ambientLightEnabled() ? AppTheme.ACCENT : AppTheme.TEXT_SUB])
+      // 模拟状态栏 + 顶栏标题：直观看清淡雾 / 通透渐变 / 关闭对顶栏可读性的提升
+      Column() {
+        Row() {
+          Text('9:41')
+            .fontSize(11)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(AppTheme.TEXT_MAIN)
+            .fontFeature('"tnum" 1')
+          Blank()
+          Row({ space: 5 }) {
+            SymbolGlyph($r('sys.symbol.wifi'))
+              .fontSize(11)
+              .maxFontScale(1)
+              .fontColor([AppTheme.TEXT_MAIN])
+            SymbolGlyph($r('sys.symbol.battery_75percent'))
+              .fontSize(12)
+              .maxFontScale(1)
+              .fontColor([AppTheme.TEXT_MAIN])
+          }
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .height(MOCK_STATUS_H)
+        .padding({ left: 16, right: 16 })
+        .alignItems(VerticalAlign.Center)
 
-        Column({ space: 2 }) {
-          Text('悬浮玻璃预览')
+        Row({ space: 8 }) {
+          Text('推荐')
+            .fontSize(19)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(AppTheme.TEXT_MAIN)
+          Text('热榜')
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
-            .fontColor(AppTheme.TEXT_MAIN)
-            .maxLines(1)
-          Text(materialAdapter.summary())
-            .fontSize(12)
             .fontColor(AppTheme.TEXT_SUB)
-            .maxLines(1)
+          Blank()
+          Text(this.topBarPreviewTag())
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(AppTheme.TEXT_SUB)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(10)
+            .backgroundColor(AppTheme.CARD)
+            .opacity(0.86)
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-
-        Text(topBarBlurSummary(topBarBlurStore.snapshot()))
-          .fontSize(12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(AppTheme.ACCENT)
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .borderRadius(10)
-          .backgroundColor(AppTheme.ACCENT_LIGHT)
+        .width('100%')
+        .height(MOCK_TITLE_H)
+        .padding({ left: 16, right: 14 })
+        .alignItems(VerticalAlign.Center)
       }
-      .width('86%')
-      .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-      .borderRadius(22)
-      .backgroundColor(materialAdapter.supportsThickness ? Color.Transparent : AppTheme.CARD)
-      .opacity(materialAdapter.supportsThickness ? 1 : this.previewBarFallbackAlpha())
-      .systemMaterial(materialManager.officialOf(MaterialSlot.NAV_BAR, true))
-      .alignItems(VerticalAlign.Center)
+      .width('100%')
+      .hitTestBehavior(HitTestMode.None)
+
+      // 底部并排呈现真实 HDS 材质胶囊（响应材质等级）与组件级材质胶囊（响应材质厚度）
+      Row({ space: 10 }) {
+        this.PreviewHdsMaterialPill(materialAdapter.supportsThickness ? DUAL_PILL_W : SINGLE_PILL_W)
+
+        if (materialAdapter.supportsThickness) {
+          MaterialTabs({
+            slot: MaterialSlot.BOTTOM_BAR,
+            barHeight: PREVIEW_BAR_H,
+            barWidth: DUAL_PILL_W,
+            barContent: (): void => { this.PreviewThicknessBarContent(); }
+          })
+            .width(DUAL_PILL_W)
+            .height(PREVIEW_BAR_H)
+            .borderRadius(PREVIEW_BAR_H / 2)
+            .clip(false)
+        }
+      }
+      .width('100%')
+      .height(STAGE_HEIGHT_VP)
+      .padding({ bottom: 12 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Bottom)
+      .hitTestBehavior(HitTestMode.None)
+      .clip(false)
     }
     .width('100%')
     .height(STAGE_HEIGHT_VP)
@@ -292,14 +466,54 @@ export struct ImmersiveMaterialPane {
   }
 
   @Builder
-  private TopBarBlurEntryRow() {
-    SettingsEntryRow({
+  private TopBarBlurControlRows() {
+    SettingsSegmentRow({
       label: '顶栏模糊',
-      summary: topBarBlurSummary(topBarBlurStore.snapshot()),
-      showDivider: false,
-      onTap: (): void => {
-        this.blurSheetOpen = true;
+      options: this.blurStyleOptions(),
+      selectedIndex: this.blurStyleSelectedIndex(),
+      showDivider: normalizeTopBarBlurStyle(topBarBlurStore.style as number) !== TopBarBlurStyle.OFF,
+      onSelect: (index: number): void => {
+        if (index >= 0 && index < ALL_TOP_BAR_BLUR_STYLES.length) {
+          void topBarBlurStore.setStyle(ALL_TOP_BAR_BLUR_STYLES[index], this.hostContext());
+        }
       }
-    }).id('settings-immersive-top-bar-blur')
+    }).id('settings-top-bar-blur-style')
+
+    if (normalizeTopBarBlurStyle(topBarBlurStore.style as number) !== TopBarBlurStyle.OFF) {
+      Column({ space: 6 }) {
+        Row() {
+          Text('强度')
+            .fontSize(SettingsLayout.LABEL_SIZE)
+            .fontColor(AppTheme.TEXT_MAIN)
+            .layoutWeight(1)
+          Text(`${topBarBlurStore.radius}`)
+            .fontSize(SettingsLayout.VALUE_SIZE)
+            .fontColor(AppTheme.VALUE_TEXT)
+        }.width('100%')
+
+        Slider({
+          value: topBarBlurStore.radius,
+          min: TOP_BAR_BLUR_RADIUS_MIN,
+          max: TOP_BAR_BLUR_RADIUS_MAX,
+          step: TOP_BAR_BLUR_RADIUS_STEP,
+          style: SliderStyle.InSet
+        })
+          .systemMaterial(sliderMaterial())
+          .width('100%')
+          .selectedColor(AppTheme.ACCENT)
+          .id('settings-top-bar-blur-radius')
+          .onChange((value: number, mode: SliderChangeMode): void => {
+            const commit: boolean = mode === SliderChangeMode.End || mode === SliderChangeMode.Click;
+            void topBarBlurStore.setRadius(value, this.hostContext(), commit);
+          })
+      }
+      .width('100%')
+      .padding({
+        left: SettingsLayout.ROW_PAD_L,
+        right: SettingsLayout.ROW_PAD_R,
+        top: SettingsLayout.ROW_PAD_V,
+        bottom: 6
+      })
+    }
   }
 }

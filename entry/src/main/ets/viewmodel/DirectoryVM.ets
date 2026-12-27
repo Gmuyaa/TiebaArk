@@ -3,7 +3,8 @@
  * 续页失败不推进页码。数据形状见 `model/PageDirectory`。
  */
 import { common } from '@kit.AbilityKit';
-import { TiebaApi, DirectoryResponse } from '../api/TiebaApi';
+import { DirectoryResponse, ForumApi } from '../api/ForumApi';
+import { UserApi } from '../api/UserApi';
 import { authSession } from '../auth/AuthSession';
 import { DirectoryData, DirectoryKind, DirectoryUser, mergeDirectoryUsers } from '../model/PageDirectory';
 import { fanActionPreview } from '../model/NotifyUnread';
@@ -29,7 +30,8 @@ export class DirectoryVM {
   private account: string = '';
   private epoch: number = 0;
   private disposed: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private forumApi: ForumApi = new ForumApi();
+  private userApi: UserApi = new UserApi();
 
   async load(context: common.UIAbilityContext, kind: DirectoryKind, id: number,
     more: boolean = false): Promise<void> {
@@ -57,7 +59,7 @@ export class DirectoryVM {
     try {
       const device = await DeviceIdentity.ensure(context);
       if (!this.current(mine)) { return; }
-      const response: DirectoryResponse = await this.api.fetchDirectory(
+      const response: DirectoryResponse = await this.forumApi.fetchDirectory(
         device, session, kind, id, nextPage);
       if (!this.current(mine)) { return; }
       if (!response.ok) {
@@ -124,7 +126,7 @@ export class DirectoryVM {
       const device = await DeviceIdentity.ensure(context);
       if (!this.current(mine)) { return ''; }
       sent = true;
-      const result = await this.api.removeFan(device, authSession.session(), user.uid);
+      const result = await this.userApi.removeFan(device, authSession.session(), user.uid);
       if (!this.current(mine)) { return ''; }
       if (!result.ok) {
         return result.transportError.length > 0 || result.errorCode < 0 ? '移除结果未确认，请下拉刷新核对' : result.describeFailure();

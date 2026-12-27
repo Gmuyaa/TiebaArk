@@ -1,6 +1,6 @@
 
 import { common } from '@kit.AbilityKit';
-import { BawuTeamResponse, ForumMemberResponse, TiebaApi } from '../api/TiebaApi';
+import { BawuTeamResponse, ForumApi, ForumMemberResponse } from '../api/ForumApi';
 import { authSession } from '../auth/AuthSession';
 import { BawuTeamResult, composeMemberGroups, ForumMemberGroup } from '../model/ForumMember';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
@@ -19,7 +19,7 @@ export class ForumMemberVM {
    * 出），保留它是为了**不把失败吞掉**：“我看到的是预览还是全量”必须能从状态里问出来。
    */
   @Trace teamFallback: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private api: ForumApi = new ForumApi();
 
   hasGroups(): boolean {
     return this.groups.length > 0;

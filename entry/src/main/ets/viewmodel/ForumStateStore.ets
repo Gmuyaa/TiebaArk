@@ -10,7 +10,8 @@
  */
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { TiebaApi, ThreadListResponse } from '../api/TiebaApi';
+import { ForumApi, ThreadListResponse } from '../api/ForumApi';
+import { UserApi } from '../api/UserApi';
 import { authSession } from '../auth/AuthSession';
 import { FORUM_FOLLOW_FRESH_MS, FORUM_IDENTITY_CACHE_ENTRIES, FORUM_SIGN_FRESH_MS } from '../model/CachePolicy';
 import { FollowForumItem, FollowForumList } from '../model/FollowForum';
@@ -513,7 +514,7 @@ export async function toggleForumFollow(context: common.UIAbilityContext, fid: n
     if (!current(value, sequence)) { return '账号已变化，请重新操作'; }
     sent = true;
     rollback = false;
-    const result = await new TiebaApi().setFollow(device, authSession.session(), 'forum',
+    const result = await new UserApi().setFollow(device, authSession.session(), 'forum',
       value.fid, '', target);
     if (!current(value, sequence)) { return ''; }
     if (!result.ok) {
@@ -562,7 +563,7 @@ export async function signForum(context: common.UIAbilityContext, fid: number, n
     }
     const device: TiebaDevice = await DeviceIdentity.ensure(context);
     if (!current(value, sequence, day)) { return ''; }
-    const response = await new TiebaApi().signForum(device, authSession.session(), value.name);
+    const response = await new ForumApi().signForum(device, authSession.session(), value.name);
     if (!current(value, sequence, day)) { return ''; }
     if (!response.ok) { return response.describeFailure(); }
     confirmSign(value.fid, value.name, response.stats);

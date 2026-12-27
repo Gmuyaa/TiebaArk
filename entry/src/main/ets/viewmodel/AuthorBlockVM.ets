@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { UserApi } from '../api/UserApi';
 import { authSession } from '../auth/AuthSession';
 import { AuthorBlockScope } from '../model/AuthorBlock';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
@@ -30,7 +30,7 @@ export class AuthorBlockVM {
   @Trace chat: boolean = false;
   @Trace pending: boolean = false;
   private loading: Promise<string> | undefined = undefined;
-  private api: TiebaApi = new TiebaApi();
+  private api: UserApi = new UserApi();
   private owner: string = account();
   private sequence: number = 0;
   private readAt: number = 0;

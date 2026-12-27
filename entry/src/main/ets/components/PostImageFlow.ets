@@ -42,6 +42,7 @@ struct PostFlowImage {
   @Param commentPreview: boolean = false;
   @Event onOpen: () => void = (): void => {};
   @Local visible: boolean = false;
+  @Local private activated: boolean = false;
   @Local loadedUrl: string = '';
   @Local failedUrl: string = '';
   @Local actualUrl: string = '';
@@ -53,7 +54,9 @@ struct PostFlowImage {
   @Local private sharedBindingEnabled: boolean = true;
   @Local private staticFrame: image.PixelMap | undefined = undefined;
   @Local private staticFrameUrl: string = '';
+  @Local private requestEpoch: number = 0;
   private staticFrameLoadingUrl: string = '';
+  private failedWhileHidden: boolean = false;
   private imageTransition: ImageTransitionSource = new ImageTransitionSource((enabled: boolean): void => {
     this.sharedBindingEnabled = enabled;
   });
@@ -61,12 +64,13 @@ struct PostFlowImage {
   private imageKey: string = '';
   private sourceIdentity: string = '';
   private imagePosition: number = 0;
-  private requestEpoch: number = 0;
   private transitionEpoch: number = 0;
   private unregisterReturn: () => void = (): void => {};
 
   aboutToAppear(): void {
     this.alive = true;
+    this.visible = false;
+    this.activated = false;
     this.policy = this.imageLoad.currentPolicy();
     this.invalidateRequest();
     const sameSource: boolean = this.imageKey === this.currentImageKey();
@@ -77,6 +81,8 @@ struct PostFlowImage {
     this.imagePosition = this.imageIndex;
     this.registerReturnSource();
   }
+
+  private shouldMountImage(): boolean { return this.activated || this.transitionRetained; }
 
   private isOff(): boolean { return this.policy.quality === ImageQuality.OFF; }
 
@@ -93,7 +99,7 @@ struct PostFlowImage {
   }
 
   private ensureStaticFrame(): void {
-    if (!this.alive || !this.needsStaticGifFrame() || !(this.visible || this.transitionRetained)) { return; }
+    if (!this.alive || !this.needsStaticGifFrame() || !this.shouldMountImage()) { return; }
     const url: string = this.sourceUrl();
     if (url.length === 0) { return; }
     if (this.staticFrameUrl === url && this.staticFrame !== undefined) { return; }
@@ -102,11 +108,17 @@ struct PostFlowImage {
     this.staticFrameLoadingUrl = url;
     void loadStaticGifFrame(url).then((frame: image.PixelMap | undefined): void => {
       if (!this.acceptsRequest(url, epoch) || !this.needsStaticGifFrame()) {
+        if (this.staticFrameLoadingUrl === url && epoch === this.requestEpoch) {
+          this.staticFrameLoadingUrl = '';
+        }
         releaseStaticGifFrame(frame);
         return;
       }
       this.getUIContext().runScopedTask((): void => {
         if (!this.acceptsRequest(url, epoch) || !this.needsStaticGifFrame()) {
+          if (this.staticFrameLoadingUrl === url && epoch === this.requestEpoch) {
+            this.staticFrameLoadingUrl = '';
+          }
           releaseStaticGifFrame(frame);
           return;
         }
@@ -115,6 +127,7 @@ struct PostFlowImage {
           this.invalidateTransition();
           this.failedUrl = url;
           this.loadedUrl = '';
+          this.failedWhileHidden = !this.visible;
           return;
         }
         const old: image.PixelMap | undefined = this.staticFrame;
@@ -126,7 +139,7 @@ struct PostFlowImage {
   }
 
   private currentImageKey(): string {
-    return `${this.image.imageUrl}\n${this.image.originImageUrl}`;
+    return `${this.image.imageUrl}\n${this.image.staticUrl}\n${this.image.bigImageUrl}\n${this.image.originImageUrl}\n${this.image.isGif ? 1 : 0}`;
   }
 
   private invalidateTransition(): void {
@@ -141,6 +154,7 @@ struct PostFlowImage {
     ++this.requestEpoch;
     this.loadedUrl = '';
     this.failedUrl = '';
+    this.failedWhileHidden = false;
   }
 
   @Monitor('image', 'imageIndex')
@@ -164,8 +178,7 @@ struct PostFlowImage {
       this.invalidateRequest();
       this.actualUrl = '';
       this.actual = new FeedImageInfo();
-    } else if (!this.visible) {
-      // 身份变化取消了离屏保留，Image 随之离树；它的旧加载回调不能继续生效。
+    } else if (!this.shouldMountImage()) {
       this.invalidateRequest();
     } else {
       // 原图地址或序号变化，但当前仍用同一缩略资源时，不依赖不会到来的第二次加载回调。
@@ -178,7 +191,7 @@ struct PostFlowImage {
   @Monitor('viewerIndex', 'transitionGallery')
   onReturnGalleryChanged(): void {
     this.invalidateTransition();
-    if (!this.visible) { this.invalidateRequest(); }
+    if (!this.shouldMountImage()) { this.invalidateRequest(); }
     this.registerReturnSource();
   }
 
@@ -231,6 +244,7 @@ struct PostFlowImage {
     this.unregisterReturn = (): void => {};
     this.alive = false;
     this.visible = false;
+    this.activated = false;
     this.invalidateRequest();
   }
 
@@ -264,7 +278,7 @@ struct PostFlowImage {
     this.sourceIdentity = this.sourceUrl();
     if (previousUrl === this.sourceIdentity) {
       this.invalidateTransition();
-      if (!this.visible) { this.invalidateRequest(); }
+      if (!this.shouldMountImage()) { this.invalidateRequest(); }
       return false;
     }
     this.invalidateRequest();
@@ -332,17 +346,17 @@ struct PostFlowImage {
         if (!this.retentionIsCurrent(url, index, epoch)) { return; }
         context.runScopedTask((): void => {
           if (!this.retentionIsCurrent(url, index, epoch)) { return; }
-          // 共享几何结束先留一次可见性更新；仍为 false 时再等一帧，不在退场同帧卸图。
-          if (!this.visible && attempt === 0) { this.releaseTransition(url, index, epoch, 1); return; }
+          // 共享几何结束先留一次可见性更新；仍未激活时再等一帧，不在退场同帧卸图。
+          if (!this.activated && attempt === 0) { this.releaseTransition(url, index, epoch, 1); return; }
           this.transitionRetained = false;
-          if (!this.visible) { this.invalidateRequest(); }
+          if (!this.activated) { this.invalidateRequest(); }
         });
       }));
     } catch (_) {
       // UIContext 已不可用时不继续占用原图；正常路径统一等原生布局后的帧回调。
       if (!this.retentionIsCurrent(url, index, epoch)) { return; }
       this.transitionRetained = false;
-      if (!this.visible) { this.invalidateRequest(); }
+      if (!this.activated) { this.invalidateRequest(); }
     }
   }
 
@@ -372,7 +386,7 @@ struct PostFlowImage {
   }
 
   private acceptsRequest(url: string, epoch: number): boolean {
-    return this.alive && (this.visible || this.transitionRetained) && !this.isOff() && url.length > 0 &&
+    return this.alive && this.shouldMountImage() && !this.isOff() && url.length > 0 &&
       epoch === this.requestEpoch && url === this.sourceUrl();
   }
 
@@ -408,7 +422,11 @@ struct PostFlowImage {
       }
       // 未知尺寸缩略图确认成长图后，先切原图；该次缩略图成功不能标记新资源已加载。
       if (this.promoteOriginalIfLong()) { return; }
-      if (status === 1) { this.loadedUrl = url; this.failedUrl = ''; }
+      if (status === 1) {
+        this.loadedUrl = url;
+        this.failedUrl = '';
+        this.failedWhileHidden = false;
+      }
     });
   }
 
@@ -421,6 +439,7 @@ struct PostFlowImage {
             this.invalidateTransition();
             this.failedUrl = url;
             this.loadedUrl = '';
+            this.failedWhileHidden = !this.visible;
           }
         });
       });
@@ -430,9 +449,14 @@ struct PostFlowImage {
   private visibilityChanged(visible: boolean): void {
     if (this.visible === visible) { return; }
     this.visible = visible;
-    // 原生共享几何期间的短暂不可见不能删掉源图，也不能提前解除查看器的预览交接。
-    if (!visible && !this.transitionRetained) { this.invalidateRequest(); }
-    else if (visible) { this.ensureStaticFrame(); }
+    if (!visible) { return; }
+    // 切后台或遮挡导致的不可见不卸载已激活图片，避免回前台整屏刷新或未卸树卡在加载中。
+    if (!this.activated) {
+      this.activated = true;
+    } else if (this.failedWhileHidden && this.failedUrl === this.sourceUrl() && !this.isOff()) {
+      this.invalidateRequest();
+    }
+    this.ensureStaticFrame();
   }
 
   @Builder
@@ -449,8 +473,8 @@ struct PostFlowImage {
             .width('100%').height(Math.min(this.frame().height, POST_IMAGE_PREVIEW_MAX_HEIGHT))
             .textAlign(TextAlign.Center)
         }
-        // 首次只加载可见图；共享会话期间保留同一节点，连续多图不会一次下载全部原图。
-        if ((this.visible || this.transitionRetained) && this.sourceUrl().length > 0) {
+        // 首次进入视口再挂载，已激活后保留节点；key 含 requestEpoch 避免重载时复用旧节点不触发 onComplete。
+        if (this.shouldMountImage() && this.sourceUrl().length > 0) {
           if (this.needsStaticGifFrame()) {
             if (this.staticFrame !== undefined && this.staticFrameUrl === this.sourceUrl()) {
               Image(this.staticFrame)
@@ -479,7 +503,7 @@ struct PostFlowImage {
                 .opacity(this.isLoaded() ? 1 : 0)
                 .onComplete(this.completeHandler(src, this.requestEpoch))
                 .onError(this.errorHandler(src, this.requestEpoch))
-            }, (src: string) => src)
+            }, (src: string) => `${this.requestEpoch}:${src}`)
           }
         }
       }
@@ -567,7 +591,7 @@ export struct PostImageFlow {
       }, (image: ContentImage, index: number): string => `${index}:${image.imageUrl}`)
     }
     .width('100%').alignItems(HorizontalAlign.Start)
-    .onAreaChange((_old: Area, area: Area): void => {
+    .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
       const width: number = Number(area.width);
       if (width > 0 && Math.abs(width - this.contentWidth) > 0.5) { this.contentWidth = width; }
     })

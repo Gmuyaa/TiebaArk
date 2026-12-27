@@ -3,14 +3,13 @@ import { haptics } from '../common/appearance/Haptics';
 import { motionConfig, motionSwiperCurve } from '../common/appearance/MotionPolicy';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
-import { ForumLinearBlurParams, resolveLinearTopBarBlur } from '../common/appearance/TopBarBlurStyleBuilder';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
+import { TopBarFogScrim, isTopFogTriggered } from '../components/TopBarBlurScrim';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
-import { MaterialSlot } from '../common/material/MaterialConfig';
-import { materialManager } from '../common/material/MaterialManager';
-import { MaterialMotionLayer } from '../components/MaterialMotionLayer';
-import { MaterialTabs } from '../components/MaterialTabs';
+import { FloatingSegmentCapsule } from '../components/FloatingSegmentCapsule';
 import { PageState, ListFooter } from '../components/PageState';
 import { common } from '@kit.AbilityKit';
 import { ContainerReader, curves, Size, UIUtils } from '@kit.ArkUI';
@@ -38,7 +37,7 @@ import { syncFeedWaterFlowSections } from '../components/FeedWaterFlowHelper';
 import { SearchPageHeader } from '../components/SearchPageHeader';
 import { ForumAvatarImage, forumAvatarRadius } from '../components/ForumAvatarImage';
 import { ThreadPreviewCard } from '../components/ThreadPreviewCard';
-import { ThreadCardActionsVM } from '../viewmodel/ThreadCardActionsVM';
+import { ThreadCardActionsVM, buildCardShareMeta } from '../viewmodel/ThreadCardActionsVM';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 import { formatSearchCount, HighlightSegment, splitHighlightSegments } from '../utils/SearchFormat';
 import { SearchDraftState } from '../utils/SearchHistory';
@@ -53,8 +52,6 @@ const POST_FILTER_LABELS: string[] = ['全部', '主题帖', '评论'];
 const SORT_LABELS: string[] = ['相关', '最新'];
 const CAPSULE_WIDTH_VP: number = 228;
 const CAPSULE_HEIGHT_VP: number = 46;
-const CAPSULE_INSET_VP: number = 4;
-const CAPSULE_ITEM_WIDTH_VP: number = (CAPSULE_WIDTH_VP - CAPSULE_INSET_VP * 2) / 3;
 const BOTTOM_SAFE_FALLBACK_VP: number = 20;
 
 @ComponentV2
@@ -64,6 +61,8 @@ export struct SearchResultPage {
   @Param routeParams: SearchResultParams | undefined = undefined;
   @Local vm: SearchResultVM = new SearchResultVM();
   @Local postSource: ListDataSource<SearchPostItem> = new ListDataSource<SearchPostItem>();
+  private forumSource: ListDataSource<ForumSearchItem> = new ListDataSource<ForumSearchItem>();
+  private userSource: ListDataSource<UserSearchItem> = new ListDataSource<UserSearchItem>();
   @Local private onlyComment: boolean = false;
 
   @Monitor('vm.items', 'onlyComment')
@@ -75,16 +74,24 @@ export struct SearchResultPage {
     this.syncPostSections();
   }
 
+  @Monitor('vm.forumItems')
+  syncForumSource(): void {
+    this.forumSource.sync(this.groupedForumItems(),
+      (item: ForumSearchItem): string => `${item.forumId}-${item.forumName}`);
+  }
+
+  @Monitor('vm.users.items')
+  syncUserSource(): void {
+    this.userSource.sync(this.vm.users.items, (item: UserSearchItem): string => item.key());
+  }
+
   /** 状态栏高度（vp），见 SafeArea.ets */
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
+  @Local private topFogVisible: boolean = false;
   @Local private bottomSafeH: number = BOTTOM_SAFE_FALLBACK_VP;
-  @Local headerHeight: number = STATUS_BAR_FALLBACK_VP + 58;
-  @Local private scrollOffsetY: number = 0;
-  @Local private viewportHeight: number = 800;
   @Local private filterTrackWidth: number = 0;
   @Local private sortTrackWidth: number = 0;
   @Local private capsuleProgress: number = TAB_FORUM;
-  @Local private capsulePressed: boolean = false;
   @Local private swiperWidthVp: number = 360;
   @Local private containerSize: Size = { width: 0, height: 0 };
   @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
@@ -97,18 +104,6 @@ export struct SearchResultPage {
   private feedContentWidth(): number {
     const w: number = this.effectiveContainerWidth();
     return containerFeedContentWidthVp(w, containerReadingMaxCapVp(w), this.fullBleedFeed(), visualThemeStore.isPaper);
-  }
-
-  private topBarBlur(): ForumLinearBlurParams {
-    const contentH: number = Math.max(40, this.headerHeight - this.statusBarH);
-    return resolveLinearTopBarBlur(
-      topBarBlurStore.snapshot(),
-      true,
-      this.scrollOffsetY,
-      this.statusBarH,
-      contentH,
-      Math.max(400, this.viewportHeight)
-    );
   }
 
   private filterSlotWidth(): number {
@@ -144,17 +139,12 @@ export struct SearchResultPage {
   private postScroller: ListScroller = new ListScroller();
   private userScroller: ListScroller = new ListScroller();
 
-  private syncScrollOffset(scroller: ListScroller): void {
-    try {
-      const y: number = scroller.currentOffset().yOffset;
-      if (Number.isFinite(y)) {
-        this.scrollOffsetY = Math.max(0, y);
-      }
-    } catch (_) {}
+  private navHeaderHeight(): number {
+    return this.statusBarH + 58;
   }
 
   private listTopSpacerHeight(listSpace: number): number {
-    return Math.max(0, this.headerHeight - listSpace + 2);
+    return Math.max(0, this.navHeaderHeight() - listSpace + 2);
   }
   /** 搜索框内容与 word 分开存，避免打字过程触发刷新 */
   @Local input: string = '';
@@ -249,10 +239,25 @@ export struct SearchResultPage {
     NavigationService.openThreadDetail({ tid: item.tid, forumName: item.forumName });
   }
 
+  private activeResultScroller(tab: number = this.scoped() ? TAB_POST : this.resultTab): ListScroller {
+    if (tab === TAB_POST) { return this.postScroller; }
+    if (tab === TAB_USER) { return this.userScroller; }
+    return this.forumScroller;
+  }
+
+  private syncTopFog(tab: number = this.scoped() ? TAB_POST : this.resultTab): void {
+    const activeTab: number = this.scoped() ? TAB_POST : this.resultTab;
+    if (tab !== activeTab) { return; }
+    const next: boolean = isTopFogTriggered(this.activeResultScroller(tab));
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
+
   private selectResultTab(tab: number): void {
     this.resultTab = tab;
     this.capsuleProgress = tab;
-    this.scrollOffsetY = 0;
+    this.syncTopFog(tab);
     if (tab === TAB_USER) { void this.vm.users.load(); }
   }
 
@@ -261,18 +266,6 @@ export struct SearchResultPage {
     haptics.tapLight();
     this.selectResultTab(index);
     this.swiperController.changeIndex(index, !motionConfig.isOff);
-  }
-
-  private capsuleBgColor(): ResourceColor {
-    return themeModeStore.isDark ? '#CC1C1E24' : '#D9FFFFFF';
-  }
-
-  private capsuleBorderColor(): ResourceColor {
-    return themeModeStore.isDark ? '#28FFFFFF' : '#1A000000';
-  }
-
-  private capsuleThumbColor(): ResourceColor {
-    return themeModeStore.isDark ? '#33FFFFFF' : '#14000000';
   }
 
   private fullBleedFeed(): boolean {
@@ -377,18 +370,18 @@ export struct SearchResultPage {
     Column() {
       if (this.vm.users.loading) {
         PageState({ fillRemaining: true, message: '正在搜索…', loading: true })
-          .padding({ top: this.headerHeight })
+          .padding({ top: this.navHeaderHeight() })
           .layoutWeight(1)
       } else if (this.vm.users.error.length > 0) {
         PageState({
           fillRemaining: true, title: '搜索失败', message: this.vm.users.error, actionLabel: '重试',
           onAction: (): void => { void this.vm.users.load(true); }
         })
-          .padding({ top: this.headerHeight })
+          .padding({ top: this.navHeaderHeight() })
           .layoutWeight(1)
       } else if (this.vm.users.items.length === 0) {
         PageState({ fillRemaining: true, message: `没有找到与「${this.vm.word}」相关的用户` })
-          .padding({ top: this.headerHeight })
+          .padding({ top: this.navHeaderHeight() })
           .layoutWeight(1)
       } else {
         this.UserListTab()
@@ -426,7 +419,7 @@ export struct SearchResultPage {
               .loop(false)
               .cachedCount(2)
               .curve(motionSwiperCurve())
-              .onAreaChange((_old: Area, area: Area): void => {
+              .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
                 const width: number = Number(area.width);
                 if (width > 0) {
                   this.swiperWidthVp = width;
@@ -459,20 +452,25 @@ export struct SearchResultPage {
           .backgroundColor(AppTheme.BG)
           .alignItems(HorizontalAlign.Start)
           .id('search-results-body')
-          .onAreaChange((_old: Area, area: Area): void => {
-            const h: number = Number(area.height);
-            if (h > 100 && Math.abs(h - this.viewportHeight) > 0.5) {
-              this.viewportHeight = h;
-            }
+
+          TopBarFogScrim({
+            visible: this.topFogVisible,
+            coreHeight: this.navHeaderHeight(),
+            hdsPaired: true
           })
-          .linearGradientBlur(this.topBarBlur().radius, {
-            fractionStops: this.topBarBlur().stops,
-            direction: GradientDirection.Bottom
-          })
-          this.TopBar()
+
           if (!this.scoped()) {
             Column() {
-              this.FloatingResultCapsule()
+              FloatingSegmentCapsule({
+                labels: RESULT_TAB_LABELS,
+                activeIndex: this.resultTab,
+                progress: this.capsuleProgress,
+                capsuleWidth: CAPSULE_WIDTH_VP,
+                capsuleHeight: CAPSULE_HEIGHT_VP,
+                bottomMargin: this.bottomSafeH + 14,
+                controlId: 'search-result-tabs',
+                onSelect: (index: number): void => { this.handleCapsuleTap(index); }
+              })
             }
             .width('100%')
             .height('100%')
@@ -490,116 +488,31 @@ export struct SearchResultPage {
       .width('100%')
       .height('100%')
     }
-    // 顶栏固定，列表从整片 HDS 材质后方经过。
-    .hideTitleBar(true)
+    .titleBar({
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
+      content: { stackBuilder: (): void => { this.HdsTopBar(); } }
+    })
+    .hideBackButton(true)
+    .hideTitleBar(false)
+    .systemBarStyle(
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) }
+    )
+    .bindToScrollable([this.forumScroller, this.postScroller, this.userScroller])
     .systemTransition(NavigationSystemTransitionType.NONE)
     .onBackPressed((): boolean => { this.goBack(); return true; })
   }
 
-  /** 底部悬浮三段材质胶囊：搜吧 / 搜贴 / 搜人，参考「我的点赞」底部胶囊。 */
   @Builder
-  CapsuleInnerContent() {
-    Stack({ alignContent: Alignment.Start }) {
-      Row()
-        .width(CAPSULE_ITEM_WIDTH_VP)
-        .height(CAPSULE_HEIGHT_VP - CAPSULE_INSET_VP * 2)
-        .borderRadius((CAPSULE_HEIGHT_VP - CAPSULE_INSET_VP * 2) / 2)
-        .backgroundColor(this.capsuleThumbColor())
-        .translate({ x: this.capsuleProgress * CAPSULE_ITEM_WIDTH_VP })
-
-      Row() {
-        ForEach(RESULT_TAB_LABELS, (label: string, index: number) => {
-          Row() {
-            Text(label)
-              .fontSize(14)
-              .fontWeight(this.resultTab === index ? FontWeight.Bold : FontWeight.Medium)
-              .fontColor(this.resultTab === index ? AppTheme.ACCENT : AppTheme.TEXT_MAIN)
-              .maxLines(1)
-          }
-          .width(CAPSULE_ITEM_WIDTH_VP)
-          .height(CAPSULE_HEIGHT_VP - CAPSULE_INSET_VP * 2)
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .borderRadius((CAPSULE_HEIGHT_VP - CAPSULE_INSET_VP * 2) / 2)
-          .accessibilityGroup(true)
-          .accessibilityText(label)
-          .accessibilitySelected(this.resultTab === index)
-          .onClick((): void => {
-            this.handleCapsuleTap(index);
-          })
-        }, (label: string, index: number): string => `search-tab-${index}-${label}`)
-      }
-      .width(CAPSULE_WIDTH_VP - CAPSULE_INSET_VP * 2)
-      .height(CAPSULE_HEIGHT_VP - CAPSULE_INSET_VP * 2)
+  HdsTopBar() {
+    Column() {
+      this.TopBar()
     }
-    .width(CAPSULE_WIDTH_VP)
-    .height(CAPSULE_HEIGHT_VP)
-    .padding(CAPSULE_INSET_VP)
-    .borderRadius(CAPSULE_HEIGHT_VP / 2)
-    .id('search-result-tabs')
-  }
-
-  @Builder
-  CapsuleMaterialBar() {
-    if (materialManager.useArkUI) {
-      Row() {
-        this.CapsuleInnerContent()
-      }
-      .width(CAPSULE_WIDTH_VP)
-      .height(CAPSULE_HEIGHT_VP)
-      .borderRadius(CAPSULE_HEIGHT_VP / 2)
-      .backgroundColor(Color.Transparent)
-      .systemMaterial(materialManager.officialOf(MaterialSlot.BOTTOM_BAR, true, false))
-    } else {
-      Row() {
-        this.CapsuleInnerContent()
-      }
-      .width(CAPSULE_WIDTH_VP)
-      .height(CAPSULE_HEIGHT_VP)
-      .borderRadius(CAPSULE_HEIGHT_VP / 2)
-      .backgroundColor(this.capsuleBgColor())
-      .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR)
-      .border({ width: 0.75, color: this.capsuleBorderColor() })
-    }
-  }
-
-  @Builder
-  FloatingResultCapsule() {
-    Stack() {
-      MaterialTabs({
-        slot: MaterialSlot.BOTTOM_BAR,
-        barHeight: CAPSULE_HEIGHT_VP,
-        barWidth: CAPSULE_WIDTH_VP,
-        componentMaterial: true,
-        applyShadow: true,
-        barContent: (): void => {
-          this.CapsuleMaterialBar();
-        }
-      })
-        .width(CAPSULE_WIDTH_VP)
-        .height(CAPSULE_HEIGHT_VP)
-        .borderRadius(CAPSULE_HEIGHT_VP / 2)
-
-      if (!materialManager.useArkUI) {
-        MaterialMotionLayer({
-          radius: CAPSULE_HEIGHT_VP / 2,
-          pressed: this.capsulePressed
-        })
-          .width(CAPSULE_WIDTH_VP)
-          .height(CAPSULE_HEIGHT_VP)
-      }
-    }
-    .width(CAPSULE_WIDTH_VP)
-    .height(CAPSULE_HEIGHT_VP)
-    .borderRadius(CAPSULE_HEIGHT_VP / 2)
-    .margin({ bottom: this.bottomSafeH + 14 })
-    .onTouch((event: TouchEvent): void => {
-      if (event.type === TouchType.Down) {
-        this.capsulePressed = true;
-      } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-        this.capsulePressed = false;
-      }
-    })
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+    .clip(false)
+    .transition(TransitionEffect.IDENTITY)
   }
 
   @Builder
@@ -742,9 +655,9 @@ export struct SearchResultPage {
 
   @Builder
   ForumListTab() {
-    List({ space: 10, scroller: this.forumScroller }) {
+    List({ space: 0, scroller: this.forumScroller }) {
       ListItem() {
-        Row().width('100%').height(this.listTopSpacerHeight(10))
+        Row().width('100%').height(this.listTopSpacerHeight(0))
       }
       if (this.hasFeaturedForum()) {
         ListItem() {
@@ -752,11 +665,12 @@ export struct SearchResultPage {
             .fontSize(12.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(AppTheme.TEXT_SUB)
-            .padding({ left: 2, top: 2 })
+            .padding({ left: 2, top: 2, bottom: 10 })
         }
         ListItem() {
           this.FeaturedForumCard(this.vm.forumItems[0])
         }
+        .margin({ bottom: 10 })
       }
 
       if (this.groupedForumItems().length > 0) {
@@ -765,11 +679,11 @@ export struct SearchResultPage {
             .fontSize(12.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(AppTheme.TEXT_SUB)
-            .padding({ left: 2, top: this.hasFeaturedForum() ? 4 : 2 })
+            .padding({ left: 2, top: this.hasFeaturedForum() ? 4 : 2, bottom: 10 })
         }
-        ListItem() {
-          Column() {
-            ForEach(this.groupedForumItems(), (item: ForumSearchItem, index: number) => {
+        LazyForEach(this.forumSource, (item: ForumSearchItem, index: number) => {
+          ListItem() {
+            Column() {
               if (index > 0) {
                 Divider()
                   .strokeWidth(0.5)
@@ -777,13 +691,18 @@ export struct SearchResultPage {
                   .margin({ left: 70 })
               }
               this.GroupedForumRow(item)
-            }, (item: ForumSearchItem) => `${item.forumId}-${item.forumName}`)
+            }
+            .width('100%')
+            .backgroundColor(AppTheme.CARD)
+            .borderRadius({
+              topLeft: index === 0 ? 16 : 0,
+              topRight: index === 0 ? 16 : 0,
+              bottomLeft: index === this.groupedForumItems().length - 1 ? 16 : 0,
+              bottomRight: index === this.groupedForumItems().length - 1 ? 16 : 0
+            })
+            .clip(true)
           }
-          .width('100%')
-          .borderRadius(16)
-          .clip(true)
-          .backgroundColor(AppTheme.CARD)
-        }
+        }, (item: ForumSearchItem): string => `${item.forumId}-${item.forumName}`)
       }
 
       ListItem() { Row().width('100%').height(92 + this.bottomSafeH) }
@@ -792,12 +711,12 @@ export struct SearchResultPage {
     .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
     .alignSelf(ItemAlign.Center)
     .layoutWeight(1)
-    .cachedCount(3)
+    .cachedCount(6)
     .scrollBar(BarState.Off)
-    .onDidScroll((): void => {
-      this.syncScrollOffset(this.forumScroller);
+    .onDidScroll((): void => { this.syncTopFog(TAB_FORUM); })
+    .onReachStart((): void => {
+      if (!this.scoped() && this.resultTab === TAB_FORUM && this.topFogVisible) { this.topFogVisible = false; }
     })
-    .onReachStart((): void => { this.scrollOffsetY = 0; })
   }
 
   /** 搜吧 tab 的失败视图：与帖子 tab 的 ErrorView 同构，重试只重发吧搜索 */
@@ -807,7 +726,7 @@ export struct SearchResultPage {
       fillRemaining: true, title: '搜索失败', message: this.vm.forumErrorText, actionLabel: '重试',
       onAction: (): void => { void this.vm.retryForums(); }
     })
-      .padding({ top: this.headerHeight })
+      .padding({ top: this.navHeaderHeight() })
       .layoutWeight(1)
   }
 
@@ -822,7 +741,6 @@ export struct SearchResultPage {
       statusBarHeight: this.statusBarH,
       secondaryHeight: 0,
       onClearScope: (): void => { this.clearScope(); },
-      onHeightChange: (height: number): void => { this.headerHeight = height; },
       onChange: (value: string): void => {
         this.input = value;
         SearchDraftState.text = value;
@@ -835,13 +753,13 @@ export struct SearchResultPage {
 
   @Builder
   UserListTab() {
-    List({ space: 12, scroller: this.userScroller }) {
+    List({ space: 0, scroller: this.userScroller }) {
       ListItem() {
-        Row().width('100%').height(this.listTopSpacerHeight(12))
+        Row().width('100%').height(this.listTopSpacerHeight(0))
       }
-      ListItem() {
-        Column() {
-          ForEach(this.vm.users.items, (item: UserSearchItem, index: number) => {
+      LazyForEach(this.userSource, (item: UserSearchItem, index: number) => {
+        ListItem() {
+          Column() {
             if (index > 0) {
               Divider()
                 .strokeWidth(0.5)
@@ -894,13 +812,18 @@ export struct SearchResultPage {
             .alignItems(VerticalAlign.Center)
             .id('search-user-row')
             .onClick((): void => { openUserByIdentity(item.uid, item.portrait, item.name, this.getUIContext()); })
-          }, (item: UserSearchItem) => item.key())
+          }
+          .width('100%')
+          .backgroundColor(AppTheme.CARD)
+          .borderRadius({
+            topLeft: index === 0 ? 16 : 0,
+            topRight: index === 0 ? 16 : 0,
+            bottomLeft: index === this.vm.users.items.length - 1 ? 16 : 0,
+            bottomRight: index === this.vm.users.items.length - 1 ? 16 : 0
+          })
+          .clip(true)
         }
-        .width('100%')
-        .borderRadius(16)
-        .clip(true)
-        .backgroundColor(AppTheme.CARD)
-      }
+      }, (item: UserSearchItem): string => item.key())
       ListItem() {
         ListFooter({
           loading: this.vm.users.loadingMore,
@@ -909,19 +832,20 @@ export struct SearchResultPage {
           onRetry: (): void => { void this.vm.users.loadMore(true); }
         })
       }
+      .margin({ top: 12 })
       .padding({ bottom: 92 + this.bottomSafeH })
     }
     .width('100%')
     .constraintSize({ maxWidth: containerReadingMaxWidth(this.effectiveContainerWidth()) })
     .alignSelf(ItemAlign.Center)
     .layoutWeight(1)
-    .cachedCount(3)
+    .cachedCount(6)
     .scrollBar(BarState.Off)
     .id('search-user-list')
-    .onDidScroll((): void => {
-      this.syncScrollOffset(this.userScroller);
+    .onDidScroll((): void => { this.syncTopFog(TAB_USER); })
+    .onReachStart((): void => {
+      if (!this.scoped() && this.resultTab === TAB_USER && this.topFogVisible) { this.topFogVisible = false; }
     })
-    .onReachStart((): void => { this.scrollOffsetY = 0; })
     .onReachEnd(() => { void this.vm.users.loadMore(); })
   }
 
@@ -936,12 +860,7 @@ export struct SearchResultPage {
               .height(26)
               .borderRadius(12)
               .backgroundColor(AppTheme.CARD)
-              .shadow({
-                radius: 4,
-                color: themeModeStore.isDark ? '#30000000' : '#1C000000',
-                offsetX: 0,
-                offsetY: 1
-              })
+              .shadow(CardSurfaceStyle.subtleShadow(true))
               .translate({ x: this.activePostFilterIndex() * this.filterSlotWidth(), y: 0 })
               .animation(motionConfig.responsiveParam())
               .hitTestBehavior(HitTestMode.None)
@@ -966,7 +885,7 @@ export struct SearchResultPage {
             }, (label: string, index: number) => `filter-${index}-${label}`)
           }
         }
-        .onAreaChange((_old: Area, area: Area): void => {
+        .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
           const w: number = Number(area.width);
           if (w > 0 && Math.abs(w - this.filterTrackWidth) > 0.5) {
             this.filterTrackWidth = w;
@@ -987,12 +906,7 @@ export struct SearchResultPage {
               .height(26)
               .borderRadius(12)
               .backgroundColor(AppTheme.CARD)
-              .shadow({
-                radius: 4,
-                color: themeModeStore.isDark ? '#30000000' : '#1C000000',
-                offsetX: 0,
-                offsetY: 1
-              })
+              .shadow(CardSurfaceStyle.subtleShadow(true))
               .translate({ x: this.vm.sortMode * this.sortSlotWidth(), y: 0 })
               .animation(motionConfig.responsiveParam())
               .hitTestBehavior(HitTestMode.None)
@@ -1014,7 +928,7 @@ export struct SearchResultPage {
             }, (label: string, index: number) => `sort-${index}-${label}`)
           }
         }
-        .onAreaChange((_old: Area, area: Area): void => {
+        .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
           const w: number = Number(area.width);
           if (w > 0 && Math.abs(w - this.sortTrackWidth) > 0.5) {
             this.sortTrackWidth = w;
@@ -1133,7 +1047,8 @@ export struct SearchResultPage {
             },
             onShare: (): void => {
               void this.cardActions.share(this.getUIContext().getHostContext() as common.UIAbilityContext,
-                item.tid, item.title).then((reason: string): void => {
+                item.tid, item.title, buildCardShareMeta(item.forumName, item.snippet, item.authorName, ''))
+                .then((reason: string): void => {
                   if (reason.length > 0) { this.getUIContext().getPromptAction().showToast({ message: reason }); }
                 });
             },
@@ -1164,10 +1079,10 @@ export struct SearchResultPage {
     .cachedCount(Math.max(3, this.postGridMetrics().columns * 3))
     .scrollBar(BarState.Off)
     .onAppear(() => { this.syncPostSections(); })
-    .onDidScroll((): void => {
-      this.syncScrollOffset(this.postScroller);
+    .onDidScroll((): void => { this.syncTopFog(TAB_POST); })
+    .onReachStart((): void => {
+      if ((this.scoped() || this.resultTab === TAB_POST) && this.topFogVisible) { this.topFogVisible = false; }
     })
-    .onReachStart((): void => { this.scrollOffsetY = 0; })
     .onScrollIndex((first: number, last: number) => {
       this.postAnchor.onScrollIndex(first);
       const prefetch: number = Math.max(12, this.postGridMetrics().columns * 6);
@@ -1190,7 +1105,7 @@ export struct SearchResultPage {
   @Builder
   StatusView(text: string) {
     PageState({ fillRemaining: true, message: text, loading: this.vm.loading || this.vm.forumLoading })
-      .padding({ top: this.headerHeight })
+      .padding({ top: this.navHeaderHeight() })
       .layoutWeight(1)
   }
 
@@ -1200,7 +1115,7 @@ export struct SearchResultPage {
       fillRemaining: true, title: '搜索失败', message: this.vm.errorText, actionLabel: '重试',
       onAction: (): void => { void this.reload(); }
     })
-      .padding({ top: this.headerHeight })
+      .padding({ top: this.navHeaderHeight() })
       .layoutWeight(1)
   }
 }

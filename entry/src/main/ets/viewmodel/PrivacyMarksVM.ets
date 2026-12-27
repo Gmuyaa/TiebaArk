@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { UserApi } from '../api/UserApi';
 import { authSession } from '../auth/AuthSession';
 import { PrivacyMarkField, PrivacyMarks, validPrivacyMark } from '../model/PrivacyMarks';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
@@ -18,7 +18,7 @@ export class PrivacyMarksVM {
   private epoch: number = 0;
   private disposed: boolean = false;
   private readValid: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private api: UserApi = new UserApi();
 
   async load(context: common.UIAbilityContext): Promise<void> {
     if (this.disposed || this.pending || (this.loading && this.account === accountWithPortrait())) { return; }

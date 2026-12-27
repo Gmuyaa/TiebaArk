@@ -92,13 +92,14 @@ export function colorLuminance(color: string): number {
 }
 
 /**
- * 由协议的吧主题色派生 Hero 底色渐变（`forum.theme_color.day.common_color`，不带 `#`）。
+ * 由协议的吧主题色派生 Hero 底色渐变（支持原始 6 位十六进制与已规范化的 `#RRGGBB`）。
  * 取不到/非法 → `hasThemeColor=false`，界面用兜底深蓝渐变；拿到则过亮主色先压暗，
  * 再给顶部/底部两档；底纹图（`pattern_image`）以 `FORUM_HERO_PATTERN_OPACITY` 叠在其上。
  */
 export function forumHeroPalette(rawCommonColor: string): ForumHeroPalette {
   const palette: ForumHeroPalette = new ForumHeroPalette();
-  const base: string = normalizeForumColor(rawCommonColor);
+  const hex: string = rawCommonColor.startsWith('#') ? rawCommonColor.slice(1) : rawCommonColor;
+  const base: string = normalizeForumColor(hex);
   if (base.length === 0) {
     return palette;
   }

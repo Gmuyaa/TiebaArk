@@ -3,13 +3,14 @@
 import { common } from '@kit.AbilityKit';
 import { ContainerReader, LengthMetrics, Size, UIUtils } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { authSession, AuthSession } from '../auth/AuthSession';
 import { HotTopicCardInfo } from '../model/HotTopicCard';
 import { HotTopicCardsVM } from '../viewmodel/HotTopicCardsVM';
 import { fetchHotTopicCardForPage } from '../viewmodel/PageFetch';
 import { motionEdgeEffect } from '../common/appearance/MotionPolicy';
 import { haptics } from '../common/appearance/Haptics';
-import { homeChannelHeight } from '../common/appearance/UiLayout';
+import { UiLayout, homeChannelHeight } from '../common/appearance/UiLayout';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
 import { fontSizeScaleOf } from '../common/appearance/FontSizeScale';
 import { imageLoadStore } from '../common/appearance/ImageLoadStore';
@@ -26,6 +27,11 @@ import { FeedAnchorGuard, threadReuseId } from '../model/FeedHeightEstimator';
 import { syncFeedWaterFlowSections } from '../components/FeedWaterFlowHelper';
 import { PageHeader } from '../components/PageHeader';
 import { GlassCircleButton } from '../components/GlassCircleButton';
+import { buildShareMoreMenu } from '../components/ShareMenuHelper';
+import {
+  buildHotTopicShareUrl, formatShareDescription, formatShareTitle
+} from '../model/SharePayload';
+import { ShareWebPageOptions, shareWebPage } from '../utils/SystemShare';
 import { PageState, ListFooter } from '../components/PageState';
 import { PullRefreshHeader, PULL_REFRESH_OFFSET } from '../components/RefreshSpinner';
 import { TopLabelItem } from '../components/TopLabelItem';
@@ -34,6 +40,7 @@ import { buildThreadCardMenu } from '../components/ThreadCardMenu';
 import { ImageViewer } from '../components/ImageViewer';
 import { closeImageTransition, imageLayerRetentionTransition } from '../components/ImageTransition';
 import { ThreadBrief } from '../model/ThreadList';
+import { ThreadBriefDataSource } from '../model/ThreadBriefDataSource';
 import { visibleThreads } from '../model/ThreadBlock';
 import { ContentPiece } from '../model/ThreadDetail';
 import { feedImageInfo } from '../model/HomeFeedPresentation';
@@ -43,8 +50,11 @@ import { NavigationService, HotTopicParams } from '../navigation/AppNavigation';
 import { openContentPiece } from '../navigation/ContentNavigation';
 import { openUserByIdentity } from '../navigation/UserNavigation';
 import { HotTopicDetailVM } from '../viewmodel/HotTopicDetailVM';
-import { ThreadCardActionsVM } from '../viewmodel/ThreadCardActionsVM';
+import { ThreadCardActionsVM, buildCardShareMeta } from '../viewmodel/ThreadCardActionsVM';
 import { AppTheme } from '../theme/Theme';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
+import { TopBarFogScrim, isTopFogTriggered } from '../components/TopBarBlurScrim';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 import { ThreadBlockStore, threadBlockStore } from '../utils/ThreadBlockStore';
 
@@ -63,10 +73,12 @@ export struct HotTopicPage {
   @Local viewerItems: ViewerImage[] = [];
   @Local viewerIndex: number = 0;
   private cardActions: ThreadCardActionsVM = new ThreadCardActionsVM();
+  private topicSharing: boolean = false;
   /** 续页复用旧对象；刷新产生的新对象即使同 tid 也重新绑定卡片内容。 */
   private cardKeys: WeakMap<ThreadBrief, string> = new WeakMap<ThreadBrief, string>();
   private nextCardKey: number = 0;
   private listScroller: ListScroller = new ListScroller();
+  @Local private topFogVisible: boolean = false;
   private alive: boolean = false;
   private refreshPending: boolean = false;
   @Local private containerSize: Size = { width: 0, height: 0 };
@@ -198,16 +210,95 @@ export struct HotTopicPage {
       fontScaleStore.pref, fontScaleStore.systemScale, fontScaleStore.customSize)));
   }
 
-  @Builder
-  HeaderActions() {
-    GlassCircleButton({ symbol: $r('sys.symbol.arrow_clockwise'), iconWeight: FontWeight.Regular,
-      accessibilityLabel: '刷新话题', onTap: (): void => { void this.refresh(); } })
-      .enabled(!this.vm.loading && !this.vm.loadingMore)
-      .opacity(this.vm.loading || this.vm.loadingMore ? 0.45 : 1)
+  private topicShareTitle(): string {
+    return formatShareTitle(this.topicTitle(), '贴吧热议话题');
+  }
+
+  private topicShareUrl(): string {
+    const id: number = this.routeParams?.topicId ?? 0;
+    return buildHotTopicShareUrl(id, this.topicTitle());
+  }
+
+  private topicShareDescription(): string {
+    const parts: string[] = [];
+    if (this.vm.data.description.trim().length > 0) {
+      parts.push(this.vm.data.description.trim());
+    }
+    if (this.vm.data.heat >= 0) {
+      parts.push(`热度 ${formatCount(this.vm.data.heat)}`);
+    }
+    if (this.vm.data.discussCount >= 0) {
+      parts.push(`${formatCount(this.vm.data.discussCount)} 讨论`);
+    }
+    return formatShareDescription(parts);
+  }
+
+  private async shareTopic(): Promise<void> {
+    if (this.topicSharing) { return; }
+    const url: string = this.topicShareUrl();
+    if (url.length === 0) {
+      this.showActionResult('话题链接暂不可用');
+      return;
+    }
+    this.topicSharing = true;
+    try {
+      const opts: ShareWebPageOptions = new ShareWebPageOptions();
+      opts.description = this.topicShareDescription();
+      opts.thumbnailUrl = this.vm.data.imageUrl;
+      await shareWebPage(this.hostContext(), this.topicShareTitle(), url, opts);
+    } catch (_) {
+      this.showActionResult('暂时无法打开系统分享，请稍后重试');
+    } finally {
+      this.topicSharing = false;
+    }
   }
 
   @Builder
-  PullHeader() { PullRefreshHeader({ active: this.refreshing || this.pullRefreshDragging }) }
+  HeaderActions() {
+    Row({ space: 8 }) {
+      GlassCircleButton({ symbol: $r('sys.symbol.arrow_clockwise'), iconWeight: FontWeight.Regular,
+        accessibilityLabel: '刷新话题', onTap: (): void => { void this.refresh(); } })
+        .enabled(!this.vm.loading && !this.vm.loadingMore)
+        .opacity(this.vm.loading || this.vm.loadingMore ? 0.45 : 1)
+      GlassCircleButton({ symbol: $r('sys.symbol.share'), iconSize: 21,
+        accessibilityLabel: '分享话题', onTap: (): void => { void this.shareTopic(); } })
+        .id('hot-topic-share-button')
+      GlassCircleButton({ symbol: $r('sys.symbol.more'), iconSize: 21,
+        accessibilityLabel: '更多操作', onTap: (): void => {} })
+        .id('hot-topic-more-button')
+        .bindMenu(buildShareMoreMenu(this.getUIContext(), this.topicShareTitle(),
+          this.topicShareUrl(), this.topicShareDescription()))
+    }
+    .alignItems(VerticalAlign.Center)
+    .clip(false)
+  }
+
+  private headerTotalHeight(): number {
+    return this.statusBarH + UiLayout.HEADER_HEIGHT;
+  }
+
+  private syncTopFog(): void {
+    const next: boolean = isTopFogTriggered(this.listScroller);
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
+
+  @Builder
+  private HdsTopBar() {
+    Column() {
+      PageHeader({ title: '热议话题', topInset: this.statusBarH, onBack: (): void => { NavigationService.back(); },
+        actions: (): void => { this.HeaderActions(); } })
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+    .clip(false)
+    .transition(TransitionEffect.IDENTITY)
+  }
+
+  @Builder
+  PullHeader() { PullRefreshHeader({ inset: this.headerTotalHeight(), active: this.refreshing || this.pullRefreshDragging }) }
 
   @Builder
   TopicIntro() {
@@ -238,7 +329,7 @@ export struct HotTopicPage {
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
       .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN,
-        top: 12, bottom: 8 })
+        top: this.headerTotalHeight() + 12, bottom: 8 })
   }
 
   @Builder
@@ -260,6 +351,7 @@ export struct HotTopicPage {
   }
 
   private topicSections: WaterFlowSections = UIUtils.makeObserved(new WaterFlowSections());
+  private topicSource: ThreadBriefDataSource = new ThreadBriefDataSource();
   private topicAnchor: FeedAnchorGuard = new FeedAnchorGuard();
   private lastTopicColumns: number = 1;
 
@@ -289,8 +381,9 @@ export struct HotTopicPage {
     });
   }
 
-  @Monitor('containerSize', 'vm.items', 'vm.error', 'vm.loading', 'refreshing', 'blocks.hidden', 'blocks.blockedForums', 'blocks.blockedUsers')
+  @Monitor('containerSize', 'vm.items', 'cards.revision', 'vm.error', 'vm.loading', 'refreshing', 'blocks.hidden', 'blocks.blockedForums', 'blocks.blockedUsers')
   onTopicLayoutOrDataChanged(): void {
+    this.topicSource.sync(this.visibleTopicThreads);
     const nextCols: number = this.feedGridMetrics().columns;
     const colsChanged: boolean = nextCols !== this.lastTopicColumns;
     this.lastTopicColumns = nextCols;
@@ -349,7 +442,9 @@ export struct HotTopicPage {
           .then((message: string): void => { this.showActionResult(message); });
       },
       onShare: (): void => {
-        void this.cardActions.share(this.hostContext(), item.tid, item.title)
+        const thumb: string = item.coverImage.length > 0 ? item.coverImage : (item.images.length > 0 ? item.images[0] : '');
+        void this.cardActions.share(this.hostContext(), item.tid, item.title,
+          buildCardShareMeta(item.sourceForum, item.summary, item.authorName, thumb))
           .then((message: string): void => { this.showActionResult(message); });
       },
       onOpenImage: (index: number): void => {
@@ -384,20 +479,17 @@ export struct HotTopicPage {
             .width('100%')
             .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
         }
-        Repeat<ThreadBrief>(this.visibleTopicThreads)
-          .each((ri: RepeatItem<ThreadBrief>) => {
-            FlowItem() { this.ThreadCard(ri.item) }
-              .width('100%')
-              .reuse({
-                reuseId: (): string => threadReuseId(
-                  this.feedGridMetrics().cardMode,
-                  this.threadImages(ri.item).length,
-                  ri.item.video !== undefined
-                )
-              })
-          })
-          .key((item: ThreadBrief): string => this.cardKey(item))
-          .virtualScroll({ totalCount: this.visibleTopicThreads.length })
+        LazyForEach(this.topicSource, (item: ThreadBrief) => {
+          FlowItem() { this.ThreadCard(item) }
+            .width('100%')
+            .reuse({
+              reuseId: (): string => threadReuseId(
+                this.feedGridMetrics().cardMode,
+                this.threadImages(item).length,
+                item.video !== undefined
+              )
+            })
+        }, (item: ThreadBrief): string => this.cardKey(item))
         if (this.vm.items.length === 0 && !this.vm.loading && this.vm.error.length === 0) {
           FlowItem() { PageState({ message: '这个话题暂时没有可展示的帖子' }) }
             .width('100%')
@@ -424,7 +516,12 @@ export struct HotTopicPage {
       }.width('100%').height('100%')
         .cachedCount(Math.max(3, this.feedGridMetrics().columns * 3))
         .edgeEffect(motionEdgeEffect()).scrollBar(BarState.Off)
-        .onAppear(() => { this.syncTopicSections(); })
+        .onDidScroll((): void => { this.syncTopFog(); })
+        .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
+        .onAppear(() => {
+          this.topicSource.sync(this.visibleTopicThreads);
+          this.syncTopicSections();
+        })
         .onScrollIndex((first: number, last: number): void => {
           this.topicAnchor.onScrollIndex(first);
           const prefetch: number = Math.max(12, this.feedGridMetrics().columns * 6);
@@ -454,30 +551,49 @@ export struct HotTopicPage {
         size: this.containerSize!!,
         widthBreakpoint: this.containerWidthBp!!
       }) {
-        Stack() {
+        Stack({ alignContent: Alignment.Top }) {
           Column() {
-            PageHeader({ title: '热议话题', onBack: (): void => { NavigationService.back(); },
-              actions: (): void => { this.HeaderActions(); } })
             if (!this.vm.loaded) {
               PageState({ fillRemaining: true, loading: this.vm.loading,
                 title: this.vm.error.length > 0 ? '话题加载失败' : '',
                 message: this.vm.error || '正在加载话题…', actionLabel: this.vm.error.length > 0 ? '重试' : '',
-                onAction: (): void => { void this.refresh(true); } }).layoutWeight(1)
+                onAction: (): void => { void this.refresh(true); } })
+                .padding({ top: this.headerTotalHeight() }).layoutWeight(1)
             } else {
               this.TopicList()
             }
-          }.width('100%').height('100%').padding({ top: this.statusBarH }).backgroundColor(AppTheme.BG)
+          }.width('100%').height('100%').backgroundColor(AppTheme.BG)
+
+          TopBarFogScrim({
+            visible: this.topFogVisible && this.viewerImages.length === 0,
+            coreHeight: this.headerTotalHeight(),
+            hdsPaired: true
+          })
+            .position({ x: 0, y: 0 })
+
           if (this.viewerImages.length > 0) {
             ImageViewer({ imageUrls: this.viewerImages, images: this.viewerItems, initialIndex: this.viewerIndex,
               onClose: (): void => { this.viewerImages = []; this.viewerItems = []; } })
               .zIndex(100).transition(imageLayerRetentionTransition())
           }
         }.width('100%').height('100%')
+        .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
       }
       .breakpointConfig({ width: FEED_CONTAINER_BREAKPOINTS })
       .width('100%')
       .height('100%')
-    }.hideTitleBar(true)
+    }
+    .titleBar({
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
+      content: { stackBuilder: (): void => { this.HdsTopBar(); } }
+    })
+    .hideBackButton(true)
+    .hideTitleBar(this.viewerImages.length > 0)
+    .bindToScrollable([this.listScroller])
+      .systemBarStyle(
+        { statusBarContentColor: AppTheme.statusBarColor(this.viewerImages.length > 0 || themeModeStore.isDark) },
+        { statusBarContentColor: AppTheme.statusBarColor(this.viewerImages.length > 0 || themeModeStore.isDark) }
+      )
       .onBackPressed((): boolean => {
         if (this.viewerImages.length === 0) { return false; }
         closeImageTransition(this.getUIContext(), (): void => { this.viewerImages = []; });

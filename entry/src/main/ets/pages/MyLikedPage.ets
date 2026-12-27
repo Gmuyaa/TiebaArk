@@ -1,18 +1,19 @@
 import { common } from '@kit.AbilityKit';
 import { curves, router } from '@kit.ArkUI';
 import { HdsNavDestination } from '@kit.UIDesignKit';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
 import { haptics } from '../common/appearance/Haptics';
 import { motionConfig, motionEdgeEffect, motionSwiperCurve } from '../common/appearance/MotionPolicy';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
 import { UiLayout } from '../common/appearance/UiLayout';
 import { visualThemeStore } from '../common/appearance/VisualThemeStore';
-import { MaterialSlot } from '../common/material/MaterialConfig';
-import { materialManager } from '../common/material/MaterialManager';
 import { FeedListCardShell } from '../components/FeedListCardShell';
-import { MaterialMotionLayer } from '../components/MaterialMotionLayer';
-import { MaterialTabs } from '../components/MaterialTabs';
+import { FloatingSegmentCapsule } from '../components/FloatingSegmentCapsule';
 import { PageHeader } from '../components/PageHeader';
+import { TOP_BAR_FOG_SCROLL_THRESHOLD_VP, TopBarFogScrim } from '../components/TopBarBlurScrim';
 import { ListFooter, PageState } from '../components/PageState';
 import { PostContentInline } from '../components/PostContentInline';
 import { PostLikeButton } from '../components/PostLikeButton';
@@ -24,12 +25,12 @@ import { ContentPiece } from '../model/ThreadDetail';
 import { NavigationService } from '../navigation/AppNavigation';
 import { AppTheme } from '../theme/Theme';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
+import { pxSourceSize } from '../utils/ImageDecodeSize';
 import { MyLikedTabState, MyLikedViewModel } from '../viewmodel/MyLikedViewModel';
+import { ThreadCardActionsVM, buildCardShareMeta } from '../viewmodel/ThreadCardActionsVM';
 
 const CAPSULE_WIDTH_VP: number = 228;
 const CAPSULE_HEIGHT_VP: number = 46;
-const CAPSULE_INSET_VP: number = 4;
-const CAPSULE_ITEM_WIDTH_VP: number = (CAPSULE_WIDTH_VP - CAPSULE_INSET_VP * 2) / 3;
 const CAPSULE_LABELS: string[] = ['全部', '主贴', '回贴'];
 const BOTTOM_SAFE_FALLBACK_VP: number = 20;
 
@@ -45,8 +46,10 @@ export struct MyLikedPage {
   @Local private bottomSafeH: number = BOTTOM_SAFE_FALLBACK_VP;
   @Local private pullDragging: boolean = false;
   @Local private capsuleProgress: number = LIKED_TAB_ALL;
-  @Local private capsulePressed: boolean = false;
   @Local private swiperWidthVp: number = 360;
+  @Local private topFogVisible: boolean = false;
+  private tabScrollY: number[] = [0, 0, 0];
+  private cardActions: ThreadCardActionsVM = new ThreadCardActionsVM();
   private pageStack: NavPathStack = new NavPathStack();
   private swiperController: SwiperController = new SwiperController();
 
@@ -73,22 +76,6 @@ export struct MyLikedPage {
 
   private isCardMode(): boolean {
     return !visualThemeStore.isPaper && !feedCardStyleStore.isFullBleed;
-  }
-
-  private quoteBgColor(): ResourceColor {
-    return themeModeStore.isDark ? '#1E2128' : '#F4F5F7';
-  }
-
-  private capsuleBgColor(): ResourceColor {
-    return themeModeStore.isDark ? '#CC1C1E24' : '#D9FFFFFF';
-  }
-
-  private capsuleBorderColor(): ResourceColor {
-    return themeModeStore.isDark ? '#28FFFFFF' : '#1A000000';
-  }
-
-  private capsuleThumbColor(): ResourceColor {
-    return themeModeStore.isDark ? '#33FFFFFF' : '#14000000';
   }
 
   private showToast(message: string): void {
@@ -129,10 +116,35 @@ export struct MyLikedPage {
     return this.statusBarH + UiLayout.HEADER_HEIGHT;
   }
 
+  private updateTabFog(tab: number, deltaY: number): void {
+    if (!Number.isFinite(deltaY) || tab < 0 || tab >= this.tabScrollY.length) { return; }
+    this.tabScrollY[tab] = Math.max(0, this.tabScrollY[tab] + deltaY);
+    if (tab === this.vm.activeTab) {
+      this.syncTabFog(tab);
+    }
+  }
+
+  private resetTabFog(tab: number): void {
+    if (tab < 0 || tab >= this.tabScrollY.length) { return; }
+    this.tabScrollY[tab] = 0;
+    if (tab === this.vm.activeTab && this.topFogVisible) {
+      this.topFogVisible = false;
+    }
+  }
+
+  private syncTabFog(tab: number): void {
+    const next: boolean = tab >= 0 && tab < this.tabScrollY.length &&
+      this.tabScrollY[tab] > TOP_BAR_FOG_SCROLL_THRESHOLD_VP;
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
+
   private handleCapsuleTap(tab: number): void {
     haptics.tapLight();
     if (tab === this.vm.activeTab) {
       this.vm.tabState(tab).scroller.scrollEdge(Edge.Top);
+      this.resetTabFog(tab);
       return;
     }
     void this.vm.ensureTabLoaded(tab);
@@ -140,6 +152,7 @@ export struct MyLikedPage {
     if (motionConfig.isOff) {
       this.vm.selectTab(tab);
       this.capsuleProgress = tab;
+      this.syncTabFog(tab);
     }
   }
 
@@ -153,6 +166,8 @@ export struct MyLikedPage {
             .height(20)
             .borderRadius(10)
             .objectFit(ImageFit.Cover)
+            .sourceSize(pxSourceSize(20, 20))
+            .autoResize(true)
             .backgroundColor(AppTheme.SURFACE_MUTED)
         } else {
           Stack({ alignContent: Alignment.Center }) {
@@ -218,7 +233,8 @@ export struct MyLikedPage {
     .padding(10)
     .margin({ top: 10, bottom: 10 })
     .borderRadius(10)
-    .backgroundColor(this.quoteBgColor())
+    .backgroundColor(CardSurfaceStyle.quoteSurfaceBg())
+    .border(CardSurfaceStyle.subReplyBorder())
     .alignItems(HorizontalAlign.Start)
     .onClick((): void => {
       const pid: number = parsePositiveId(reply.id);
@@ -270,6 +286,8 @@ export struct MyLikedPage {
               .height(72)
               .borderRadius(8)
               .objectFit(ImageFit.Cover)
+              .sourceSize(pxSourceSize(88, 72))
+              .autoResize(true)
               .backgroundColor(AppTheme.SURFACE_MUTED)
 
             if (item.images.length > 1) {
@@ -305,6 +323,8 @@ export struct MyLikedPage {
               .height(18)
               .borderRadius(5)
               .objectFit(ImageFit.Cover)
+              .sourceSize(pxSourceSize(18, 18))
+              .autoResize(true)
               .backgroundColor(AppTheme.SURFACE_MUTED)
           } else {
             Stack({ alignContent: Alignment.Center }) {
@@ -345,6 +365,17 @@ export struct MyLikedPage {
               .fontColor(AppTheme.TEXT_MUTED)
           }
           .alignItems(VerticalAlign.Center)
+          .padding({ left: 4, right: 4, top: 4, bottom: 4 })
+          .accessibilityGroup(true)
+          .accessibilityText(item.shareNum > 0 ? `分享 ${item.shareNum}` : '分享')
+          .onClick((): void => {
+            const tid: number = parsePositiveId(item.tid);
+            const thumb: string = item.coverImage.length > 0 ? item.coverImage
+              : (item.images.length > 0 ? item.images[0] : '');
+            void this.cardActions.share(this.hostContext(), tid, item.title,
+              buildCardShareMeta(item.forumName, item.summary, '', thumb))
+              .then((msg: string): void => { this.showToast(msg); });
+          })
 
           Row({ space: 4 }) {
             SymbolGlyph($r('sys.symbol.message'))
@@ -480,7 +511,7 @@ export struct MyLikedPage {
           .scrollBar(BarState.Off)
         } else {
           List({ space: this.isCardMode() ? 12 : 0, scroller: state.scroller }) {
-            ForEach(state.items, (item: MyLikedThread) => {
+            LazyForEach(state.dataSource, (item: MyLikedThread) => {
               ListItem() {
                 FeedListCardShell({
                   onTap: (): void => {
@@ -518,6 +549,12 @@ export struct MyLikedPage {
               void this.vm.loadMoreTab(state.tab);
             }
           })
+          .onDidScroll((scrollOffset: number): void => {
+            this.updateTabFog(state.tab, scrollOffset);
+          })
+          .onReachStart((): void => {
+            this.resetTabFog(state.tab);
+          })
           .onReachEnd((): void => {
             void this.vm.loadMoreTab(state.tab);
           })
@@ -537,112 +574,28 @@ export struct MyLikedPage {
   }
 
   @Builder
-  RefreshHeaderBuilder(state: MyLikedTabState) {
-    PullRefreshHeader({
-      active: state.isRefreshing || this.pullDragging
-    })
-  }
-
-  @Builder
-  CapsuleInnerContent() {
-    Stack({ alignContent: Alignment.Start }) {
-      // 滑动选中高亮滑块
-      Row()
-        .width(CAPSULE_ITEM_WIDTH_VP)
-        .height(CAPSULE_HEIGHT_VP - CAPSULE_INSET_VP * 2)
-        .borderRadius((CAPSULE_HEIGHT_VP - CAPSULE_INSET_VP * 2) / 2)
-        .backgroundColor(this.capsuleThumbColor())
-        .translate({ x: this.capsuleProgress * CAPSULE_ITEM_WIDTH_VP })
-
-      // 三等分段按钮
-      Row() {
-        ForEach(CAPSULE_LABELS, (label: string, index: number) => {
-          Row() {
-            Text(label)
-              .fontSize(14)
-              .fontWeight(this.vm.activeTab === index ? FontWeight.Bold : FontWeight.Medium)
-              .fontColor(this.vm.activeTab === index ? AppTheme.ACCENT : AppTheme.TEXT_MAIN)
-              .maxLines(1)
-          }
-          .width(CAPSULE_ITEM_WIDTH_VP)
-          .height(CAPSULE_HEIGHT_VP - CAPSULE_INSET_VP * 2)
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .borderRadius((CAPSULE_HEIGHT_VP - CAPSULE_INSET_VP * 2) / 2)
-          .onClick((): void => {
-            this.handleCapsuleTap(index);
-          })
-        }, (label: string, index: number): string => `${index}:${label}`)
-      }
-      .width(CAPSULE_WIDTH_VP - CAPSULE_INSET_VP * 2)
-      .height(CAPSULE_HEIGHT_VP - CAPSULE_INSET_VP * 2)
-    }
-    .width(CAPSULE_WIDTH_VP)
-    .height(CAPSULE_HEIGHT_VP)
-    .padding(CAPSULE_INSET_VP)
-    .borderRadius(CAPSULE_HEIGHT_VP / 2)
-  }
-
-  @Builder
-  CapsuleMaterialBar() {
-    if (materialManager.useArkUI) {
-      Row() {
-        this.CapsuleInnerContent()
-      }
-      .width(CAPSULE_WIDTH_VP)
-      .height(CAPSULE_HEIGHT_VP)
-      .borderRadius(CAPSULE_HEIGHT_VP / 2)
-      .backgroundColor(Color.Transparent)
-      .systemMaterial(materialManager.officialOf(MaterialSlot.BOTTOM_BAR, true, false))
-    } else {
-      Row() {
-        this.CapsuleInnerContent()
-      }
-      .width(CAPSULE_WIDTH_VP)
-      .height(CAPSULE_HEIGHT_VP)
-      .borderRadius(CAPSULE_HEIGHT_VP / 2)
-      .backgroundColor(this.capsuleBgColor())
-      .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR)
-      .border({ width: 0.75, color: this.capsuleBorderColor() })
-    }
-  }
-
-  @Builder
-  FloatingFilterCapsule() {
-    Stack() {
-      MaterialTabs({
-        slot: MaterialSlot.BOTTOM_BAR,
-        barHeight: CAPSULE_HEIGHT_VP,
-        barWidth: CAPSULE_WIDTH_VP,
-        componentMaterial: true,
-        applyShadow: true,
-        barContent: (): void => {
-          this.CapsuleMaterialBar();
+  private HdsTopBar() {
+    Column() {
+      PageHeader({
+        title: '我的点赞',
+        topInset: this.statusBarH,
+        onBack: (): void => {
+          this.pageStack.pop();
         }
       })
-        .width(CAPSULE_WIDTH_VP)
-        .height(CAPSULE_HEIGHT_VP)
-        .borderRadius(CAPSULE_HEIGHT_VP / 2)
-
-      if (!materialManager.useArkUI) {
-        MaterialMotionLayer({
-          radius: CAPSULE_HEIGHT_VP / 2,
-          pressed: this.capsulePressed
-        })
-          .width(CAPSULE_WIDTH_VP)
-          .height(CAPSULE_HEIGHT_VP)
-      }
     }
-    .width(CAPSULE_WIDTH_VP)
-    .height(CAPSULE_HEIGHT_VP)
-    .borderRadius(CAPSULE_HEIGHT_VP / 2)
-    .margin({ bottom: this.bottomSafeH + 14 })
-    .onTouch((event: TouchEvent): void => {
-      if (event.type === TouchType.Down) {
-        this.capsulePressed = true;
-      } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-        this.capsulePressed = false;
-      }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+    .clip(false)
+    .transition(TransitionEffect.IDENTITY)
+  }
+
+  @Builder
+  RefreshHeaderBuilder(state: MyLikedTabState) {
+    PullRefreshHeader({
+      inset: this.headerTotalHeight(),
+      active: state.isRefreshing || this.pullDragging
     })
   }
 
@@ -676,7 +629,7 @@ export struct MyLikedPage {
         .loop(false)
         .cachedCount(2)
         .curve(motionSwiperCurve())
-        .onAreaChange((_old: Area, area: Area): void => {
+        .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
           const width: number = Number(area.width);
           if (width > 0) {
             this.swiperWidthVp = width;
@@ -705,21 +658,27 @@ export struct MyLikedPage {
         .onChange((index: number): void => {
           this.vm.selectTab(index);
           this.capsuleProgress = index;
+          this.syncTabFog(index);
         })
 
-        // 顶层：透明无底色顶栏，悬浮在列表上方
-        PageHeader({
-          title: '我的点赞',
-          onBack: (): void => {
-            this.pageStack.pop();
-          }
+        TopBarFogScrim({
+          visible: this.topFogVisible,
+          coreHeight: this.headerTotalHeight(),
+          hdsPaired: true
         })
-          .padding({ top: this.statusBarH })
-          .backgroundColor(Color.Transparent)
+          .position({ x: 0, y: 0 })
 
         // 底部悬浮三段筛选胶囊
         Column() {
-          this.FloatingFilterCapsule()
+          FloatingSegmentCapsule({
+            labels: CAPSULE_LABELS,
+            activeIndex: this.vm.activeTab,
+            progress: this.capsuleProgress,
+            capsuleWidth: CAPSULE_WIDTH_VP,
+            capsuleHeight: CAPSULE_HEIGHT_VP,
+            bottomMargin: this.bottomSafeH + 14,
+            onSelect: (index: number): void => { this.handleCapsuleTap(index); }
+          })
         }
         .width('100%')
         .height('100%')
@@ -730,8 +689,23 @@ export struct MyLikedPage {
       .width('100%')
       .height('100%')
       .backgroundColor(AppTheme.BG)
+      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     }
-    .hideTitleBar(true)
+    .titleBar({
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
+      content: { stackBuilder: (): void => { this.HdsTopBar(); } }
+    })
+    .hideBackButton(true)
+    .hideTitleBar(false)
+    .bindToScrollable([
+      this.vm.tabs[LIKED_TAB_ALL].scroller,
+      this.vm.tabs[LIKED_TAB_THREAD].scroller,
+      this.vm.tabs[LIKED_TAB_REPLY].scroller
+    ])
+    .systemBarStyle(
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) }
+    )
     .backgroundColor(AppTheme.BG)
     .onReady((ctx: NavDestinationContext): void => {
       this.pageStack = ctx.pathStack;

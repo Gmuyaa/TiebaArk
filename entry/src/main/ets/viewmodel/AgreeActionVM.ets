@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { AgreeResponse, TiebaApi } from '../api/TiebaApi';
+import { AgreeResponse, ThreadApi } from '../api/ThreadApi';
 import { authSession } from '../auth/AuthSession';
 import { isAgreeSupported, resolveAgreeCount, resolveAgreeLiked, unsupportedAgreeTip } from '../model/ThreadDetail';
 import { AgreeObjType, TiebaDevice, TiebaSession } from '../net/TiebaParams';
@@ -41,7 +41,7 @@ class AgreeWriteState {
 
 /** 串行发送同一目标的最后点击意图；opAgree 成功后保留本地点赞态，仅在失败或超时时回滚。 */
 export class AgreeActionVM {
-  private api: TiebaApi = new TiebaApi();
+  private api: ThreadApi = new ThreadApi();
   private writes: Map<string, AgreeWriteState> = new Map();
 
   async toggle(context: common.UIAbilityContext, target: AgreeTarget, state: AgreeState,

@@ -1,6 +1,7 @@
 import { AppTheme } from '../theme/Theme';
 import { motionConfig, motionLikeBounceEffect } from '../common/appearance/MotionPolicy';
 import { haptics } from '../common/appearance/Haptics';
+import { formatCount } from '../model/UserProfile';
 
 /**
  * 列表卡片与帖子详情页共用的点赞按钮组件。
@@ -18,13 +19,22 @@ export struct PostLikeButton {
   @Param itemGap: number = 4;
   @Param iconSize: number = 15;
   @Param textSize: number = 12;
+  @Param textWeight: FontWeight = FontWeight.Normal;
+  @Param maxFontScale: number = 0;
   @Param textLineHeight: string = '';
   /** 计数 <= 0 时的占位文案（例如底栏显示“点赞”）；为空时按数字显示（<0 显示 —）。 */
   @Param zeroText: string = '';
+  /** 是否将 >= 10000 的计数折成“x.x万”，防止列表操作栏被热门大数撑挤。 */
+  @Param compactCount: boolean = false;
   @Param activeIconColor: ResourceColor = AppTheme.EMPHASIS;
   @Param inactiveIconColor: ResourceColor = AppTheme.TEXT_MUTED;
   @Param activeTextColor: ResourceColor = AppTheme.EMPHASIS;
   @Param inactiveTextColor: ResourceColor = AppTheme.TEXT_MUTED;
+  @Param activeBackground: ResourceColor = Color.Transparent;
+  @Param inactiveBackground: ResourceColor = Color.Transparent;
+  @Param buttonRadius: number = 0;
+  @Param horizontalAlign: FlexAlign = FlexAlign.Start;
+  @Param expandResponseRegion: Rectangle | Array<Rectangle> | undefined = undefined;
   @Param controlId: string = '';
   @Param minTapWidth: number = 0;
   @Param minTapHeight: number = 0;
@@ -42,7 +52,10 @@ export struct PostLikeButton {
     if (this.zeroText.length > 0 && this.count <= 0) {
       return this.zeroText;
     }
-    return this.count < 0 ? '—' : `${this.count}`;
+    if (this.count < 0) {
+      return '—';
+    }
+    return this.compactCount ? formatCount(this.count) : `${this.count}`;
   }
 
   private accessibilityLabel(): string {
@@ -73,13 +86,19 @@ export struct PostLikeButton {
     if (this.textLineHeight.length > 0) {
       Text(this.displayText())
         .fontSize(this.textSize)
+        .fontWeight(this.textWeight)
+        .maxFontScale(this.maxFontScale > 0 ? this.maxFontScale : 3.2)
         .lineHeight(this.textLineHeight)
+        .maxLines(1)
         .fontFeature('"tnum" 1')
         .fontColor(this.liked ? this.activeTextColor : this.inactiveTextColor)
         .contentTransition(motionConfig.numericTransition(this.displayText()))
     } else {
       Text(this.displayText())
         .fontSize(this.textSize)
+        .fontWeight(this.textWeight)
+        .maxFontScale(this.maxFontScale > 0 ? this.maxFontScale : 3.2)
+        .maxLines(1)
         .fontFeature('"tnum" 1')
         .fontColor(this.liked ? this.activeTextColor : this.inactiveTextColor)
         .contentTransition(motionConfig.numericTransition(this.displayText()))
@@ -110,7 +129,11 @@ export struct PostLikeButton {
       }
       .constraintSize({ minWidth: this.minTapWidth, minHeight: this.minTapHeight })
       .padding(this.buttonPadding)
-      .justifyContent(FlexAlign.Start)
+      .borderRadius(this.buttonRadius)
+      .backgroundColor(this.liked ? this.activeBackground : this.inactiveBackground)
+      .justifyContent(this.horizontalAlign)
+      .alignItems(VerticalAlign.Center)
+      .responseRegion(this.expandResponseRegion ?? { x: 0, y: 0, width: '100%', height: '100%' })
       .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
       .accessibilityGroup(true)
       .accessibilityText(this.accessibilityLabel())

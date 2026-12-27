@@ -16,6 +16,7 @@ import {
   ALL_THREAD_DETAIL_STYLES, ThreadDetailStyle, threadDetailStyleLabel
 } from '../common/appearance/ThreadDetailStyle';
 import { threadDetailStyleStore } from '../common/appearance/ThreadDetailStyleStore';
+import { threadBadgeStore } from '../common/appearance/ThreadBadgeStore';
 import { forumLevelStore } from '../common/appearance/ForumLevelStore';
 import { forumDefaultTabStore } from '../common/appearance/ForumDefaultTabStore';
 import { ForumDefaultTab, forumDefaultTabLabel } from '../model/ForumDefaultTab';
@@ -45,7 +46,14 @@ import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 import { materialAdapter } from '../common/material/MaterialAdapter';
 import { materialManager } from '../common/material/MaterialManager';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
-import { ForumLinearBlurParams, resolveLinearTopBarBlur } from '../common/appearance/TopBarBlurStyleBuilder';
+import {
+  ForumLinearBlurParams,
+  linearBlurOptionsArg,
+  linearBlurRadiusArg,
+  resolveLinearTopBarBlur
+} from '../common/appearance/TopBarBlurStyleBuilder';
+import { BottomScrimSurface } from '../components/BottomFadeScrim';
+import { TopBarBlurScrim } from '../components/TopBarBlurScrim';
 import { topBarBlurSummary } from '../model/TopBarBlur';
 import { TopBarBlurPane } from '../components/TopBarBlurPane';
 import { ImmersiveMaterialPane } from '../components/ImmersiveMaterialPane';
@@ -60,7 +68,6 @@ import { OfficialMessagesPane } from '../components/OfficialMessagesPane';
 import { TailsPane } from '../components/TailsPane';
 import { ForbiddenForumsPane } from '../components/ForbiddenForumsPane';
 import { BlacklistPane } from '../components/BlacklistPane';
-import { BlockManagePane } from '../components/BlockManagePane';
 import { ImageWatermarkPane } from '../components/ImageWatermarkPane';
 import { PrivacyMarksPane } from '../components/PrivacyMarksPane';
 import { AccountTiebaStatusPane } from '../components/AccountTiebaStatusPane';
@@ -334,6 +341,9 @@ struct SettingsPage {
       homeFollowTabVisible: homeFollowTabStore.visible,
       forumRefreshVisible: this.smartReach.forumRefreshVisible,
       followRecentVisible: followLayoutStore.showRecentForums,
+      threadPersonalLevelVisible: threadBadgeStore.showPersonalLevel,
+      threadForumLevelVisible: threadBadgeStore.showForumLevel,
+      threadBawuBadgeVisible: threadBadgeStore.showBawuBadge,
       forumSortSmartReach: this.smartReach.forumSortEnabled,
       forumTitlePillEnabled: this.smartReach.forumTitlePillEnabled,
       motionEnabled: !motionStore.isOff(),
@@ -458,13 +468,20 @@ struct SettingsPage {
 
   private updateNavGlass(): void {
     const offset: number = Math.max(0, this.scroller.currentOffset().yOffset);
-    this.scrollOffsetY = offset;
+    const nextBlurY: number | undefined = topBarBlurStore.quantizeScrollY(offset);
+    if (nextBlurY !== undefined && this.scrollOffsetY !== nextBlurY) {
+      this.scrollOffsetY = nextBlurY;
+    }
     const span: number = SettingsLayout.NAV_GLASS_FULL - SettingsLayout.NAV_GLASS_START;
     const ratio: number = span > 0 ? (offset - SettingsLayout.NAV_GLASS_START) / span : 0;
-    this.navGlass = Math.max(0, Math.min(1, ratio));
+    const nextGlass: number = Math.max(0, Math.min(1, ratio));
+    if (Math.abs(nextGlass - this.navGlass) > 0.001) {
+      this.navGlass = nextGlass;
+    }
   }
 
-  private topBarBlur(): ForumLinearBlurParams {
+  @Computed
+  get activeTopBarBlur(): ForumLinearBlurParams {
     return resolveLinearTopBarBlur(
       topBarBlurStore.snapshot(),
       true,
@@ -473,14 +490,6 @@ struct SettingsPage {
       SettingsLayout.NAV_CONTENT_H,
       Math.max(400, this.viewportHeight)
     );
-  }
-
-  private topBarBlurRadius(): number {
-    return this.topBarBlur().radius;
-  }
-
-  private topBarBlurStops(): FractionStop[] {
-    return this.topBarBlur().stops;
   }
 
   private goBack(): void {
@@ -904,6 +913,18 @@ struct SettingsPage {
       void followLayoutStore.setShowRecentForums(checked, context);
       return;
     }
+    if (entry.action === 'thread_personal_level_visible') {
+      void threadBadgeStore.setShowPersonalLevel(checked, context);
+      return;
+    }
+    if (entry.action === 'thread_forum_level_visible') {
+      void threadBadgeStore.setShowForumLevel(checked, context);
+      return;
+    }
+    if (entry.action === 'thread_bawu_badge_visible') {
+      void threadBadgeStore.setShowBawuBadge(checked, context);
+      return;
+    }
     if (entry.action === 'forum_sort_smart_reach') {
       this.smartReach.setForumSortEnabled(checked, context)
         .catch((error: Error): void => { this.getUIContext().getPromptAction().showToast({ message: error.message }); });
@@ -1192,10 +1213,16 @@ struct SettingsPage {
       }
       .width('100%')
       .height('100%')
-      .linearGradientBlur(this.topBarBlurRadius(), {
-        fractionStops: this.topBarBlurStops(),
-        direction: GradientDirection.Bottom
+      .linearGradientBlur(
+        linearBlurRadiusArg(this.activeTopBarBlur.radius),
+        linearBlurOptionsArg(this.activeTopBarBlur.radius, this.activeTopBarBlur.stops)
+      )
+
+      TopBarBlurScrim({
+        blurParams: this.activeTopBarBlur,
+        surfaceMode: BottomScrimSurface.PAGE
       })
+        .position({ x: 0, y: 0 })
 
       this.TitleBar()
 
@@ -1334,7 +1361,7 @@ struct SettingsPage {
     .height('100%')
     .backgroundColor(AppTheme.BG)
     .animation(motionConfig.fadeParam(200, 100))
-    .onAreaChange((_old: Area, area: Area): void => {
+    .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
       const h: number = Number(area.height);
       if (h > 0) { this.viewportHeight = h; }
     })
@@ -1358,45 +1385,45 @@ struct SettingsPage {
   private homeIconOf(key: string): Resource | undefined {
     switch (key) {
       case 'appearance': return $r('sys.symbol.paintpalette_fill');
-      case 'navigation_layout': return $r('sys.symbol.square_grid_2x2');
-      case 'browsing': return $r('sys.symbol.picture');
+      case 'navigation_layout': return $r('sys.symbol.square_fill_grid_2x2');
+      case 'browsing': return $r('sys.symbol.picture_fill');
       case 'motion': return $r('sys.symbol.wand_and_stars_fill');
       case 'general': return $r('sys.symbol.gearshape_fill');
-      case 'permissions': return $r('sys.symbol.checkmark_shield');
+      case 'permissions': return $r('sys.symbol.checkmark_shield_fill');
       case 'cache_clean': return $r('sys.symbol.trash_fill');
       case 'feedback': return $r('sys.symbol.paperplane_right_fill');
-      case 'about': return $r('sys.symbol.info_circle');
+      case 'about': return $r('sys.symbol.info_circle_fill');
       default: return undefined;
     }
   }
 
-  private homeBadgeStart(key: string): string {
-    switch (key) {
-      case 'appearance': return '#6D7BF5';
-      case 'navigation_layout': return '#4B9BF5';
-      case 'browsing': return '#3AB8B4';
-      case 'motion': return '#F29D4B';
-      case 'general': return '#6E7F9B';
-      case 'permissions': return '#4CB97F';
-      case 'cache_clean': return '#7E8FA6';
-      case 'feedback': return '#57A8E8';
-      case 'about': return '#8C929E';
-      default: return '#7E8FA6';
+  private homeIconColor(key: string): ResourceColor {
+    const dark: boolean = themeModeStore.isDark;
+    if (visualThemeStore.isPaper) {
+      switch (key) {
+        case 'appearance': return dark ? '#69A9A3' : '#356E6D';
+        case 'navigation_layout': return dark ? '#6DA1C4' : '#3A6F94';
+        case 'browsing': return dark ? '#5BA89B' : '#2E7D6F';
+        case 'motion': return dark ? '#D6A05A' : '#B57A35';
+        case 'general': return dark ? '#9B9283' : '#6B6559';
+        case 'permissions': return dark ? '#69A884' : '#3F7D5B';
+        case 'cache_clean': return dark ? '#A3998B' : '#766D60';
+        case 'feedback': return dark ? '#78A5B8' : '#4A798E';
+        case 'about': return dark ? '#ABA091' : '#82786B';
+        default: return AppTheme.ICON;
+      }
     }
-  }
-
-  private homeBadgeEnd(key: string): string {
     switch (key) {
-      case 'appearance': return '#5360E0';
-      case 'navigation_layout': return '#2F7CE0';
-      case 'browsing': return '#269B97';
-      case 'motion': return '#DD822E';
-      case 'general': return '#556682';
-      case 'permissions': return '#349D66';
-      case 'cache_clean': return '#63748C';
-      case 'feedback': return '#3B8CD0';
-      case 'about': return '#707682';
-      default: return '#63748C';
+      case 'appearance': return dark ? '#7E8BFF' : '#5B6AF0';
+      case 'navigation_layout': return dark ? '#5BA4FF' : '#2E86F5';
+      case 'browsing': return dark ? '#46C9C4' : '#1CA8A3';
+      case 'motion': return dark ? '#F7A857' : '#EA8A2F';
+      case 'general': return dark ? '#889BB8' : '#5C6F8C';
+      case 'permissions': return dark ? '#52C788' : '#2EA868';
+      case 'cache_clean': return dark ? '#94A3B8' : '#64748B';
+      case 'feedback': return dark ? '#65B4FA' : '#3A95E5';
+      case 'about': return dark ? '#9CA3AF' : '#78808C';
+      default: return AppTheme.ICON;
     }
   }
 
@@ -1504,8 +1531,7 @@ struct SettingsPage {
         label: entry.label,
         summary: entry.value,
         icon: this.homeIconOf(entry.key),
-        badgeStart: this.homeBadgeStart(entry.key),
-        badgeEnd: this.homeBadgeEnd(entry.key),
+        iconColor: this.homeIconColor(entry.key),
         showDivider: index < entries.length - 1,
         onTap: (): void => {
           this.onEntry(entry);
@@ -1576,6 +1602,8 @@ struct SettingsPage {
         (context: common.UIAbilityContext): void => { void homeNavigationHideStore.retrySave(context); });
       this.SaveErrorLine(followLayoutStore.saveError, '重试保存',
         (context: common.UIAbilityContext): void => { void followLayoutStore.retrySave(context); });
+      this.SaveErrorLine(threadBadgeStore.saveError, '重试保存',
+        (context: common.UIAbilityContext): void => { void threadBadgeStore.retrySave(context); });
     } else if (this.pane === SettingsPane.BROWSING) {
       this.SaveErrorLine(imageLoadStore.saveError, '重试保存',
         (context: common.UIAbilityContext): void => { void imageLoadStore.retrySave(context); });
@@ -1615,8 +1643,6 @@ struct SettingsPage {
       OfficialMessagesPane()
     } else if (this.pane === SettingsPane.TAILS) {
       TailsPane()
-    } else if (this.pane === SettingsPane.HIDDEN_THREADS) {
-      BlockManagePane({ hiddenThreads: true })
     } else if (this.pane === SettingsPane.PRIVACY_MARKS) {
       PrivacyMarksPane()
     } else if (this.pane === SettingsPane.IMAGE_WATERMARK) {
@@ -2148,7 +2174,7 @@ struct SettingsPage {
     try {
       const answer: promptAction.ShowDialogSuccessResponse = await this.getUIContext().getPromptAction().showDialog({
         title: '恢复默认布局',
-        message: '将导航布局、滑动隐藏与界面元素全部恢复为默认设置。',
+        message: '将导航布局、滑动隐藏、界面元素与帖子页徽章全部恢复为默认设置。',
         buttons: [
           { text: '取消', color: AppTheme.TEXT_SUB },
           { text: '恢复默认', color: AppTheme.DANGER_TEXT }
@@ -2238,6 +2264,14 @@ struct SettingsPage {
       }
     })
     SettingsFooter({ text: '吧名胶囊作用于吧页与帖子页顶栏；关闭「我的足迹」仅隐藏展示，不会清空浏览历史。' })
+    SettingsGroupTitle({ title: '帖子页徽章' })
+    SettingsCard({
+      content: (): void => {
+        this.CategoryRows(SettingsPane.NAVIGATION_LAYOUT, [
+          'thread_personal_level_visible', 'thread_forum_level_visible', 'thread_bawu_badge_visible'
+        ])
+      }
+    })
     SettingsCard({
       marginTop: 18,
       content: (): void => {

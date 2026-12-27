@@ -6,7 +6,7 @@ import { cachedForumTabs, cachedFreshThreadList, ForumCacheGuard, publishForumRe
 
 import { common } from '@kit.AbilityKit';
 import { ForumBrief, ForumTab, mergeThreadPages, PageInfo, ThreadBrief } from '../model/ThreadList';
-import { ThreadListResponse, TiebaApi } from '../api/TiebaApi';
+import { ForumApi, ThreadListResponse } from '../api/ForumApi';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { TiebaDevice } from '../net/TiebaParams';
 import { authSession } from '../auth/AuthSession';
@@ -80,7 +80,7 @@ export class ThreadListVM {
       tab?.supportsPostOrder ? this.sortForTab(tabId) : -1, allowTabFallback);
   }
   async changeSort(context: common.UIAbilityContext, sort: number): Promise<boolean> {
-    if (!this.hasPostOrder() || this.loading || this.isLoadingMore || this.switchingTab ||
+    if (!this.hasPostOrder() || this.loading || this.switchingTab ||
       (sort !== 0 && sort !== 1) || sort === this.currentSort()) { return false; }
     const tabId: number = this.selectedTabId;
     const owner: string = this.ownerKey();
@@ -93,7 +93,7 @@ export class ThreadListVM {
   }
 
   async changeHelpFilter(context: common.UIAbilityContext, partition: number, sort: number): Promise<boolean> {
-    if (!this.isHelpTab() || this.loading || this.isLoadingMore || this.switchingTab ||
+    if (!this.isHelpTab() || this.loading || this.switchingTab ||
       (partition !== 0 && partition !== 1) || (sort !== 0 && sort !== 1) ||
       (partition === this.helpPartition && sort === this.currentSort()) ||
       (sort !== this.currentSort() && !this.hasPostOrder())) { return false; }
@@ -116,7 +116,7 @@ export class ThreadListVM {
   /** 本 VM 已发起过头图请求的吧名（会话内每吧最多发一次；缓存命中不发） */
   private headlineRequested: Set<string> = new Set<string>();
 
-  private api: TiebaApi = new TiebaApi();
+  private api: ForumApi = new ForumApi();
   private tabSnapshots: Map<number, ThreadListTabSnapshot> = new Map<number, ThreadListTabSnapshot>();
   private tabReads: Map<number, Promise<ThreadListResponse>> = new Map<number, Promise<ThreadListResponse>>();
   private tabOwner: string = '';
@@ -267,7 +267,7 @@ export class ThreadListVM {
 
   /** 拉取第一页。失败时保留 errorText 供界面展示，不抛异常。 */
   async refresh(context: common.UIAbilityContext, forumName: string, currentCategoryOnly: boolean = false): Promise<void> {
-    if (this.loading || this.isLoadingMore || this.switchingTab) {
+    if (this.loading || this.switchingTab) {
       return;
     }
     const startedAt: number = Date.now();
@@ -281,6 +281,7 @@ export class ThreadListVM {
     if (!sameOwner) { this.categorySorts = new Map<number, number>(); this.helpPartition = 0; }
     ++this.tabVersion;
     ++this.contentVersion;
+    this.isLoadingMore = false;
     if (!currentCategoryOnly || !sameOwner) { this.tabSnapshots.clear(); }
     else { this.tabSnapshots.delete(selected); }
     ++this.tabSnapshotRevision;

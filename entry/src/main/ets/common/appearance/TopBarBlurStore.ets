@@ -22,7 +22,8 @@ import {
   normalizeTopBarBlurRadius,
   normalizeTopBarBlurSensitivity,
   normalizeTopBarBlurStyle,
-  normalizeTopBarBlurTrigger
+  normalizeTopBarBlurTrigger,
+  topBarBlurTriggerOffsetVp
 } from '../../model/TopBarBlur';
 import { PreferenceGate } from './PreferenceGate';
 
@@ -184,6 +185,24 @@ export class TopBarBlurStore {
     this.sensitivity = defaults.sensitivity;
     this.revision++;
     await this.retrySave(context);
+  }
+
+  /** 体验灵敏度档位下顶栏淡雾/模糊达到饱和的滚距阈值（vp）。 */
+  blurSaturateOffsetVp(): number {
+    return topBarBlurTriggerOffsetVp(DEFAULT_TOP_BAR_BLUR_SENSITIVITY) + 2;
+  }
+
+  /** 按体验饱和阈值夹紧并分档量化；减少起手前几帧频繁失效整屏滤镜缓存，长滚期间零写回。 */
+  quantizeScrollY(rawY: number): number | undefined {
+    if (normalizeTopBarBlurStyle(this.style as number) === TopBarBlurStyle.OFF) {
+      return undefined;
+    }
+    if (!Number.isFinite(rawY)) { return undefined; }
+    const saturate: number = this.blurSaturateOffsetVp();
+    if (rawY <= 0) { return 0; }
+    if (rawY >= saturate) { return saturate; }
+    const step: number = Math.max(4, Math.ceil(saturate / 3));
+    return Math.min(saturate, Math.ceil(rawY / step) * step);
   }
 
   async retrySave(context?: common.UIAbilityContext): Promise<void> {

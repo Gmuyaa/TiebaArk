@@ -1,21 +1,38 @@
 /** 回复详情内容层，以圆角底部抽屉展示锚点回复与楼中楼列表；底部回复胶囊浮于列表上方。 */
 
 import { PageState, ListFooter as PagingFooter } from './PageState';
-import { display } from '@kit.ArkUI';
+import { display, LengthMetrics } from '@kit.ArkUI';
 import { MaterialTabs } from './MaterialTabs';
+import { FloatingCollapsePill } from './FloatingCollapsePill';
+import {
+  ANCHOR_MIN_COLLAPSIBLE_HEIGHT_VP, FloatingCollapseCandidate, FloatingCollapseKind,
+  FloatingCollapseTarget, addPidToList, removePidFromList, selectFloatingCollapseCandidate
+} from '../model/LongTextCollapse';
+import { ListDataSource } from '../model/ListDataSource';
+import {
+  SUB_REPLY_CACHED_COUNT, SUB_REPLY_PREFETCH_LEAD, SUB_REPLY_WARM_DELAY_MS,
+  shouldPrefetchByIndex, shouldWarmFirstPage
+} from '../model/InfiniteScrollPrefetch';
 import { PostItem, SubPostItem, UserBrief } from '../model/ThreadDetail';
 import { buildViewportAnchorFromList, CommentViewportAnchor } from '../model/CommentInsertAnchor';
 import { AgreeState } from '../viewmodel/AgreeActionVM';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { AppTheme, DetailTheme } from '../theme/Theme';
 import { AnchorReplyCard } from './AnchorReplyCard';
+import { CommentActionSheetState } from './CommentActionSheet';
 import { SubReplyDetailItem } from './SubReplyDetailItem';
-import { BottomFadeScrim, BottomScrimSurface } from './BottomFadeScrim';
+import { BottomScrimSurface } from './BottomFadeScrim';
+import { TopBarBlurScrim } from './TopBarBlurScrim';
 import { GlassBackButton } from './GlassBackButton';
 import { GlassCircleButton } from './GlassCircleButton';
 import { motionConfig } from '../common/appearance/MotionPolicy';
 import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
-import { ForumLinearBlurParams, resolveLinearTopBarBlur } from '../common/appearance/TopBarBlurStyleBuilder';
+import {
+  ForumLinearBlurParams,
+  linearBlurOptionsArg,
+  linearBlurRadiusArg,
+  resolveLinearTopBarBlur
+} from '../common/appearance/TopBarBlurStyleBuilder';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
 import { UiLayout } from '../common/appearance/UiLayout';
 import { FONT_SCALE_MAX_CHROME, FONT_SCALE_MAX_ICON } from '../common/appearance/FontSizeScale';
@@ -34,6 +51,7 @@ const LIST_BOTTOM_PAD: number = PILL_HEIGHT + 8;
 export struct SubReplyDetailSheet {
   @Param tid: number = 0;
   @Param threadTitle: string = '';
+  @Param actionSheet: CommentActionSheetState | undefined = undefined;
   @Param canDeleteAnchor: boolean = false;
   @Param canDeleteSub: (sub: SubPostItem) => boolean = (_sub: SubPostItem): boolean => false;
   @Param deletePending: boolean = false;
@@ -97,15 +115,299 @@ export struct SubReplyDetailSheet {
   @Local private isDragging: boolean = false;
   @Local private scrollOffsetY: number = 0;
   @Local private viewportHeight: number = 820;
+  @Local private anchorCollapsed: boolean = false;
+  @Local private anchorBodyExpandedHeight: number = 0;
+  @Local private expandedSubPids: number[] = [];
+  @Local private floatingKind: FloatingCollapseKind = FloatingCollapseKind.NONE;
+  @Local private floatingPid: number = 0;
+  private floatingListIndex: number = -1;
+  private collapseProbeTimer: number = -1;
+  private lastAnchorPid: number = 0;
   private screenWidthVp: number = 390;
   private screenHeightVp: number = 820;
   private closing: boolean = false;
   private openTimer: number = -1;
   private closeTimer: number = -1;
-  private listScroller: Scroller = new Scroller();
+  private warmTimer: number = -1;
+  private warmedAnchorPid: number = 0;
+  private listScroller: ListScroller = new ListScroller();
   private scrolledTargetPid: number = 0;
+  private subPostSource: ListDataSource<SubPostItem> = new ListDataSource<SubPostItem>();
 
-  private fullPageTopBlur(): ForumLinearBlurParams {
+  private clearCollapseProbeTimer(): void {
+    if (this.collapseProbeTimer >= 0) {
+      clearTimeout(this.collapseProbeTimer);
+      this.collapseProbeTimer = -1;
+    }
+  }
+
+  private scheduleSheetCollapseProbe(): void {
+    this.clearCollapseProbeTimer();
+    this.collapseProbeTimer = setTimeout((): void => {
+      this.collapseProbeTimer = -1;
+      if (this.closing) { return; }
+      this.updateSheetFloatingCollapse();
+    }, 80);
+  }
+
+  @Monitor('anchor')
+  private onAnchorChanged(): void {
+    if (this.anchor.pid === this.lastAnchorPid) {
+      return;
+    }
+    this.lastAnchorPid = this.anchor.pid;
+    this.anchorCollapsed = false;
+    this.anchorBodyExpandedHeight = 0;
+    this.expandedSubPids = [];
+    this.floatingKind = FloatingCollapseKind.NONE;
+    this.floatingPid = 0;
+    this.floatingListIndex = -1;
+  }
+
+  private sheetBodyWidthVp(): number {
+    if (this.screenWidthVp <= 0) { return 0; }
+    if (this.fullPageCard) {
+      return Math.max(0, this.screenWidthVp - (ThreadCardLayout.CARD_OUTER_MARGIN + ThreadCardLayout.SIDE_PADDING) * 2);
+    }
+    return Math.max(0, this.screenWidthVp - 86);
+  }
+
+  private isAnchorCollapsible(): boolean {
+    return this.anchorBodyExpandedHeight >= ANCHOR_MIN_COLLAPSIBLE_HEIGHT_VP;
+  }
+
+  private anchorListIndex(): number {
+    return this.fullPageCard ? 1 : 0;
+  }
+
+  private subListHeaderCount(): number {
+    return this.fullPageCard ? 3 : 2;
+  }
+
+  private setSheetFloatingTarget(kind: FloatingCollapseKind, pid: number, listIndex: number): void {
+    if (this.floatingKind !== kind) {
+      this.floatingKind = kind;
+    }
+    if (this.floatingPid !== pid) {
+      this.floatingPid = pid;
+    }
+    this.floatingListIndex = listIndex;
+  }
+
+  private updateSheetFloatingCollapse(): void {
+    if (this.closing) {
+      this.setSheetFloatingTarget(FloatingCollapseKind.NONE, 0, -1);
+      return;
+    }
+    const listViewportH: number = this.fullPageCard
+      ? Math.max(300, this.viewportHeight)
+      : Math.max(260, this.screenHeightVp * 0.84 - 64);
+    const safeTop: number = this.fullPageCard ? (this.safeTopVp + 52) : 0;
+    const candidates: FloatingCollapseCandidate[] = [];
+
+    if (!this.anchorCollapsed && this.isAnchorCollapsible()) {
+      const idx: number = this.anchorListIndex();
+      try {
+        const rect: RectResult = this.listScroller.getItemRect(idx);
+        if (rect !== undefined && rect.height > 0) {
+          candidates.push({
+            kind: FloatingCollapseKind.SUB_ANCHOR,
+            pid: this.anchor.pid,
+            listIndex: idx,
+            topVp: rect.y,
+            heightVp: rect.height
+          });
+        }
+      } catch (_) {}
+    }
+
+    if (this.expandedSubPids.length > 0) {
+      const headerCount: number = this.subListHeaderCount();
+      for (let i: number = 0; i < this.expandedSubPids.length; i++) {
+        const spid: number = this.expandedSubPids[i];
+        const subIdx: number = this.subPosts.findIndex((item: SubPostItem): boolean => item.pid === spid);
+        if (subIdx < 0) { continue; }
+        const listIdx: number = subIdx + headerCount;
+        try {
+          const rect: RectResult = this.listScroller.getItemRect(listIdx);
+          if (rect !== undefined && rect.height > 0) {
+            candidates.push({
+              kind: FloatingCollapseKind.SUB_COMMENT,
+              pid: spid,
+              listIndex: listIdx,
+              topVp: rect.y,
+              heightVp: rect.height
+            });
+          }
+        } catch (_) {}
+      }
+    }
+
+    const picked: FloatingCollapseTarget | undefined = selectFloatingCollapseCandidate(
+      candidates, listViewportH, safeTop, ANCHOR_MIN_COLLAPSIBLE_HEIGHT_VP);
+    if (picked !== undefined) {
+      this.setSheetFloatingTarget(picked.kind, picked.pid, picked.listIndex);
+    } else {
+      this.setSheetFloatingTarget(FloatingCollapseKind.NONE, 0, -1);
+    }
+  }
+
+  private scrollSheetToListIndex(listIdx: number): void {
+    const animate: boolean = !motionConfig.isOff;
+    const extraTopVp: number = this.fullPageCard ? -(this.safeTopVp + 56) : 0;
+    setTimeout((): void => {
+      if (this.closing) { return; }
+      try {
+        if (extraTopVp !== 0) {
+          this.listScroller.scrollToIndex(listIdx, animate, ScrollAlign.START, {
+            extraOffset: LengthMetrics.vp(extraTopVp)
+          });
+        } else {
+          this.listScroller.scrollToIndex(listIdx, animate, ScrollAlign.START);
+        }
+      } catch (_) {}
+      this.scheduleSheetCollapseProbe();
+    }, 24);
+  }
+
+  private toggleAnchorCollapse(forceScrollBack: boolean = false): void {
+    if (!this.anchorCollapsed) {
+      let shouldScrollBack: boolean = forceScrollBack;
+      const idx: number = this.anchorListIndex();
+      if (!shouldScrollBack) {
+        try {
+          const rect: RectResult = this.listScroller.getItemRect(idx);
+          const safeTop: number = this.fullPageCard ? (this.safeTopVp + 52) : 0;
+          if (rect !== undefined && rect.y < safeTop) {
+            shouldScrollBack = true;
+          }
+        } catch (_) {}
+      }
+      this.anchorCollapsed = true;
+      if (this.floatingKind === FloatingCollapseKind.SUB_ANCHOR) {
+        this.setSheetFloatingTarget(FloatingCollapseKind.NONE, 0, -1);
+      }
+      if (shouldScrollBack) {
+        this.scrollSheetToListIndex(idx);
+      } else {
+        this.scheduleSheetCollapseProbe();
+      }
+    } else {
+      this.anchorCollapsed = false;
+      this.scheduleSheetCollapseProbe();
+    }
+  }
+
+  private toggleSubExpand(spid: number, forceScrollBack: boolean = false): void {
+    if (spid <= 0) { return; }
+    if (this.expandedSubPids.includes(spid)) {
+      const subIdx: number = this.subPosts.findIndex((item: SubPostItem): boolean => item.pid === spid);
+      const listIdx: number = subIdx >= 0 ? subIdx + this.subListHeaderCount() : -1;
+      let shouldScrollBack: boolean = forceScrollBack;
+      if (!shouldScrollBack && listIdx >= 0) {
+        try {
+          const rect: RectResult = this.listScroller.getItemRect(listIdx);
+          const safeTop: number = this.fullPageCard ? (this.safeTopVp + 52) : 0;
+          if (rect !== undefined && rect.y < safeTop) {
+            shouldScrollBack = true;
+          }
+        } catch (_) {}
+      }
+      this.expandedSubPids = removePidFromList(this.expandedSubPids, spid);
+      if (this.floatingKind === FloatingCollapseKind.SUB_COMMENT && this.floatingPid === spid) {
+        this.setSheetFloatingTarget(FloatingCollapseKind.NONE, 0, -1);
+      }
+      if (shouldScrollBack && listIdx >= 0) {
+        this.scrollSheetToListIndex(listIdx);
+      } else {
+        this.scheduleSheetCollapseProbe();
+      }
+    } else {
+      this.expandedSubPids = addPidToList(this.expandedSubPids, spid);
+      this.scheduleSheetCollapseProbe();
+    }
+  }
+
+  private handleSheetFloatingCollapse(): void {
+    if (this.floatingKind === FloatingCollapseKind.SUB_ANCHOR) {
+      this.toggleAnchorCollapse(true);
+    } else if (this.floatingKind === FloatingCollapseKind.SUB_COMMENT && this.floatingPid > 0) {
+      this.toggleSubExpand(this.floatingPid, true);
+    }
+  }
+
+  @Builder
+  SheetFloatingCollapseAction() {
+    Row() {
+      FloatingCollapsePill({
+        visible: this.floatingKind !== FloatingCollapseKind.NONE && !this.closing,
+        label: '收起内容',
+        accessibilityLabel: '收起当前长评论并返回顶部',
+        onCollapse: (): void => { this.handleSheetFloatingCollapse(); }
+      })
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .margin({ bottom: PILL_HEIGHT + this.safeBottomVp + 12 })
+    .hitTestBehavior(HitTestMode.Transparent)
+    .clip(false)
+  }
+
+  private clearWarmTimer(): void {
+    if (this.warmTimer >= 0) {
+      clearTimeout(this.warmTimer);
+      this.warmTimer = -1;
+    }
+  }
+
+  private scheduleSubWarmup(): void {
+    if (this.closing || this.anchor.pid <= 0 || this.warmedAnchorPid === this.anchor.pid || this.warmTimer >= 0) {
+      return;
+    }
+    if (!shouldWarmFirstPage(this.subPosts.length, this.hasMore, this.loading, false, this.errorText.length > 0)) {
+      return;
+    }
+    const targetAnchorPid: number = this.anchor.pid;
+    this.warmTimer = setTimeout((): void => {
+      this.warmTimer = -1;
+      if (this.closing || this.anchor.pid !== targetAnchorPid || this.warmedAnchorPid === targetAnchorPid) {
+        return;
+      }
+      if (!shouldWarmFirstPage(this.subPosts.length, this.hasMore, this.loading, false, this.errorText.length > 0)) {
+        return;
+      }
+      this.warmedAnchorPid = targetAnchorPid;
+      this.onLoadMore();
+    }, SUB_REPLY_WARM_DELAY_MS);
+  }
+
+  private maybePrefetchSubPosts(start: number, end: number, headerCount: number): void {
+    if (this.closing || !this.hasMore || this.loading || this.errorText.length > 0) {
+      return;
+    }
+    if (start === 0 && this.warmTimer >= 0) {
+      return;
+    }
+    if (shouldPrefetchByIndex(end, headerCount, this.subPosts.length, SUB_REPLY_PREFETCH_LEAD)) {
+      this.clearWarmTimer();
+      this.warmedAnchorPid = this.anchor.pid;
+      this.onLoadMore();
+    }
+  }
+
+  @Monitor('subPosts')
+  private syncSubPostSource(): void {
+    this.subPostSource.sync(this.subPosts, (sub: SubPostItem): string => `${sub.pid}`);
+    this.scheduleSubWarmup();
+  }
+
+  @Monitor('hasMore', 'loading', 'errorText')
+  private onSubPagingStateChanged(): void {
+    this.scheduleSubWarmup();
+  }
+
+  @Computed
+  get fullPageTopBlur(): ForumLinearBlurParams {
     return resolveLinearTopBarBlur(
       topBarBlurStore.snapshot(),
       true,
@@ -133,6 +435,7 @@ export struct SubReplyDetailSheet {
   }
 
   aboutToAppear(): void {
+    this.syncSubPostSource();
     try {
       const d = display.getDefaultDisplaySync();
       const screenVp: number = this.getUIContext().px2vp(d.width);
@@ -170,6 +473,8 @@ export struct SubReplyDetailSheet {
       clearTimeout(this.closeTimer);
       this.closeTimer = -1;
     }
+    this.clearCollapseProbeTimer();
+    this.clearWarmTimer();
   }
 
   private requestClose(): void {
@@ -178,6 +483,7 @@ export struct SubReplyDetailSheet {
     }
     this.closing = true;
     this.isDragging = false;
+    this.clearWarmTimer();
     if (this.openTimer >= 0) {
       clearTimeout(this.openTimer);
       this.openTimer = -1;
@@ -416,6 +722,7 @@ export struct SubReplyDetailSheet {
               AnchorReplyCard({
                 tid: this.tid,
                 threadTitle: this.threadTitle,
+                actionSheet: this.actionSheet,
                 onOpenAuthor: (): void => { this.onOpenUser(this.anchor.author); },
                 item: this.anchor,
                 canDelete: this.canDeleteAnchor,
@@ -424,6 +731,15 @@ export struct SubReplyDetailSheet {
                 isThreadAuthor: this.anchorIsThreadAuthor,
                 cardStyle: true,
                 agreeState: this.anchorAgreeState,
+                collapsible: this.isAnchorCollapsible(),
+                collapsed: this.anchorCollapsed,
+                onToggleCollapse: (): void => { this.toggleAnchorCollapse(false); },
+                onBodyMeasured: (h: number): void => {
+                  if (Math.abs(h - this.anchorBodyExpandedHeight) > 0.5) {
+                    this.anchorBodyExpandedHeight = h;
+                    this.scheduleSheetCollapseProbe();
+                  }
+                },
                 bodyBuilder: this.anchorBody,
                 onToggleLike: this.onToggleAnchorLike,
                 onReply: this.onReply
@@ -441,12 +757,13 @@ export struct SubReplyDetailSheet {
                 .padding({ left: 16, right: 16, top: 6, bottom: 2 })
             }
 
-            ForEach(this.subPosts, (sub: SubPostItem) => {
+            LazyForEach(this.subPostSource, (sub: SubPostItem) => {
               ListItem() {
                 SubReplyDetailItem({
                   tid: this.tid,
                   parentPid: this.anchor.pid,
                   threadTitle: this.threadTitle,
+                  actionSheet: this.actionSheet,
                   onOpenAuthor: (): void => { this.onOpenUser(sub.author); },
                   sub: sub,
                   canDelete: this.canDeleteSub(sub),
@@ -454,6 +771,9 @@ export struct SubReplyDetailSheet {
                   onDelete: (): void => { this.onDeleteSub(sub); },
                   agreeState: this.subAgreeState(sub),
                   cardStyle: true,
+                  bodyWidthVp: this.sheetBodyWidthVp(),
+                  bodyExpanded: this.expandedSubPids.includes(sub.pid),
+                  onToggleExpand: (): void => { this.toggleSubExpand(sub.pid, false); },
                   bodyBuilder: (): void => {
                     this.subBody(sub);
                   },
@@ -464,7 +784,7 @@ export struct SubReplyDetailSheet {
                 })
               }
               .padding({ left: ThreadCardLayout.CARD_OUTER_MARGIN, right: ThreadCardLayout.CARD_OUTER_MARGIN })
-            }, (sub: SubPostItem) => `${sub.pid}`)
+            }, (sub: SubPostItem): string => `${sub.pid}`)
 
             ListItem() {
               this.ListFooter();
@@ -474,43 +794,54 @@ export struct SubReplyDetailSheet {
           .height('100%')
           .backgroundColor(AppTheme.BG)
           .scrollBar(BarState.Off)
+          .cachedCount(SUB_REPLY_CACHED_COUNT)
           .id('subreply-list')
           .onAppear(() => {
             this.scrollToTargetSubPost();
           })
           .onDidScroll((): void => {
             try {
-              const y: number = this.listScroller.currentOffset().yOffset;
-              if (Number.isFinite(y)) {
-                this.scrollOffsetY = Math.max(0, y);
+              const nextBlurY: number | undefined = topBarBlurStore.quantizeScrollY(
+                this.listScroller.currentOffset().yOffset);
+              if (nextBlurY !== undefined && this.scrollOffsetY !== nextBlurY) {
+                this.scrollOffsetY = nextBlurY;
               }
             } catch (_) {}
+            this.updateSheetFloatingCollapse();
           })
-          .onReachStart((): void => { this.scrollOffsetY = 0; })
+          .onReachStart((): void => {
+            if (this.scrollOffsetY !== 0) { this.scrollOffsetY = 0; }
+          })
           .onScrollIndex((start: number, end: number, center: number): void => {
             this.onViewportChange(buildViewportAnchorFromList(start, end, center, this.subPosts.length, 3));
+            this.maybePrefetchSubPosts(start, end, 3);
           })
           .onReachEnd(() => {
             this.onLoadMore();
           })
-          .linearGradientBlur(this.fullPageTopBlur().radius, {
-            fractionStops: this.fullPageTopBlur().stops,
-            direction: GradientDirection.Bottom
-          })
+          .linearGradientBlur(
+            linearBlurRadiusArg(this.fullPageTopBlur.radius),
+            linearBlurOptionsArg(this.fullPageTopBlur.radius, this.fullPageTopBlur.stops)
+          )
 
-          BottomFadeScrim({ scrimHeight: 68, surfaceMode: BottomScrimSurface.PAGE })
-
+          this.SheetFloatingCollapseAction();
           this.FloatingReplyPill();
         }
         .width('100%')
         .height('100%')
+
+        TopBarBlurScrim({
+          blurParams: this.fullPageTopBlur,
+          surfaceMode: BottomScrimSurface.PAGE
+        })
+          .position({ x: 0, y: 0 })
 
         this.FullPageTopBar();
       }
       .width('100%')
       .height('100%')
       .backgroundColor(AppTheme.BG)
-      .onAreaChange((_old: Area, area: Area): void => {
+      .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
         const h: number = Number(area.height);
         if (h > 100 && Math.abs(h - this.viewportHeight) > 0.5) {
           this.viewportHeight = h;
@@ -537,6 +868,7 @@ export struct SubReplyDetailSheet {
                 AnchorReplyCard({
                   tid: this.tid,
                   threadTitle: this.threadTitle,
+                  actionSheet: this.actionSheet,
                   onOpenAuthor: (): void => { this.onOpenUser(this.anchor.author); },
                   item: this.anchor,
                   canDelete: this.canDeleteAnchor,
@@ -544,6 +876,15 @@ export struct SubReplyDetailSheet {
                   onDelete: this.onDeleteAnchor,
                   isThreadAuthor: this.anchorIsThreadAuthor,
                   agreeState: this.anchorAgreeState,
+                  collapsible: this.isAnchorCollapsible(),
+                  collapsed: this.anchorCollapsed,
+                  onToggleCollapse: (): void => { this.toggleAnchorCollapse(false); },
+                  onBodyMeasured: (h: number): void => {
+                    if (Math.abs(h - this.anchorBodyExpandedHeight) > 0.5) {
+                      this.anchorBodyExpandedHeight = h;
+                      this.scheduleSheetCollapseProbe();
+                    }
+                  },
                   bodyBuilder: this.anchorBody,
                   onToggleLike: this.onToggleAnchorLike,
                   onReply: this.onReply
@@ -554,19 +895,23 @@ export struct SubReplyDetailSheet {
                 this.SectionDivider();
               }
 
-              ForEach(this.subPosts, (sub: SubPostItem, index: number) => {
+              LazyForEach(this.subPostSource, (sub: SubPostItem, index: number) => {
                 ListItem() {
                   Column() {
                     SubReplyDetailItem({
                       tid: this.tid,
                       parentPid: this.anchor.pid,
                       threadTitle: this.threadTitle,
+                      actionSheet: this.actionSheet,
                       onOpenAuthor: (): void => { this.onOpenUser(sub.author); },
                       sub: sub,
                       canDelete: this.canDeleteSub(sub),
                       deletePending: this.deletePending,
                       onDelete: (): void => { this.onDeleteSub(sub); },
                       agreeState: this.subAgreeState(sub),
+                      bodyWidthVp: this.sheetBodyWidthVp(),
+                      bodyExpanded: this.expandedSubPids.includes(sub.pid),
+                      onToggleExpand: (): void => { this.toggleSubExpand(sub.pid, false); },
                       bodyBuilder: (): void => {
                         this.subBody(sub);
                       },
@@ -584,7 +929,7 @@ export struct SubReplyDetailSheet {
                   }
                 }
                 .padding({ left: 16, right: 16 })
-              }, (sub: SubPostItem) => `${sub.pid}`)
+              }, (sub: SubPostItem): string => `${sub.pid}`)
 
               ListItem() {
                 this.ListFooter();
@@ -593,22 +938,25 @@ export struct SubReplyDetailSheet {
             .width('100%')
             .height('100%')
             .scrollBar(BarState.Off)
+            .cachedCount(SUB_REPLY_CACHED_COUNT)
             // 避让空间放在可滚动的 ListFooter，保持内容可经过玻璃后方。
             .id('subreply-list')
             .onAppear(() => {
               this.scrollToTargetSubPost();
             })
+            .onDidScroll((): void => {
+              this.updateSheetFloatingCollapse();
+            })
             .onScrollIndex((start: number, end: number, center: number): void => {
               this.onViewportChange(buildViewportAnchorFromList(start, end, center, this.subPosts.length, 2));
+              this.maybePrefetchSubPosts(start, end, 2);
             })
             .onReachEnd(() => {
               this.onLoadMore();
             })
 
-            // 列表底部柔和渐隐保护层，位于列表之上、回复胶囊之下
-            BottomFadeScrim({ scrimHeight: 68, surfaceMode: BottomScrimSurface.SHEET })
-
             // 后写的在 Stack 上层，胶囊浮在列表之上
+            this.SheetFloatingCollapseAction();
             this.FloatingReplyPill();
           }
           .width('100%')

@@ -3,6 +3,11 @@ export const IMAGE_DISK_CACHE_BYTES: number = 32 * 1024 * 1024;
 export const EXPORT_CACHE_BYTES: number = 32 * 1024 * 1024;
 export const EXPORT_CACHE_FILES: number = 32;
 export const EXPORT_CACHE_MAX_AGE_MS: number = 24 * 60 * 60 * 1000;
+/** 吧头像本地磁盘缓存（`${cacheDir}/forum_avatars`）上限：最多 512 个文件、32 MiB。 */
+export const FORUM_AVATAR_DISK_MAX_FILES: number = 512;
+export const FORUM_AVATAR_DISK_MAX_BYTES: number = 32 * 1024 * 1024;
+/** 私信本地已读/删除水位单账号条目上限，防止长期使用无限膨胀。 */
+export const CHAT_WATERMARK_MAX_ENTRIES: number = 256;
 
 /** 只接纳单 entry 模块由 Context 返回的 EL1/EL2 缓存根目录。 */
 export function isApplicationCacheRoot(path: string): boolean {

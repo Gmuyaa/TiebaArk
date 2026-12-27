@@ -7,6 +7,7 @@
 
 import { promptAction } from '@kit.ArkUI';
 import { AppTheme } from '../theme/Theme';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 
 @ComponentV2
 export struct LoginEmptyView {
@@ -60,7 +61,7 @@ export struct LoginEmptyView {
       .padding({ top: 28, bottom: 28, left: 12, right: 12 })
       .backgroundColor(AppTheme.CARD)
       .borderRadius(AppTheme.CARD_RADIUS)
-      .shadow({ radius: 14, color: '#12000000', offsetY: 3 })
+      .shadow(CardSurfaceStyle.cardShadow(true))
       .margin({ left: AppTheme.PAGE_GUTTER, right: AppTheme.PAGE_GUTTER })
     }
     .width('100%')

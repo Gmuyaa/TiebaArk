@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { authSession } from '../auth/AuthSession';
-import { TiebaApi } from '../api/TiebaApi';
+import { ThreadApi } from '../api/ThreadApi';
 import { ReplySortType, ThreadDetail } from '../model/ThreadDetail';
 import { AgreeObjType, TiebaDevice } from '../net/TiebaParams';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
@@ -33,7 +33,7 @@ class ThreadLikeEntry {
 @ObservedV2
 export class ThreadLikeStore {
   private entries: Map<number, ThreadLikeEntry> = new Map();
-  private api: TiebaApi = new TiebaApi();
+  private api: ThreadApi = new ThreadApi();
   private actions: AgreeActionVM = new AgreeActionVM();
   private owner: string = '';
   /** 仅在新增条目或切换账号时递增，用于触发已挂载卡片对新条目的 V2 观察订阅。 */

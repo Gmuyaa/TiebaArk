@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { TiebaApi, ForumSquareResponse } from '../api/TiebaApi';
+import { ForumApi, ForumSquareResponse } from '../api/ForumApi';
 import { SquareCategory, SquareForum } from '../model/ForumSquare';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { authSession } from '../auth/AuthSession';
@@ -18,7 +18,7 @@ export class ForumSquareVM {
   @Trace hasMore: boolean = false;
   private page: number = 0;
   private sequence: number = 0;
-  private api: TiebaApi = new TiebaApi();
+  private api: ForumApi = new ForumApi();
 
   dispose(): void { this.sequence++; }
 

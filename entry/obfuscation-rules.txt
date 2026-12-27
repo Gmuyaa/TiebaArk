@@ -1,23 +1,11 @@
-# Define project specific obfuscation rules here.
-# You can include the obfuscation configuration files in the current module's build-profile.json5.
-#
-# For more details, see
-#   https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/source-obfuscation
+# TiebaArk release 混淆与压缩规则
+# 说明：
+# - 禁用 `-enable-property-obfuscation`：项目内存在大量 `JSON.parse(...) as Raw*`、
+#   Preferences/私有文件持久化序列化对象与动态键读取，属性名混淆会导致运行时字段错位。
+# - 禁用 `-enable-filename-obfuscation`：保留 `pages/Index`、`EntryAbility` 等运行时路由路径稳定。
+# - 启用安全的作用域压缩与去冗余：压缩局部变量/顶层符号/导出名、去除空白与 console.* 日志。
 
-# Obfuscation options:
-# -disable-obfuscation: disable all obfuscations
-# -enable-property-obfuscation: obfuscate the property names
-# -enable-toplevel-obfuscation: obfuscate the names in the global scope
-# -compact: remove unnecessary blank spaces and all line feeds
-# -remove-log: remove all console.* statements
-# -print-namecache: print the name cache that contains the mapping from the old names to new names
-# -apply-namecache: reuse the given cache file
-
-# Keep options:
-# -keep-property-name: specifies property names that you want to keep
-# -keep-global-name: specifies names that you want to keep in the global scope
-
--enable-property-obfuscation
+-compact
+-remove-log
 -enable-toplevel-obfuscation
--enable-filename-obfuscation
 -enable-export-obfuscation

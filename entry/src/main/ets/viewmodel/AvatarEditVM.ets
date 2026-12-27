@@ -2,7 +2,7 @@ import { createReplyImagePreview } from '../utils/ImagePrepare';
 import { ImageUploadInput } from '../model/ImageUpload';
 import { common } from '@kit.AbilityKit';
 import { authSession } from '../auth/AuthSession';
-import { TiebaApi } from '../api/TiebaApi';
+import { UserApi } from '../api/UserApi';
 import { TiebaSession } from '../net/TiebaParams';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { avatarTrace, avatarTracePhase, avatarTraceNextId, avatarUptimeMs } from '../utils/AvatarTrace';
@@ -43,7 +43,7 @@ export class AvatarEditVM {
   private sourceWidth: number = 0;
   private sourceHeight: number = 0;
   private input: AvatarUploadInput | undefined = undefined;
-  private api: TiebaApi = new TiebaApi();
+  private api: UserApi = new UserApi();
   private session: TiebaSession = new TiebaSession();
   private uid: number = 0;
   private beforePortrait: string = '';

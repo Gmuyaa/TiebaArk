@@ -104,6 +104,10 @@ export struct FloatingCircleButton {
 
   aboutToDisappear(): void {
     this.alive = false;
+    if (this.pressed) {
+      this.pressed = false;
+      materialAdapter.setPressLightActive(false);
+    }
     this.cancelPending();
     if (this.slideTimer >= 0) { clearTimeout(this.slideTimer); this.slideTimer = -1; }
     this.stop();
@@ -286,7 +290,7 @@ export struct FloatingCircleButton {
   }
 
   private finishMove(velocityX: number = 0): void {
-    this.dragging = false; this.pressed = false; this.suppressClickUntil = Date.now() + 300;
+    this.dragging = false; this.pressed = false; materialAdapter.setPressLightActive(false); this.suppressClickUntil = Date.now() + 300;
     this.cancelPending();
     const b: FloatingBounds = this.bounds();
     const targetX: number = Math.abs(velocityX) > 450
@@ -349,7 +353,7 @@ export struct FloatingCircleButton {
       .onTouch((event: TouchEvent): void => {
         // 材质 interactive 在悬浮按钮上不生效（官方生效区域限制），形变由 scale + 弹簧曲线自行模拟。
         if (event.type === TouchType.Down) {
-          this.pressed = true; this.cancelPending();
+          this.pressed = true; materialAdapter.setPressLightActive(true); this.cancelPending();
           if (!motionConfig.isOff) {
             motionConfig.animate(this.getUIContext(), motionConfig.responsiveParam(), (): void => {
               this.pressScale = 0.9;
@@ -359,7 +363,7 @@ export struct FloatingCircleButton {
           }
         }
         else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-          this.pressed = false; this.scheduleMove();
+          this.pressed = false; materialAdapter.setPressLightActive(false); this.scheduleMove();
           if (!motionConfig.isOff) {
             // 欠阻尼回弹，带轻微过冲；Up 与 Cancel 都要恢复，避免中断后停在缩小态。
             motionConfig.animate(this.getUIContext(), motionConfig.responsiveParam(), (): void => {
@@ -391,7 +395,7 @@ export struct FloatingCircleButton {
           this.finishMove(event.velocityX);
         })
         .onActionCancel((): void => {
-          this.dragging = false; this.pressed = false; this.suppressClickUntil = Date.now() + 300;
+          this.dragging = false; this.pressed = false; materialAdapter.setPressLightActive(false); this.suppressClickUntil = Date.now() + 300;
           this.x = this.originX; this.y = this.originY; this.scheduleMove();
         }))
   }

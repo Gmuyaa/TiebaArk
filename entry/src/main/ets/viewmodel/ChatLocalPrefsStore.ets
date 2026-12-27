@@ -9,6 +9,7 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { parseChatRemovedWatermarks, serializeChatRemovedWatermarks } from '../model/Chat';
+import { CHAT_WATERMARK_MAX_ENTRIES } from '../model/CachePolicy';
 
 const STORE: string = 'tieba_chat_local_prefs';
 const PINNED_KEY: string = 'pinned_groups';
@@ -27,6 +28,21 @@ export class ChatLocalPrefsStore {
   /** 当前内存内容所属账号；换号则整体重读，旧账号的标记不进新账号。 */
   private account: string = '';
   private loaded: boolean = false;
+  private writeQueue: Promise<void> = Promise.resolve();
+
+  private enqueueWrite(task: () => Promise<void>): Promise<void> {
+    const pending: Promise<void> = this.writeQueue.then(task, task);
+    this.writeQueue = pending.then((): void => {}, (): void => {});
+    return pending;
+  }
+
+  private static trimWatermarkMap(map: Map<string, bigint>): void {
+    while (map.size > CHAT_WATERMARK_MAX_ENTRIES) {
+      const oldest: IteratorResult<string> = map.keys().next();
+      if (oldest.done) { break; }
+      map.delete(oldest.value);
+    }
+  }
 
   /** 账号分键：同一份 Preferences 里一个账号一套键，互不可见。 */
   private scoped(base: string): string {
@@ -142,11 +158,13 @@ export class ChatLocalPrefsStore {
       if (key.length === 0) { continue; }
       const existing: bigint | undefined = this.removedWatermarks.get(key);
       if (existing === undefined || normalized > existing) {
+        this.removedWatermarks.delete(key);
         this.removedWatermarks.set(key, normalized);
         changed = true;
       }
     }
     if (changed) {
+      ChatLocalPrefsStore.trimWatermarkMap(this.removedWatermarks);
       this.removed = Array.from(this.removedWatermarks.keys());
     }
   }
@@ -191,17 +209,22 @@ export class ChatLocalPrefsStore {
   }
 
   private async saveRemovedState(context: common.UIAbilityContext): Promise<void> {
-    if (this.account.length === 0) { return; }
-    try {
-      const store: preferences.Preferences = await preferences.getPreferences(context, STORE);
-      const keys: string[] = Array.from(this.removedWatermarks.keys());
-      const watermarks: string[] = serializeChatRemovedWatermarks(this.removedWatermarks);
-      await store.put(this.scoped(REMOVED_KEY), keys.join('\n'));
-      await store.put(this.scoped(REMOVED_WATERMARKS_KEY), watermarks.join('\n'));
-      await store.flush();
-    } catch (_) {
-      // 保存失败只影响下次启动的隐藏结果
-    }
+    const account: string = this.account;
+    if (account.length === 0) { return; }
+    const keys: string[] = Array.from(this.removedWatermarks.keys());
+    const watermarks: string[] = serializeChatRemovedWatermarks(this.removedWatermarks);
+    const removedKey: string = `${REMOVED_KEY}:${account}`;
+    const watermarksKey: string = `${REMOVED_WATERMARKS_KEY}:${account}`;
+    return this.enqueueWrite(async (): Promise<void> => {
+      try {
+        const store: preferences.Preferences = await preferences.getPreferences(context, STORE);
+        await store.put(removedKey, keys.join('\n'));
+        await store.put(watermarksKey, watermarks.join('\n'));
+        await store.flush();
+      } catch (_) {
+        // 保存失败只影响下次启动的隐藏结果
+      }
+    });
   }
 
   isMuted(key: string): boolean {
@@ -214,11 +237,25 @@ export class ChatLocalPrefsStore {
   }
 
   async setReadWatermark(context: common.UIAbilityContext, key: string, msgId: bigint): Promise<void> {
-    if (key.length === 0) { return; }
-    const normalized: bigint = msgId > BigInt(0) ? msgId : BigInt(0);
-    const existing: bigint | undefined = this.readWatermarks.get(key);
-    if (existing !== undefined && existing >= normalized) { return; }
-    this.readWatermarks.set(key, normalized);
+    await this.setReadWatermarks(context, [[key, msgId]]);
+  }
+
+  /** 批量推进多条已读水位并合并为单次 flush，避免一键已读触发 2N 次并发落盘。 */
+  async setReadWatermarks(context: common.UIAbilityContext, entries: Array<[string, bigint]>): Promise<void> {
+    let changed: boolean = false;
+    for (let i = 0; i < entries.length; i++) {
+      const key: string = entries[i][0];
+      if (key.length === 0) { continue; }
+      const rawId: bigint = entries[i][1];
+      const normalized: bigint = rawId > BigInt(0) ? rawId : BigInt(0);
+      const existing: bigint | undefined = this.readWatermarks.get(key);
+      if (existing !== undefined && existing >= normalized) { continue; }
+      this.readWatermarks.delete(key);
+      this.readWatermarks.set(key, normalized);
+      changed = true;
+    }
+    if (!changed) { return; }
+    ChatLocalPrefsStore.trimWatermarkMap(this.readWatermarks);
     await this.save(context, READ_WATERMARKS_KEY, this.serializeWatermarks());
   }
 
@@ -238,14 +275,19 @@ export class ChatLocalPrefsStore {
 
   private async save(context: common.UIAbilityContext, key: string, value: string[]): Promise<void> {
     // 账号未知（未登录或 uid 未取到）时不落盘：写入共用键正是跨账号串用的来源。
-    if (this.account.length === 0) { return; }
-    try {
-      const store: preferences.Preferences = await preferences.getPreferences(context, STORE);
-      await store.put(this.scoped(key), value.join('\n'));
-      await store.flush();
-    } catch (_) {
-      // 保存失败只影响下次启动的排序/隐藏结果
-    }
+    const account: string = this.account;
+    if (account.length === 0) { return; }
+    const scopedKey: string = `${key}:${account}`;
+    const payload: string = value.join('\n');
+    return this.enqueueWrite(async (): Promise<void> => {
+      try {
+        const store: preferences.Preferences = await preferences.getPreferences(context, STORE);
+        await store.put(scopedKey, payload);
+        await store.flush();
+      } catch (_) {
+        // 保存失败只影响下次启动的排序/隐藏结果
+      }
+    });
   }
 }
 

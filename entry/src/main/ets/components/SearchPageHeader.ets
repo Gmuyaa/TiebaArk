@@ -57,7 +57,7 @@ export struct SearchPageHeader {
       }
       .width('100%')
       // 背景绝对定位，不参与测量；前景自然撑高，避免固定高度压住次级行。
-      .onAreaChange((_old: Area, area: Area) => {
+      .onSizeChange((_old: SizeOptions, area: SizeOptions) => {
         const height: number = Number(area.height);
         if (height > 0 && Math.abs(height - this.measuredHeight) > 0.5) {
           this.measuredHeight = height;

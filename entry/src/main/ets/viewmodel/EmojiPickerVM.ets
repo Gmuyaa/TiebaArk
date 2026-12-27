@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { MemeEmojiResponse, TiebaApi } from '../api/TiebaApi';
+import { MediaApi, MemeEmojiResponse } from '../api/MediaApi';
 import { memeImageToken, MemePicItem } from '../model/MemeEmoji';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { TiebaDevice } from '../net/TiebaParams';
@@ -8,7 +8,7 @@ import { authSession } from '../auth/AuthSession';
 /** 评论与发帖共用的表情加载与协议 token；仅在当前页面内保留。 */
 @ObservedV2
 export class EmojiPickerVM {
-  private api: TiebaApi = new TiebaApi();
+  private api: MediaApi = new MediaApi();
   /** 收藏表情列表（云端为空 = 空数组，不是错误） */
   @Trace memePics: MemePicItem[] = [];
   /** '' = 已就绪/未开始；'loading' = 在途；其它 = 面板展示的失败文案 */

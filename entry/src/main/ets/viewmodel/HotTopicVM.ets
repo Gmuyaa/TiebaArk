@@ -1,6 +1,6 @@
 /** 首页热榜独立状态。网页热议榜是公开接口，切频道时首次加载，下拉时刷新。 */
 
-import { HotTopicsResponse, TiebaApi } from '../api/TiebaApi';
+import { HotTopicsResponse, SearchApi } from '../api/SearchApi';
 import { HotTopicItem } from '../model/HotTopic';
 
 @ObservedV2
@@ -10,7 +10,7 @@ export class HotTopicVM {
   @Trace loadedOnce: boolean = false;
   @Trace errorText: string = '';
 
-  private api: TiebaApi = new TiebaApi();
+  private api: SearchApi = new SearchApi();
 
   async load(force: boolean = false): Promise<void> {
     if (this.loading || (this.loadedOnce && !force)) {

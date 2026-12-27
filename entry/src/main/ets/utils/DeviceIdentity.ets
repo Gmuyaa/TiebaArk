@@ -3,11 +3,10 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
-import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CryptoUtil } from './CryptoUtil';
-import { TiebaDevice, TiebaVersion } from '../net/TiebaParams';
-import { TiebaClientProfile } from '../net/TiebaClientProfile';
+import { TiebaDevice } from '../net/TiebaParams';
+import { ClientProfile, getClientProfile } from '../net/ClientProfile';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'DeviceIdentity';
@@ -71,6 +70,7 @@ async function deriveCuid(androidId: string): Promise<string> {
 }
 
 async function build(androidId: string, uuid: string, clientId: string): Promise<TiebaDevice> {
+  const profile: ClientProfile = getClientProfile();
   const device: TiebaDevice = new TiebaDevice();
   device.androidId = androidId;
   device.uuid = uuid;
@@ -79,10 +79,10 @@ async function build(androidId: string, uuid: string, clientId: string): Promise
   device.cuid = cuid;
   device.cuidGalaxy2 = cuid;
   device.clientId = clientId;
-  device.osVersion = TiebaClientProfile.OS_VERSION;
+  device.osVersion = profile.osVersion;
   device.netType = IDENTITY_NET_TYPE;
-  device.model = TiebaClientProfile.MODEL;
-  device.clientVersion = TiebaClientProfile.CLIENT_VERSION;
+  device.model = profile.model;
+  device.clientVersion = profile.clientVersion;
   hilog.info(DOMAIN, TAG,
     'identity(实验 E2): cuid=%{public}s clientId=%{public}s osVersion=%{public}s netType=%{public}s',
     brief(cuid), brief(clientId), device.osVersion, device.netType);

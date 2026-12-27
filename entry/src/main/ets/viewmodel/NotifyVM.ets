@@ -1,7 +1,9 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { SubPostResponse, ThreadDetailResponse } from '../api/ApiResponses';
-import { NotifyResponse, TiebaApi } from '../api/TiebaApi';
+import { ForumApi } from '../api/ForumApi';
+import { MessageApi, NotifyResponse } from '../api/MessageApi';
+import { ThreadApi } from '../api/ThreadApi';
 import { authSession } from '../auth/AuthSession';
 import { NotifyAuthor, NotifyCursor, NotifyItem, NotifyKind } from '../model/Notify';
 import { notifyActionPreview } from '../model/NotifyUnread';
@@ -85,7 +87,9 @@ export class NotifyVM {
   private cursor: NotifyCursor = new NotifyCursor();
   /** 异步代次：刷新/翻页期间又触发新的加载时，旧结果一律丢弃 */
   private epoch: number = 0;
-  private api: TiebaApi = new TiebaApi();
+  private messageApi: MessageApi = new MessageApi();
+  private threadApi: ThreadApi = new ThreadApi();
+  private forumApi: ForumApi = new ForumApi();
   private account: string = '';
   private disposed: boolean = false;
   private retrying: Set<string> = new Set<string>();
@@ -216,7 +220,7 @@ export class NotifyVM {
     try {
       const device = await DeviceIdentity.ensure(context);
       if (!this.current(mine)) { return false; }
-      const response: NotifyResponse = await this.api.fetchNotifyFeed(
+      const response: NotifyResponse = await this.messageApi.fetchNotifyFeed(
         device, session, this.kind, request.page, request.agreeId, uid);
       if (!this.current(mine)) { return false; }
       if (!response.ok) {
@@ -365,7 +369,7 @@ export class NotifyVM {
         const memoKey: string = `${tid}:${targetPid}`;
         const existing: Promise<ThreadDetail | undefined> | undefined = detailMemo.get(memoKey);
         if (existing !== undefined) { return existing; }
-        const pending: Promise<ThreadDetail | undefined> = this.api
+        const pending: Promise<ThreadDetail | undefined> = this.threadApi
           .fetchThreadDetail(device, session, tid, 1, 15, ReplySortType.ASC, targetPid > 0 ? targetPid : undefined)
           .then((res: ThreadDetailResponse): ThreadDetail | undefined => res.ok ? res.data : undefined)
           .catch((): ThreadDetail | undefined => undefined);
@@ -455,7 +459,7 @@ export class NotifyVM {
             return snap;
           }
         }
-        const subRes: SubPostResponse = await this.api.fetchSubPostsBySpid(device, session, item.threadId, item.postId, 0, 20);
+        const subRes: SubPostResponse = await this.threadApi.fetchSubPostsBySpid(device, session, item.threadId, item.postId, 0, 20);
         if (!this.current(mine)) { return undefined; }
         if (subRes.ok) {
           const page: SubPostPage = subRes.data;
@@ -498,7 +502,7 @@ export class NotifyVM {
 
     // kind === 'reply'
     if (item.quoteContent.trim().length > 0 && item.isFloor === 1 && item.postId > 0) {
-      const subRes: SubPostResponse = await this.api.fetchSubPostsBySpid(device, session, item.threadId, item.postId, 0, 20);
+      const subRes: SubPostResponse = await this.threadApi.fetchSubPostsBySpid(device, session, item.threadId, item.postId, 0, 20);
       if (!this.current(mine)) { return undefined; }
       if (subRes.ok) {
         const page: SubPostPage = subRes.data;
@@ -599,7 +603,7 @@ export class NotifyVM {
       plan.maxFetch = NotifyVM.MAX_AVATAR_FETCH;
       plan.stopped = (): boolean => !this.current(mine);
       plan.fetch = async (name: string, forumId: number): Promise<string> =>
-        this.api.fetchForumAvatar(device, session, name, forumId, 'notify');
+        this.forumApi.fetchForumAvatar(device, session, name, forumId, 'notify');
       plan.apply = (name: string, _forumId: number, url: string): void => {
         warmLocalForumAvatar(context, name, url);
         this.applyAvatar(name, url);
@@ -630,7 +634,7 @@ export class NotifyVM {
       const device = await DeviceIdentity.ensure(context);
       if (this.disposed || owner !== sessionWithPortrait()) { return; }
       const known: number = getForumAvatarId(name);
-      const avatar: string = await this.api.fetchForumAvatar(device, authSession.session(), name, known, 'notify-retry');
+      const avatar: string = await this.forumApi.fetchForumAvatar(device, authSession.session(), name, known, 'notify-retry');
       if (this.disposed || owner !== sessionWithPortrait() || avatar.length === 0) { return; }
       putForumAvatar(name, avatar, known);
       warmLocalForumAvatar(context, name, avatar);

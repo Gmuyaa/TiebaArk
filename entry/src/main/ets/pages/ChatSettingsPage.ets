@@ -4,7 +4,11 @@
 
 import { common } from '@kit.AbilityKit';
 import { HdsNavDestination } from '@kit.UIDesignKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
+import { TopBarFogScrim, isTopFogTriggered } from '../components/TopBarBlurScrim';
+import { UserApi } from '../api/UserApi';
 import { PublicProfileResponse } from '../api/ApiResponses';
 import { authSession } from '../auth/AuthSession';
 import { AvatarComponent } from '../components/AvatarComponent';
@@ -22,6 +26,8 @@ const NAV_BAR_HEIGHT: number = 52;
 export struct ChatSettingsPage {
   @Param routeParams: ChatSettingsParams | undefined = undefined;
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
+  @Local private topFogVisible: boolean = false;
+  private scroller: Scroller = new Scroller();
   @Local muted: boolean = false;
   @Local pinned: boolean = false;
   @Local peerIntro: string = '';
@@ -58,7 +64,7 @@ export struct ChatSettingsPage {
     }
     try {
       const device = await DeviceIdentity.ensure(this.context());
-      const res: PublicProfileResponse = await new TiebaApi().fetchPublicProfile(device, authSession.session(),
+      const res: PublicProfileResponse = await new UserApi().fetchPublicProfile(device, authSession.session(),
         Number.isSafeInteger(uid) && uid > 0 ? uid : 0, this.peerPortrait, 1);
       if (res.ok) {
         this.peerIntro = res.data.intro.trim();
@@ -146,6 +152,29 @@ export struct ChatSettingsPage {
     } catch (_) { /* 用户取消 */ }
   }
 
+  private headerTotalHeight(): number {
+    return this.statusBarH + NAV_BAR_HEIGHT;
+  }
+
+  private syncTopFog(): void {
+    const next: boolean = isTopFogTriggered(this.scroller);
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
+
+  @Builder
+  private HdsTopBar() {
+    Column() {
+      this.NavBar()
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+    .clip(false)
+    .transition(TransitionEffect.IDENTITY)
+  }
+
   @Builder
   NavBar() {
     Row() {
@@ -183,10 +212,8 @@ export struct ChatSettingsPage {
 
   build() {
     HdsNavDestination() {
-      Column() {
-        this.NavBar()
-
-        Scroll() {
+      Stack({ alignContent: Alignment.Top }) {
+        Scroll(this.scroller) {
           Column({ space: 12 }) {
             // 卡片 1：用户信息
             Row({ space: 12 }) {
@@ -329,18 +356,38 @@ export struct ChatSettingsPage {
             .clip(true)
           }
           .width('100%')
-          .padding({ left: 16, right: 16, top: 8, bottom: 24 })
+          .padding({ left: 16, right: 16, top: this.headerTotalHeight() + 8, bottom: 24 })
         }
-        .layoutWeight(1)
+        .width('100%')
+        .height('100%')
         .align(Alignment.TopStart)
         .scrollBar(BarState.Off)
+        .onDidScroll((): void => { this.syncTopFog(); })
+        .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
+
+        TopBarFogScrim({
+          visible: this.topFogVisible,
+          coreHeight: this.headerTotalHeight(),
+          hdsPaired: true
+        })
+          .position({ x: 0, y: 0 })
       }
       .width('100%')
       .height('100%')
       .backgroundColor(AppTheme.BG)
-      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     }
-    .hideTitleBar(true)
+    .titleBar({
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
+      content: { stackBuilder: (): void => { this.HdsTopBar(); } }
+    })
+    .hideBackButton(true)
+    .hideTitleBar(false)
+    .bindToScrollable([this.scroller])
+    .systemBarStyle(
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(themeModeStore.isDark) }
+    )
     .backgroundColor(AppTheme.BG)
   }
 }

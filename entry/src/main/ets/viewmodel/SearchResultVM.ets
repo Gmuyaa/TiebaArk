@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { ForumApi } from '../api/ForumApi';
+import { SearchApi } from '../api/SearchApi';
 import { authSession } from '../auth/AuthSession';
 import { ForumSearchItem } from '../model/ForumSearch';
 import {
@@ -38,7 +39,7 @@ export class SearchResultVM {
   private scopeForum: string = '';
   private requestEpoch: number = 0;
   private disposed: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private api: SearchApi = new SearchApi();
   private context: common.UIAbilityContext | undefined = undefined;
 
   private current(epoch: number): boolean {
@@ -62,7 +63,7 @@ export class SearchResultVM {
     this.postAvatars.reset(async (name: string, forum: boolean, tid: number, pid: number,
       onForumAvatar: SearchForumAvatarDone, onMetrics?: SearchPostMetricsDone): Promise<string> => {
       if (!this.currentOwner(epoch, owner)) { return ''; }
-      const avatarApi: TiebaApi = new TiebaApi();
+      const avatarApi: SearchApi = new SearchApi();
       const device: TiebaDevice = await ensureDevice();
       if (!this.currentOwner(epoch, owner)) { return ''; }
       if (!forum) {
@@ -91,7 +92,7 @@ export class SearchResultVM {
       }
       // 会话里已知这个吧的 fid 就走轻量端点；不知道才按吧名拉整页 frs/page。
       const known: number = getForumAvatarId(name);
-      const url: string = await avatarApi.fetchForumAvatar(device, authSession.session(), name, known, 'search');
+      const url: string = await new ForumApi().fetchForumAvatar(device, authSession.session(), name, known, 'search');
       if (!this.currentOwner(epoch, owner)) { return ''; }
       if (url.length > 0) { putForumAvatar(name, url, known); markForumAvatarFetched(name); }
       return url;

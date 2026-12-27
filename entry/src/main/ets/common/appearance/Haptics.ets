@@ -40,6 +40,11 @@ export class Haptics {
   tickDetent(): void {
     this.trigger(vibrator.HapticFeedback.EFFECT_SHARP, 'physicalFeedback');
   }
+
+  /** 长按触发动作面板瞬间的确认微震。 */
+  longPress(): void {
+    this.trigger(vibrator.HapticFeedback.EFFECT_SHARP, 'touch');
+  }
 }
 
 export const haptics: Haptics = new Haptics();

@@ -5,18 +5,24 @@ import { threadLikeStore } from '../viewmodel/ThreadLikeStore';
 import { PostLikeButton } from './PostLikeButton';
 import { AppTheme } from '../theme/Theme';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import { CardMode } from '../common/appearance/ContainerLayout';
 import { PaperLayout } from '../common/appearance/VisualTheme';
-import { ContentKind, ContentPiece } from '../model/ThreadDetail';
+import { ContentKind, ContentPiece, stripBidiControls } from '../model/ThreadDetail';
 import { emojiSrc } from '../common/emoji/EmojiSrc';
 import { fontScaleStore } from '../common/appearance/FontSizeScaleStore';
 import {
   clampedFontScale, FONT_SCALE_MAX_META, FONT_SCALE_MAX_TITLE, fontSizeScaleOf
 } from '../common/appearance/FontSizeScale';
 import { HighlightSegment, splitHighlightSegments } from '../utils/SearchFormat';
+import { formatCount } from '../model/UserProfile';
 import { ThreadPreviewImages } from './ThreadPreviewImages';
 import { ForumAvatarImage, forumAvatarRadius } from './ForumAvatarImage';
 import { AvatarComponent } from './AvatarComponent';
+import { imageLoadStore } from '../common/appearance/ImageLoadStore';
+import { FeedImageInfo, feedImageInfo } from '../model/HomeFeedPresentation';
+import { feedPreviewSource, ImageLoadPolicy, ImageQuality, isGifFeedImage } from '../model/ImageLoadPolicy';
+import { pxSourceSize } from '../utils/ImageDecodeSize';
 import { PostContentInline } from './PostContentInline';
 import { TaggedThreadText } from './TaggedThreadText';
 import { materialAdapter } from '../common/material/MaterialAdapter';
@@ -25,6 +31,7 @@ import { MaterialSlot } from '../common/material/MaterialConfig';
 import {
   motionConfig, popupMotion
 } from '../common/appearance/MotionPolicy';
+import { haptics } from '../common/appearance/Haptics';
 import { hdsEffect } from '@kit.UIDesignKit';
 
 interface HighlightRichPiece {
@@ -33,10 +40,16 @@ interface HighlightRichPiece {
   matched: boolean;
 }
 
-let cachedEmptyCardEffect: VisualEffect | undefined = undefined;
 const cachedLitCardEffects: Map<number, VisualEffect> = new Map<number, VisualEffect>();
+const EMPTY_CARD_MENU: MenuElement[] = [];
+const IDLE_MENU_OPTIONS: MenuOptions = { placement: Placement.BottomRight };
+/** 操作胶囊视觉高 28vp，点击热区上下外扩至 44vp、左右各扩 8vp，解耦视觉紧凑感与触控容错。 */
+const METRIC_RESPONSE_REGION: Array<Rectangle> = [
+  { x: -8, y: -8, width: '100%', height: 44 },
+  { x: 8, y: -8, width: '100%', height: 44 }
+];
 
-function sharedCardVisualEffect(litType: hdsEffect.PointLightIlluminatedType, ambientOn: boolean): VisualEffect {
+function sharedCardVisualEffect(litType: hdsEffect.PointLightIlluminatedType, ambientOn: boolean): VisualEffect | undefined {
   if (litType !== hdsEffect.PointLightIlluminatedType.NONE && ambientOn) {
     const key: number = litType as number;
     let effect: VisualEffect | undefined = cachedLitCardEffects.get(key);
@@ -46,10 +59,7 @@ function sharedCardVisualEffect(litType: hdsEffect.PointLightIlluminatedType, am
     }
     return effect;
   }
-  if (cachedEmptyCardEffect === undefined) {
-    cachedEmptyCardEffect = new hdsEffect.HdsEffectBuilder().buildEffect();
-  }
-  return cachedEmptyCardEffect;
+  return undefined;
 }
 
 /** 标准帖子卡：页面传入展示值与动作，组件不发请求、不执行导航。 */
@@ -97,6 +107,9 @@ export struct ThreadPreviewCard {
    */
   @Param litType: hdsEffect.PointLightIlluminatedType = hdsEffect.PointLightIlluminatedType.NONE;
   @Local private reuseEpoch: number = 0;
+  @Local private cardMenuOpen: boolean = false;
+  private cardMenuVisible: boolean = false;
+  private lastLongPressAt: number = 0;
   @Event onToggleLike: () => void = (): void => {};
   @Event onOpenComments: () => void = (): void => {};
   @Event onShare: () => void = (): void => {};
@@ -113,14 +126,69 @@ export struct ThreadPreviewCard {
 
   aboutToReuse(): void {
     this.reuseEpoch += 1;
+    this.cardMenuOpen = false;
+    this.cardMenuVisible = false;
+    this.lastLongPressAt = 0;
+  }
+
+  private openCardMenu(fromLongPress: boolean): void {
+    if (this.menu.length === 0 || this.menuBusy) {
+      return;
+    }
+    if (fromLongPress) {
+      this.lastLongPressAt = Date.now();
+      haptics.tapLight();
+    }
+    this.cardMenuOpen = true;
+  }
+
+  private handleCardTap(): void {
+    if (Date.now() - this.lastLongPressAt < 350) {
+      return;
+    }
+    this.onOpenThread();
+  }
+
+  private cardMenuOptions(placement: Placement): MenuOptions {
+    if (!this.cardMenuOpen) {
+      return IDLE_MENU_OPTIONS;
+    }
+    return {
+      placement,
+      systemMaterial: materialManager.officialOf(MaterialSlot.SHEET),
+      transition: popupMotion(),
+      onAppear: (): void => {
+        this.cardMenuVisible = true;
+      },
+      onDisappear: (): void => {
+        const wasVisible: boolean = this.cardMenuVisible;
+        this.cardMenuVisible = false;
+        if (wasVisible && this.cardMenuOpen) {
+          this.cardMenuOpen = false;
+        }
+      }
+    };
+  }
+
+  private activeMenuItems(): MenuElement[] {
+    return this.cardMenuOpen ? this.menu : EMPTY_CARD_MENU;
   }
 
   private metricText(label: string): string {
     const count: number = this.metricCount(label);
-    return count < 0 ? '—' : `${count}`;
+    if (count < 0) {
+      return label === '分享' ? '分享' : '—';
+    }
+    if (count === 0) {
+      return label;
+    }
+    return formatCount(count);
   }
 
-  private cardVisualEffect(): VisualEffect {
+  private cardVisualEffect(): VisualEffect | undefined {
+    if (this.litType === hdsEffect.PointLightIlluminatedType.NONE || !materialAdapter.pressLightActive) {
+      return undefined;
+    }
     return sharedCardVisualEffect(this.litType, materialAdapter.ambientLightEnabled());
   }
 
@@ -130,7 +198,20 @@ export struct ThreadPreviewCard {
     if (this.summary.length === 0) {
       return [];
     }
+    if (!this.summary.includes('image_emoticon') && !this.summary.includes('shoubai_emoji_face_') &&
+      !this.summary.includes('#') && !this.summary.includes('http') && !this.summary.includes('www.')) {
+      return [];
+    }
     return ContentPiece.listFromRaw([{ type: 0, text: this.summary }]);
+  }
+
+  @Computed
+  get isPlainSummary(): boolean {
+    if (this.contentPieces.length > 0) {
+      return false;
+    }
+    const pieces: ContentPiece[] = this.cachedSummaryPieces;
+    return pieces.length === 0 || (pieces.length === 1 && pieces[0].kind === ContentKind.TEXT);
   }
 
   private titleLabels(): string[] {
@@ -165,21 +246,28 @@ export struct ThreadPreviewCard {
       SymbolGlyph(icon)
         .fontSize(ThreadCardLayout.METRIC_ICON_SIZE).maxFontScale(1)
         .fontColor([this.inactiveMetricColor()])
-      if (label !== '分享' || this.metricCount(label) !== 0) {
-        Text(this.metricText(label)).fontSize(ThreadCardLayout.METRIC_TEXT_SIZE)
-          .lineHeight('15fp')
-          .fontFeature('"tnum" 1')
-          .fontColor(this.inactiveMetricColor())
-      }
+      Text(this.metricText(label))
+        .fontSize(ThreadCardLayout.METRIC_TEXT_SIZE)
+        .fontWeight(FontWeight.Medium)
+        .maxFontScale(FONT_SCALE_MAX_META)
+        .lineHeight('16fp')
+        .maxLines(1)
+        .fontFeature('"tnum" 1')
+        .fontColor(this.inactiveMetricColor())
     }
-    .constraintSize({ minWidth: 44 })
-    .justifyContent(label === '分享' ? FlexAlign.End : FlexAlign.Start)
-    // 留白放在操作项自身而非外层容器：避免加 minHeight 叠加多余空白，同时保持内容底边到卡片底边的完整点击区。
-    .padding({ top: ThreadCardLayout.SECTION_GAP, bottom: this.bottomPadding(), left: 4, right: 6 })
+    .constraintSize({
+      minWidth: ThreadCardLayout.METRIC_PILL_MIN_WIDTH,
+      minHeight: ThreadCardLayout.METRIC_PILL_HEIGHT
+    })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: ThreadCardLayout.METRIC_PILL_PAD_X, right: ThreadCardLayout.METRIC_PILL_PAD_X })
+    .borderRadius(ThreadCardLayout.METRIC_PILL_RADIUS)
+    .responseRegion(METRIC_RESPONSE_REGION)
     .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
     .accessibilityGroup(true)
     .id(label === '评论' ? 'thread-card-comment' : 'thread-card-share')
-    .accessibilityText(label === '分享' && this.metricCount(label) === 0
+    .accessibilityText(label === '分享' && this.metricCount(label) <= 0
       ? '分享'
       : `${label} ${this.metricCount(label) < 0 ? '数量未知' : this.metricCount(label)}`)
     .onClick(() => {
@@ -236,6 +324,12 @@ export struct ThreadPreviewCard {
 
   private fullBleedDividerColor(): ResourceColor {
     return themeModeStore.isDark ? '#18FFFFFF' : '#14000000';
+  }
+
+  private metricBottomPadding(): number {
+    return this.isFullBleed()
+      ? ThreadCardLayout.FULL_BLEED_METRIC_BOTTOM_PADDING
+      : ThreadCardLayout.METRIC_BOTTOM_PADDING;
   }
 
   private surfaceBackground(): ResourceColor {
@@ -321,16 +415,27 @@ export struct ThreadPreviewCard {
           if (this.menuBusy) {
             LoadingProgress().width(32).height(24).accessibilityText('正在处理帖子')
           } else {
-            // SDK没有裸横向三点符号，复用官方圆点组合，避免文字字体的基线偏移。
             Row() {
-              SymbolGlyph($r('sys.symbol.dot')).fontSize(8).maxFontScale(1).fontColor([AppTheme.TEXT_MUTED])
-              SymbolGlyph($r('sys.symbol.dot')).fontSize(8).maxFontScale(1).fontColor([AppTheme.TEXT_MUTED])
-              SymbolGlyph($r('sys.symbol.dot')).fontSize(8).maxFontScale(1).fontColor([AppTheme.TEXT_MUTED])
-            }.width(32).height(24).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-              .responseRegion({ x: -8, y: -12, width: 48, height: 48 })
-              .id('thread-card-more').accessibilityGroup(true).accessibilityText('更多').bindMenu(this.menu, {
-                systemMaterial: materialManager.officialOf(MaterialSlot.SHEET), transition: popupMotion()
-              })
+              SymbolGlyph($r('sys.symbol.chevron_down_L'))
+                .fontSize(16)
+                .maxFontScale(1)
+                .fontWeight(FontWeight.Medium)
+                .fontColor([AppTheme.TEXT_MUTED])
+            }
+            .width(28)
+            .height(24)
+            .borderRadius(12)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .responseRegion({ x: -10, y: -12, width: 48, height: 48 })
+            .clickEffect(motionConfig.clickEffect(ClickEffectLevel.MIDDLE))
+            .id('thread-card-more')
+            .accessibilityGroup(true)
+            .accessibilityText('更多')
+            .onClick((): void => {
+              this.openCardMenu(false);
+            })
+            .bindMenu(this.cardMenuOpen, this.activeMenuItems(), this.cardMenuOptions(Placement.BottomRight))
           }
         }
       }.alignItems(VerticalAlign.Center).flexShrink(0)
@@ -406,9 +511,12 @@ export struct ThreadPreviewCard {
                 .id('thread-card-forum-name')
             }
             .height(18)
-            .padding({ left: 3, right: 6 })
+            .padding({ left: 2.5, right: 6 })
             .borderRadius(9)
-            .backgroundColor(AppTheme.SURFACE_MUTED)
+            .backgroundColor(CardSurfaceStyle.forumPillBg())
+            .linearGradient(CardSurfaceStyle.forumPillGradient())
+            .border(CardSurfaceStyle.forumPillBorder())
+            .shadow(CardSurfaceStyle.forumPillShadow())
             .alignItems(VerticalAlign.Center)
             .accessibilityGroup(true)
             .accessibilityText(`来自 ${this.forumName.endsWith('吧') ? this.forumName : `${this.forumName}吧`}`)
@@ -450,9 +558,12 @@ export struct ThreadPreviewCard {
           .id('thread-card-forum-name')
       }
       .height(this.isNarrowCard() ? 22 : 24)
-      .padding({ left: 5, right: this.isNarrowCard() ? 8 : 10 })
+      .padding({ left: this.isNarrowCard() ? 3 : 4, right: this.isNarrowCard() ? 8 : 10 })
       .borderRadius(12)
-      .backgroundColor(AppTheme.SURFACE_MUTED)
+      .backgroundColor(CardSurfaceStyle.forumPillBg())
+      .linearGradient(CardSurfaceStyle.forumPillGradient())
+      .border(CardSurfaceStyle.forumPillBorder())
+      .shadow(CardSurfaceStyle.forumPillShadow())
       .alignItems(VerticalAlign.Center)
       .margin({ left: this.sidePadding(), top: this.sectionGap() })
       .accessibilityGroup(true)
@@ -547,6 +658,15 @@ export struct ThreadPreviewCard {
           .maxLines(this.summaryMaxLines())
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
+        } else if (this.isPlainSummary) {
+          Text(stripBidiControls(this.summary))
+            .fontSize(this.summarySize())
+            .fontColor(this.hasPrimaryTitle() ? AppTheme.TEXT_SUB : AppTheme.TEXT_MAIN)
+            .fontWeight(FontWeight.Normal)
+            .lineHeight(`${this.summaryLine()}fp`)
+            .maxLines(this.summaryMaxLines())
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
         } else {
           Text() {
             if (this.contentPieces.length > 0) {
@@ -609,24 +729,76 @@ export struct ThreadPreviewCard {
     return this.authorName.length > 0 ? this.authorName : '贴吧用户';
   }
 
+  private compactCoverPolicy(): ImageLoadPolicy {
+    void imageLoadStore.revision;
+    return imageLoadStore.currentPolicy();
+  }
+
+  private compactCoverUrl(): string {
+    if (this.images.length === 0) { return ''; }
+    const policy: ImageLoadPolicy = this.compactCoverPolicy();
+    if (policy.quality === ImageQuality.OFF) { return ''; }
+    const key: string = this.images[0];
+    const info: FeedImageInfo = feedImageInfo(key);
+    return feedPreviewSource(info, key, policy);
+  }
+
+  private compactCoverIsStaticGif(): boolean {
+    if (this.images.length === 0) { return false; }
+    const policy: ImageLoadPolicy = this.compactCoverPolicy();
+    if (policy.quality === ImageQuality.OFF || policy.gifPlays) { return false; }
+    const key: string = this.images[0];
+    return isGifFeedImage(feedImageInfo(key), key);
+  }
+
   /** 超紧凑外屏态（MICRO）：左小图缩略 + 右 2 行标题 + 极简作者/点赞数，避免短屏截断。 */
   @Builder
   MicroCard() {
     Row({ space: 10 }) {
       if (this.images.length > 0) {
         Stack({ alignContent: Alignment.BottomEnd }) {
-          Image(this.images[0])
+          if (this.compactCoverUrl().length > 0) {
+            Image(this.compactCoverUrl())
+              .width(72)
+              .height(72)
+              .objectFit(ImageFit.Cover)
+              .sourceSize(pxSourceSize(72, 72))
+              .autoResize(true)
+              .borderRadius(10)
+              .border(CardSurfaceStyle.mediaBorder())
+          } else {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.picture'))
+                .fontSize(20)
+                .fontColor([AppTheme.TEXT_MUTED])
+                .opacity(0.35)
+            }
             .width(72)
             .height(72)
-            .objectFit(ImageFit.Cover)
             .borderRadius(10)
+            .backgroundColor(AppTheme.SURFACE_MUTED)
+            .border(CardSurfaceStyle.mediaBorder())
+          }
           if (this.images.length > 1) {
             Text(`+${this.images.length}`)
               .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .fontFeature('"tnum" 1')
               .fontColor('#FFFFFFFF')
-              .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-              .borderRadius(4)
-              .backgroundColor('#88000000')
+              .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+              .borderRadius(CardSurfaceStyle.MEDIA_BADGE_SMALL_RADIUS)
+              .backgroundColor(CardSurfaceStyle.MEDIA_BADGE_BG)
+              .border(CardSurfaceStyle.MEDIA_BADGE_BORDER)
+              .margin({ right: 4, bottom: 4 })
+          } else if (this.compactCoverIsStaticGif()) {
+            Text('GIF')
+              .fontSize(9.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFFFF')
+              .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+              .borderRadius(CardSurfaceStyle.MEDIA_BADGE_SMALL_RADIUS)
+              .backgroundColor(CardSurfaceStyle.MEDIA_BADGE_BG)
+              .border(CardSurfaceStyle.MEDIA_BADGE_BORDER)
               .margin({ right: 4, bottom: 4 })
           }
         }
@@ -663,6 +835,7 @@ export struct ThreadPreviewCard {
     .padding({ left: 10, right: 10, top: 10, bottom: 10 })
     .borderRadius(12)
     .backgroundColor(AppTheme.CARD)
+    .shadow(CardSurfaceStyle.cardShadow(true))
     .onClick(() => { this.onOpenThread(); })
   }
 
@@ -672,24 +845,58 @@ export struct ThreadPreviewCard {
     Column({ space: 8 }) {
       if (this.images.length > 0) {
         Stack({ alignContent: Alignment.BottomEnd }) {
-          Image(this.images[0])
+          if (this.compactCoverUrl().length > 0) {
+            Image(this.compactCoverUrl())
+              .width('100%')
+              .constraintSize({
+                minHeight: 110,
+                maxHeight: this.maxMediaHeightVp > 0 ? this.maxMediaHeightVp : 260
+              })
+              .objectFit(ImageFit.Cover)
+              .sourceSize(pxSourceSize(
+                this.contentWidthHint > 0 ? this.contentWidthHint : 220,
+                this.maxMediaHeightVp > 0 ? this.maxMediaHeightVp : 260
+              ))
+              .autoResize(true)
+              .borderRadius({ topLeft: ThreadCardLayout.RADIUS, topRight: ThreadCardLayout.RADIUS })
+          } else {
+            Stack({ alignContent: Alignment.Center }) {
+              Text('未自动加载图片')
+                .fontSize(12)
+                .fontColor(AppTheme.TEXT_MUTED)
+            }
             .width('100%')
-            .constraintSize({
-              minHeight: 110,
-              maxHeight: this.maxMediaHeightVp > 0 ? this.maxMediaHeightVp : 260
-            })
-            .objectFit(ImageFit.Cover)
+            .height(110)
+            .backgroundColor(AppTheme.SURFACE_MUTED)
             .borderRadius({ topLeft: ThreadCardLayout.RADIUS, topRight: ThreadCardLayout.RADIUS })
+          }
           if (this.images.length > 1) {
             Text(`+${this.images.length}`)
               .fontSize(11)
+              .fontFeature('"tnum" 1')
               .fontWeight(FontWeight.Medium)
               .fontColor('#FFFFFFFF')
-              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .borderRadius(6)
-              .backgroundColor('#88000000')
+              .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 })
+              .borderRadius(CardSurfaceStyle.MEDIA_BADGE_RADIUS)
+              .backgroundColor(CardSurfaceStyle.MEDIA_BADGE_BG)
+              .border(CardSurfaceStyle.MEDIA_BADGE_BORDER)
+              .margin({ right: 8, bottom: 8 })
+          } else if (this.compactCoverIsStaticGif()) {
+            Text('GIF')
+              .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFFFF')
+              .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 })
+              .borderRadius(CardSurfaceStyle.MEDIA_BADGE_RADIUS)
+              .backgroundColor(CardSurfaceStyle.MEDIA_BADGE_BG)
+              .border(CardSurfaceStyle.MEDIA_BADGE_BORDER)
               .margin({ right: 8, bottom: 8 })
           }
+          Row()
+            .width('100%')
+            .height(0.5)
+            .backgroundColor(CardSurfaceStyle.compactCoverSeamColor())
+            .hitTestBehavior(HitTestMode.None)
         }
         .width('100%')
         .clip(true)
@@ -746,9 +953,14 @@ export struct ThreadPreviewCard {
     .alignItems(HorizontalAlign.Start)
     .borderRadius(ThreadCardLayout.RADIUS)
     .backgroundColor(AppTheme.CARD)
+    .shadow(CardSurfaceStyle.cardShadow(true))
     .clickEffect(motionConfig.clickEffect(ClickEffectLevel.LIGHT))
     .visualEffect(this.cardVisualEffect())
-    .onClick(() => { this.onOpenThread(); })
+    .gesture(LongPressGesture({ duration: 450, repeat: false }).onAction((): void => {
+      this.openCardMenu(true);
+    }))
+    .bindMenu(this.cardMenuOpen, this.activeMenuItems(), this.cardMenuOptions(Placement.BottomRight))
+    .onClick(() => { this.handleCardTap(); })
   }
 
   build() {
@@ -775,7 +987,10 @@ export struct ThreadPreviewCard {
             .height(20)
             .padding({ left: 3, right: 7 })
             .borderRadius(10)
-            .backgroundColor(AppTheme.SURFACE_MUTED)
+            .backgroundColor(CardSurfaceStyle.forumPillBg())
+            .linearGradient(CardSurfaceStyle.forumPillGradient())
+            .border(CardSurfaceStyle.forumPillBorder())
+            .shadow(CardSurfaceStyle.forumPillShadow())
             .alignItems(VerticalAlign.Center)
             .constraintSize({ maxWidth: '68%' })
             .accessibilityGroup(true)
@@ -794,7 +1009,10 @@ export struct ThreadPreviewCard {
             .height(20)
             .padding({ left: 3, right: 7 })
             .borderRadius(10)
-            .backgroundColor(AppTheme.SURFACE_MUTED)
+            .backgroundColor(CardSurfaceStyle.forumPillBg())
+            .linearGradient(CardSurfaceStyle.forumPillGradient())
+            .border(CardSurfaceStyle.forumPillBorder())
+            .shadow(CardSurfaceStyle.forumPillShadow())
             .alignItems(VerticalAlign.Center)
             .constraintSize({ maxWidth: '68%' })
             .accessibilityGroup(true)
@@ -826,10 +1044,11 @@ export struct ThreadPreviewCard {
         .width('100%')
         .alignItems(VerticalAlign.Center)
         .padding({ left: this.sidePadding(), right: this.sidePadding(), top: this.sectionGap(), bottom: this.bottomPadding() })
+        .bindMenu(this.cardMenuOpen, this.activeMenuItems(), this.cardMenuOptions(Placement.BottomRight))
       } else {
         this.ForumSourcePill()
         Row() {
-          Row({ space: 10 }) {
+          Row() {
             PostLikeButton({
               liked: threadLikeStore.liked(this.tid),
               count: threadLikeStore.displayCount(this.tid, this.agreeCount),
@@ -838,25 +1057,56 @@ export struct ThreadPreviewCard {
               itemGap: ThreadCardLayout.METRIC_ITEM_GAP,
               iconSize: ThreadCardLayout.METRIC_ICON_SIZE,
               textSize: ThreadCardLayout.METRIC_TEXT_SIZE,
-              textLineHeight: '15fp',
+              textWeight: FontWeight.Medium,
+              maxFontScale: FONT_SCALE_MAX_META,
+              textLineHeight: '16fp',
+              zeroText: '赞',
+              compactCount: true,
               activeIconColor: this.activeLikeColor(),
               inactiveIconColor: this.inactiveMetricColor(),
               activeTextColor: this.activeLikeColor(),
               inactiveTextColor: this.inactiveMetricColor(),
+              activeBackground: AppTheme.EMPHASIS_LIGHT,
+              inactiveBackground: Color.Transparent,
+              buttonRadius: ThreadCardLayout.METRIC_PILL_RADIUS,
+              horizontalAlign: FlexAlign.Center,
+              expandResponseRegion: METRIC_RESPONSE_REGION,
               controlId: 'thread-card-like',
-              minTapWidth: 44,
-              buttonPadding: { top: ThreadCardLayout.SECTION_GAP, bottom: this.bottomPadding(), left: 4, right: 6 },
+              minTapWidth: ThreadCardLayout.METRIC_PILL_MIN_WIDTH,
+              minTapHeight: ThreadCardLayout.METRIC_PILL_HEIGHT,
+              buttonPadding: { left: ThreadCardLayout.METRIC_PILL_PAD_X, right: ThreadCardLayout.METRIC_PILL_PAD_X },
               onToggle: (): void => {
                 this.onToggleLike();
               }
             })
+          }
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+
+          Row() {
             this.Metric($r('sys.symbol.message'), '评论')
-          }.alignItems(VerticalAlign.Center)
-          Blank()
-          this.Metric($r('sys.symbol.share'), '分享')
-        }.width('100%')
-          .padding({ left: this.sidePadding() - 4, right: this.sidePadding() - 4 })
-          .id('thread-card-metrics')
+          }
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+
+          Row() {
+            this.Metric($r('sys.symbol.share'), '分享')
+          }
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .padding({
+          left: this.sidePadding(),
+          right: this.sidePadding(),
+          top: this.sectionGap(),
+          bottom: this.metricBottomPadding()
+        })
+        .id('thread-card-metrics')
       }
       if (!this.multiColumn && !visualThemeStore.isPaper && feedCardStyleStore.isFullBleed) {
         Divider()
@@ -868,11 +1118,15 @@ export struct ThreadPreviewCard {
       .padding({ top: this.topPadding() })
       .borderRadius(this.isFullBleed() ? 0 : ThreadCardLayout.RADIUS)
       .backgroundColor(this.surfaceBackground())
+      .shadow(CardSurfaceStyle.cardShadow(!this.isFullBleed()))
       .clickEffect(this.isFullBleed() ? null : motionConfig.clickEffect(ClickEffectLevel.LIGHT))
       .border(visualThemeStore.isPaper && !this.multiColumn ? { width: { bottom: 0.5 }, color: AppTheme.DIVIDER } : { width: 0 })
       // 受光端：只声明"可以被照亮"，光源在发帖按钮上。
       .visualEffect(this.cardVisualEffect())
-      .onClick(() => { this.onOpenThread(); })
+      .gesture(LongPressGesture({ duration: 450, repeat: false }).onAction((): void => {
+        this.openCardMenu(true);
+      }))
+      .onClick(() => { this.handleCardTap(); })
     }
   }
 }

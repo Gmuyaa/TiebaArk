@@ -1,5 +1,6 @@
 import { openUserByIdentity } from '../navigation/UserNavigation';
 import { POST_NICKNAME_SIZE } from '../common/appearance/PostTypography';
+import { threadBadgeStore } from '../common/appearance/ThreadBadgeStore';
 import { isOnlyAuthorSort, ReplySortType, UserBrief } from '../model/ThreadDetail';
 import { AppTheme as BrandTheme, DetailTheme as AppTheme } from '../theme/Theme';
 import { AvatarComponent } from './AvatarComponent';
@@ -50,14 +51,14 @@ export struct ThreadAuthorBar {
             })
             .margin({ right: 6 })
 
-          if (this.author.growthLevel >= 0) {
+          if (threadBadgeStore.showPersonalLevel && this.author.growthLevel >= 0) {
             Row() {
               UserGrowthBadge({ level: this.author.growthLevel })
             }
             .margin({ right: 6 })
           }
 
-          if (this.levelText.length > 0) {
+          if (threadBadgeStore.showForumLevel && this.levelText.length > 0) {
             if (this.author.level > 0) {
               Row() {
                 ForumLevelBadge({ level: this.author.level, levelName: this.author.levelName })
@@ -67,7 +68,7 @@ export struct ThreadAuthorBar {
               this.LevelChip(this.levelText)
             }
           }
-          if (this.author.isBawu) {
+          if (threadBadgeStore.showBawuBadge && this.author.isBawu) {
             Row() {
               UserBawuBadge({
                 isBawu: this.author.isBawu,
@@ -101,7 +102,8 @@ export struct ThreadAuthorBar {
         kind: 'user',
         targetId: this.author.id,
         portrait: this.author.portraitUrl,
-        targetName: this.author.displayName
+        targetName: this.author.displayName,
+        flatStyle: true
       })
         .id('thread-author-follow').flexShrink(0)
     }
@@ -120,6 +122,10 @@ export struct ThreadMoreMenu {
   @Event onToggleOnlyAuthor: () => void = (): void => {};
   @Event onJumpFloor: () => void = (): void => {};
   @Event onJumpTop: () => void = (): void => {};
+  @Event onCopyLink: () => void = (): void => {};
+  @Event onCopyShareText: () => void = (): void => {};
+  @Event onGenerateShareCard: () => void = (): void => {};
+  @Event onOpenInBrowser: () => void = (): void => {};
   @Event onCommentPermission: () => void = (): void => {};
   @Event onDeleteThread: () => void = (): void => {};
 
@@ -149,6 +155,47 @@ export struct ThreadMoreMenu {
         .padding({ left: 14, right: 14, top: 12, bottom: 12 })
         .onClick((): void => { this.onJumpTop(); })
 
+      Divider()
+        .color(AppTheme.DIVIDER)
+        .strokeWidth(0.5)
+        .margin({ left: 12, right: 12, top: 2, bottom: 2 })
+
+      Text('复制链接')
+        .fontSize(14)
+        .textAlign(TextAlign.Center)
+        .fontColor(AppTheme.TEXT_MAIN)
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .id('thread-copy-link-entry')
+        .onClick((): void => { this.onCopyLink(); })
+
+      Text('复制分享文案')
+        .fontSize(14)
+        .textAlign(TextAlign.Center)
+        .fontColor(AppTheme.TEXT_MAIN)
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .id('thread-copy-share-text-entry')
+        .onClick((): void => { this.onCopyShareText(); })
+
+      Text('生成分享卡片')
+        .fontSize(14)
+        .textAlign(TextAlign.Center)
+        .fontColor(AppTheme.TEXT_MAIN)
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .id('thread-share-card-entry')
+        .onClick((): void => { this.onGenerateShareCard(); })
+
+      Text('浏览器打开')
+        .fontSize(14)
+        .textAlign(TextAlign.Center)
+        .fontColor(AppTheme.TEXT_MAIN)
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .id('thread-open-browser-entry')
+        .onClick((): void => { this.onOpenInBrowser(); })
+
       if (this.canManageReplyPermission) {
         Text('评论权限')
           .fontSize(14)
@@ -172,7 +219,7 @@ export struct ThreadMoreMenu {
           .onClick((): void => { this.onDeleteThread(); })
       }
     }
-    .width(120)
+    .width(136)
     .padding({ top: 4, bottom: 4 })
     .id('thread-more-menu')
   }

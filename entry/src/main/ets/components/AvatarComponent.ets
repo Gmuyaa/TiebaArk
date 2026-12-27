@@ -5,6 +5,7 @@ import { authSession } from '../auth/AuthSession';
 import { avatarTrace, avatarImageLoadFor, AvatarImageLoad } from '../utils/AvatarTrace';
 import { ImageLoadStore, imageLoadStore } from '../common/appearance/ImageLoadStore';
 import { ImageQuality, avatarVariant, avatarVariantForQuality } from '../model/ImageLoadPolicy';
+import { pxSourceSize } from '../utils/ImageDecodeSize';
 
 @ComponentV2
 export struct AvatarComponent {
@@ -23,43 +24,34 @@ export struct AvatarComponent {
   @Local private quality: ImageQuality = imageLoadStore.currentPolicy().quality;
   @Local private fallbackToNormal: boolean = false;
   /** 当前展示图在这次加载启动时的归属（捕获后不再跟随全局状态）。 */
-  @Local displayLoad: AvatarImageLoad = new AvatarImageLoad();
-  /** 最近一张已加载完成的头像地址：换地址加载期间作底图承接，避免重建 Image 露出占位圆。 */
-  @Local private loadedUrl: string = '';
+  private displayLoad: AvatarImageLoad = new AvatarImageLoad();
   private lastUrl: string = '';
   private lastResolved: string = '';
-  private lastFallbackName: string = '';
 
   @Monitor('url', 'fallbackName', 'imageLoad.revision')
   onUrlChanged(): void {
     const urlChanged: boolean = this.url !== this.lastUrl;
-    const ownerChanged: boolean = this.lastFallbackName.length > 0 && this.fallbackName !== this.lastFallbackName;
     const nextQuality: ImageQuality = this.imageLoad.currentPolicy().quality;
     if (urlChanged || nextQuality !== this.quality) {
       this.quality = nextQuality;
       this.fallbackToNormal = false;
     }
-    const nextResolved: string = this.resolvedUrl();
-    if (nextResolved.length === 0 || ownerChanged) {
-      this.loadedUrl = '';
-    }
+    const nextResolved: string = this.resolvedUrlValue;
     if (urlChanged || nextResolved !== this.lastResolved || this.imageFailed) {
       this.imageFailed = false;
       this.displayLoad = avatarImageLoadFor(this.url, 0, authSession.avatarRevision);
     }
     this.lastUrl = this.url;
     this.lastResolved = nextResolved;
-    this.lastFallbackName = this.fallbackName;
   }
 
   aboutToAppear(): void {
-    // 首帧的 url 不会触发 @Monitor：这里补一次捕获，
-    // 否则最初的 image-loaded 会报出 0 版本，看不出 URL 究竟有没有变过。
     this.lastUrl = '\u0000';
     this.onUrlChanged();
   }
 
-  private resolvedUrl(): string {
+  @Computed
+  get resolvedUrlValue(): string {
     if (this.quality === ImageQuality.OFF || this.url.length === 0) {
       return '';
     }
@@ -75,28 +67,20 @@ export struct AvatarComponent {
     avatarTrace(stage, load.traceId, `tag=${this.traceTag} src=${load.source} rev=${load.revision}`);
   }
 
-  /** 回调闭包持有发起加载时的地址和归属；旧请求不能误报新图加载完成。 */
-  private completeHandler(resolved: string, load: AvatarImageLoad): () => void {
-    return (): void => {
-      if (resolved !== this.resolvedUrl() || load !== this.displayLoad) { return; }
-      this.loadedUrl = resolved;
-      this.traceLoad('image-loaded', load);
-    };
+  private handleComplete(): void {
+    this.traceLoad('image-loaded', this.displayLoad);
   }
 
-  /** 高清/极小头像失败时自动回退普通地址一次；旧图加载失败不能隐藏当前的新图。 */
-  private errorHandler(resolved: string, load: AvatarImageLoad): () => void {
-    return (): void => {
-      if (resolved !== this.resolvedUrl() || load !== this.displayLoad) { return; }
-      const normal: string = avatarVariant(this.url, false);
-      if (!this.fallbackToNormal && resolved !== normal) {
-        this.fallbackToNormal = true;
-        return;
-      }
-      this.imageFailed = true;
-      this.loadedUrl = '';
-      this.traceLoad('image-error', load);
-    };
+  /** 高清/极小头像失败时自动回退普通地址一次。 */
+  private handleError(): void {
+    const resolved: string = this.resolvedUrlValue;
+    const normal: string = avatarVariant(this.url, false);
+    if (!this.fallbackToNormal && resolved !== normal) {
+      this.fallbackToNormal = true;
+      return;
+    }
+    this.imageFailed = true;
+    this.traceLoad('image-error', this.displayLoad);
   }
 
   build() {
@@ -107,7 +91,7 @@ export struct AvatarComponent {
         .fill(this.bgColor ?? AppTheme.AVATAR_BG)
 
       // 文字回退：URL 为空、关闭自动加载或图片加载失败时显示
-      if (this.resolvedUrl().length === 0 || this.imageFailed) {
+      if (this.resolvedUrlValue.length === 0 || this.imageFailed) {
         Text(this.fallbackName.length > 0 ? this.fallbackName.charAt(0) : '?')
           .fontSize(this.avatarSize * 0.42).maxFontScale(1)
           .fontColor(AppTheme.TEXT_MAIN)
@@ -116,28 +100,17 @@ export struct AvatarComponent {
           .height(this.avatarSize)
       }
 
-      // 换地址加载期间保留最近一张已完成的图片（已命中缓存，syncLoad 避免过渡帧露底圆）。
-      if (this.loadedUrl.length > 0 && this.loadedUrl !== this.resolvedUrl() &&
-        this.resolvedUrl().length > 0 && !this.imageFailed) {
-        Image(this.loadedUrl)
+      // 常驻单 Image 就地切换地址，不做 ForEach 销毁重建，也不启用 syncLoad 避免阻塞主线程解码。
+      if (this.resolvedUrlValue.length > 0 && !this.imageFailed) {
+        Image(this.resolvedUrlValue)
           .width(this.avatarSize)
           .height(this.avatarSize)
           .borderRadius(this.avatarSize / 2)
           .objectFit(ImageFit.Cover)
-          .syncLoad(true)
-      }
-
-      // 头像图片：解析地址非空且未失败时叠加显示；按实际地址做 key 保证切档立刻替换。
-      if (this.resolvedUrl().length > 0 && !this.imageFailed) {
-        ForEach([this.resolvedUrl()], (src: string) => {
-          Image(src)
-            .width(this.avatarSize)
-            .height(this.avatarSize)
-            .borderRadius(this.avatarSize / 2)
-            .objectFit(ImageFit.Cover)
-            .onComplete(this.completeHandler(src, this.displayLoad))
-            .onError(this.errorHandler(src, this.displayLoad))
-        }, (src: string) => src)
+          .sourceSize(pxSourceSize(this.avatarSize, this.avatarSize))
+          .autoResize(true)
+          .onComplete((): void => { this.handleComplete(); })
+          .onError((): void => { this.handleError(); })
       }
     }
     .width(this.avatarSize)

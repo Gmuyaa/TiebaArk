@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { DirectoryResponse, PublicProfileResponse, TiebaApi, UserPostsResponse } from '../api/TiebaApi';
+import { DirectoryResponse, ForumApi } from '../api/ForumApi';
+import { PublicProfileResponse, UserApi, UserPostsResponse } from '../api/UserApi';
 import { authSession } from '../auth/AuthSession';
 import { UserPostItem, mergeUserReplies } from '../model/MyContent';
 import { ProfileForum, UserProfileInfo, avatarIdentity } from '../model/UserProfile';
@@ -30,7 +31,8 @@ export class UserPageVM {
   private portraitIdentity: string = '';
   private page: number = 0;
   private request: number = 0;
-  private api: TiebaApi = new TiebaApi();
+  private userApi: UserApi = new UserApi();
+  private forumApi: ForumApi = new ForumApi();
   private forumAvatars: Map<number, string> = new Map<number, string>();
 
   async initialize(context: common.UIAbilityContext, uid: number, portrait: string, tab: number = 0): Promise<void> {
@@ -48,7 +50,7 @@ export class UserPageVM {
     const followGuard: FollowReadGuard = new FollowReadGuard();
     try {
       const device = await DeviceIdentity.ensure(context);
-      const response: PublicProfileResponse = await this.api.fetchPublicProfile(
+      const response: PublicProfileResponse = await this.userApi.fetchPublicProfile(
         device, authSession.session(), this.uid, this.portrait);
       if (request !== this.request) { return; }
       if (response.ok) {
@@ -112,7 +114,7 @@ export class UserPageVM {
     plan.label = 'UserPageVM';
     plan.stopped = (): boolean => request !== this.request;
     plan.fetch = async (_name: string, forumId: number): Promise<string> => {
-      const response: DirectoryResponse = await this.api.fetchDirectory(device, session, 'forum', forumId);
+      const response: DirectoryResponse = await this.forumApi.fetchDirectory(device, session, 'forum', forumId);
       return response.ok ? response.data.forum.avatar : '';
     };
     plan.apply = (_name: string, forumId: number, url: string): void => {
@@ -143,7 +145,7 @@ export class UserPageVM {
     try {
       const device = await DeviceIdentity.ensure(context);
       if (tab === 2) {
-        const response: PublicProfileResponse = await this.api.fetchPublicProfile(
+        const response: PublicProfileResponse = await this.userApi.fetchPublicProfile(
           device, authSession.session(), this.uid, this.portrait, page);
         if (request !== this.request) { return; }
         if (!response.ok) { throw new Error(response.describeFailure()); }
@@ -161,7 +163,7 @@ export class UserPageVM {
         await this.loadForumAvatars(device, request);
         if (request !== this.request) { return; }
       } else {
-        const response: UserPostsResponse = await this.api.fetchPublicUserPosts(
+        const response: UserPostsResponse = await this.userApi.fetchPublicUserPosts(
           device, authSession.session(), this.uid, tab === 0 ? 1 : 0, page, 20);
         if (request !== this.request) { return; }
         if (!response.ok) { throw new Error(response.describeFailure()); }
@@ -206,7 +208,7 @@ export class UserPageVM {
     plan.label = 'UserPageVM/post';
     plan.stopped = (): boolean => request !== this.request;
     plan.fetch = async (_name: string, forumId: number): Promise<string> => {
-      const response: DirectoryResponse = await this.api.fetchDirectory(device, session, 'forum', forumId);
+      const response: DirectoryResponse = await this.forumApi.fetchDirectory(device, session, 'forum', forumId);
       return response.ok ? response.data.forum.avatar : '';
     };
     // 每张成功就发布；尾部慢请求不能拖住已经拿到的首屏头像。

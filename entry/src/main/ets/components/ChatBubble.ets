@@ -15,6 +15,7 @@ import { ContentKind, ContentPiece, portraitUrl } from '../model/ThreadDetail';
 import { emojiSrc } from '../common/emoji/EmojiSrc';
 import { formatChatDividerTime } from '../model/TimeFormatter';
 import { AppTheme } from '../theme/Theme';
+import { pxSourceSize } from '../utils/ImageDecodeSize';
 
 /** 系统消息（非聊天内容）的类型：10 = 会话状态，22 = 已读回执。 */
 const MSG_TYPE_SYSTEM: number = 10;
@@ -107,7 +108,8 @@ export struct ChatBubble {
   }
 
   /** 正文分片：官方表情 `#(xxx)` 会拆成 EMOJI 片段，其余保持文本。 */
-  private pieces(): ContentPiece[] {
+  @Computed
+  get parsedPieces(): ContentPiece[] {
     return ContentPiece.splitTextAndEmoji(this.message.text());
   }
 
@@ -134,6 +136,8 @@ export struct ChatBubble {
       .width(this.imageWidth(img))
       .height(this.imageHeight(img))
       .objectFit(ImageFit.Cover)
+      .sourceSize(pxSourceSize(this.imageWidth(img), this.imageHeight(img)))
+      .autoResize(true)
       .borderRadius(12)
       .backgroundColor(AppTheme.SURFACE_MUTED)
       .geometryTransition(this.sharedTransitionEnabled && img.src.length > 0
@@ -163,8 +167,7 @@ export struct ChatBubble {
       AvatarComponent({
         url: this.avatarUrl(),
         avatarSize: 36,
-        fallbackName: this.message.fromSelf ? '我' : this.message.peer.displayName(),
-        traceTag: 'chat-bubble'
+        fallbackName: this.message.fromSelf ? '我' : this.message.peer.displayName()
       });
     }.width(36).height(36).borderRadius(18).clip(true).flexShrink(0).accessibilityLevel('no')
   }
@@ -173,7 +176,7 @@ export struct ChatBubble {
   @Builder
   BubbleText() {
     Text() {
-      ForEach(this.pieces(), (piece: ContentPiece, index: number) => {
+      ForEach(this.parsedPieces, (piece: ContentPiece, index: number) => {
         if (piece.kind === ContentKind.EMOJI && piece.emojiUrl.length > 0) {
           ImageSpan(emojiSrc(piece.emojiUrl))
             .width(18)

@@ -1,5 +1,6 @@
 import { ThreadPollInfo, ThreadPollOption } from '../model/ThreadDetail';
 import { AppTheme } from '../theme/Theme';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import { formatFullTime } from '../model/TimeFormatter';
 
 @ComponentV2
@@ -51,6 +52,21 @@ export struct ThreadPollCard {
     return Math.min(100, Math.round((option.num * 100) / total));
   }
 
+  private resultFillGradient(option: ThreadPollOption): LinearGradientOptions {
+    const ratio: number = Math.max(0, Math.min(1, this.percentOf(option) / 100));
+    const fill: ResourceColor = option.isPolled ? AppTheme.ACCENT_LIGHT : AppTheme.SURFACE_MUTED;
+    if (ratio <= 0) {
+      return { angle: 90, colors: [[Color.Transparent, 0], [Color.Transparent, 1]] };
+    }
+    if (ratio >= 1) {
+      return { angle: 90, colors: [[fill, 0], [fill, 1]] };
+    }
+    return {
+      angle: 90,
+      colors: [[fill, 0], [fill, ratio], [Color.Transparent, ratio], [Color.Transparent, 1]]
+    };
+  }
+
   private statusLabel(): string {
     const mode: string = this.poll.isMulti ? '多选' : '单选';
     if (this.poll.isEnded()) { return `${mode}  已结束`; }
@@ -69,7 +85,7 @@ export struct ThreadPollCard {
   }
 
   build() {
-    Column({ space: 10 }) {
+    Column({ space: 12 }) {
       Row({ space: 8 }) {
         Text(this.poll.title.length > 0 ? this.poll.title : '投票')
           .fontSize(15)
@@ -80,9 +96,10 @@ export struct ThreadPollCard {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(this.statusLabel())
           .fontSize(11)
-          .fontColor(this.poll.isEnded() ? AppTheme.TEXT_MUTED : AppTheme.ACCENT)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.poll.isEnded() ? AppTheme.TEXT_MUTED : AppTheme.ACCENT_DARK)
           .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-          .backgroundColor(this.poll.isEnded() ? AppTheme.DIVIDER : AppTheme.ACCENT_LIGHT)
+          .backgroundColor(this.poll.isEnded() ? AppTheme.SURFACE_MUTED : AppTheme.ACCENT_LIGHT)
           .borderRadius(999)
       }
       .width('100%')
@@ -96,9 +113,10 @@ export struct ThreadPollCard {
       .width('100%')
 
       Row({ space: 8 }) {
-        Text(`${this.poll.totalNum} 人参与${this.deadlineText().length > 0 ? `  ${this.deadlineText()}` : ''}`)
+        Text(`${this.poll.totalNum} 人参与${this.deadlineText().length > 0 ? ` · ${this.deadlineText()}` : ''}`)
           .fontSize(12)
           .fontColor(AppTheme.TEXT_MUTED)
+          .fontFeature('"tnum" 1')
           .layoutWeight(1)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -107,9 +125,9 @@ export struct ThreadPollCard {
             .fontSize(13)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.selectedIds.length > 0 && !this.pending ? AppTheme.ON_ACCENT : AppTheme.TEXT_MUTED)
-            .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+            .padding({ left: 16, right: 16, top: 6, bottom: 6 })
             .backgroundColor(this.selectedIds.length > 0 && !this.pending ? AppTheme.ACCENT : AppTheme.DIVIDER)
-            .borderRadius(999)
+            .borderRadius(AppTheme.PILL_RADIUS)
             .onClick((): void => {
               if (this.pending || this.selectedIds.length === 0) { return; }
               this.onVote(this.selectedIds.slice());
@@ -120,10 +138,10 @@ export struct ThreadPollCard {
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .padding(12)
-    .backgroundColor(AppTheme.SURFACE_MUTED)
-    .border({ width: 0.5, color: AppTheme.DIVIDER })
-    .borderRadius(12)
+    .padding(14)
+    .backgroundColor(CardSurfaceStyle.quoteSurfaceBg())
+    .border(CardSurfaceStyle.subReplyBorder())
+    .borderRadius(14)
   }
 
   @Builder
@@ -137,26 +155,29 @@ export struct ThreadPollCard {
               .height(36)
               .objectFit(ImageFit.Cover)
               .borderRadius(6)
+              .border(CardSurfaceStyle.mediaBorder())
               .onClick((): void => { this.onOpenImage(option.image); })
           }
           Row({ space: 6 }) {
             Text(option.text.length > 0 ? option.text : `选项 ${option.id}`)
               .fontSize(14)
               .fontWeight(option.isPolled ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(option.isPolled ? AppTheme.ACCENT : AppTheme.TEXT_MAIN)
+              .fontColor(option.isPolled ? AppTheme.ACCENT_DARK : AppTheme.TEXT_MAIN)
               .layoutWeight(1)
             if (option.isPolled) {
               Text('已选')
                 .fontSize(11)
-                .fontColor(AppTheme.ACCENT)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(AppTheme.ACCENT_DARK)
             }
           }
           .layoutWeight(1)
 
-          Text(`${this.percentOf(option)}%  ${option.num}票`)
+          Text(`${this.percentOf(option)}% · ${option.num}票`)
             .fontSize(12)
             .fontWeight(option.isPolled ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(option.isPolled ? AppTheme.ACCENT : AppTheme.TEXT_SUB)
+            .fontColor(option.isPolled ? AppTheme.ACCENT_DARK : AppTheme.TEXT_SUB)
+            .fontFeature('"tnum" 1')
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
@@ -164,23 +185,22 @@ export struct ThreadPollCard {
         Row() {
           Row()
             .width(`${this.percentOf(option)}%`)
-            .height(4)
-            .borderRadius(2)
+            .height(3)
+            .borderRadius(1.5)
             .backgroundColor(option.isPolled ? AppTheme.ACCENT : AppTheme.TEXT_MUTED)
         }
         .width('100%')
-        .height(4)
-        .borderRadius(2)
+        .height(3)
+        .borderRadius(1.5)
         .backgroundColor(AppTheme.DIVIDER)
       }
       .width('100%')
-      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+      .padding({ left: 12, right: 12, top: 10, bottom: 10 })
       .backgroundColor(AppTheme.CARD)
-      .border({
-        width: option.isPolled ? 1 : 0.5,
-        color: option.isPolled ? AppTheme.ACCENT : AppTheme.DIVIDER
-      })
-      .borderRadius(8)
+      .linearGradient(this.resultFillGradient(option))
+      .border(option.isPolled ? { width: 1, color: AppTheme.ACCENT } : CardSurfaceStyle.subReplyBorder())
+      .borderRadius(10)
+      .clip(true)
     } else {
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.Center }) {
@@ -207,23 +227,22 @@ export struct ThreadPollCard {
             .height(36)
             .objectFit(ImageFit.Cover)
             .borderRadius(6)
+            .border(CardSurfaceStyle.mediaBorder())
             .onClick((): void => { this.onOpenImage(option.image); })
         }
 
         Text(option.text.length > 0 ? option.text : `选项 ${option.id}`)
           .fontSize(14)
-          .fontColor(this.isSelected(option.id) ? AppTheme.ACCENT : AppTheme.TEXT_MAIN)
+          .fontWeight(this.isSelected(option.id) ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.isSelected(option.id) ? AppTheme.ACCENT_DARK : AppTheme.TEXT_MAIN)
           .layoutWeight(1)
       }
       .width('100%')
-      .constraintSize({ minHeight: 42 })
-      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+      .constraintSize({ minHeight: 44 })
+      .padding({ left: 12, right: 12, top: 9, bottom: 9 })
       .backgroundColor(this.isSelected(option.id) ? AppTheme.ACCENT_LIGHT : AppTheme.CARD)
-      .border({
-        width: this.isSelected(option.id) ? 1 : 0.5,
-        color: this.isSelected(option.id) ? AppTheme.ACCENT : AppTheme.DIVIDER
-      })
-      .borderRadius(8)
+      .border(this.isSelected(option.id) ? { width: 1, color: AppTheme.ACCENT } : CardSurfaceStyle.subReplyBorder())
+      .borderRadius(10)
       .alignItems(VerticalAlign.Center)
       .onClick((): void => { this.toggleOption(option.id); })
     }

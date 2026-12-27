@@ -1,11 +1,15 @@
 /** 一级回复组件。点赞使用可观察状态对象，正文与楼中楼入口共用回复目标。 */
 
 import { openUserByIdentity } from '../navigation/UserNavigation';
-import { PostItem, SubPostItem } from '../model/ThreadDetail';
+import { ContentKind, ContentPiece, PostItem, SubPostItem } from '../model/ThreadDetail';
 import { AgreeState } from '../viewmodel/AgreeActionVM';
 import { AppTheme as BrandTheme, DetailTheme } from '../theme/Theme';
-import { COMMENT_NICKNAME_SIZE } from '../common/appearance/PostTypography';
+import { COMMENT_BODY_LINE_HEIGHT, COMMENT_BODY_SIZE, COMMENT_NICKNAME_SIZE } from '../common/appearance/PostTypography';
+import { threadBadgeStore } from '../common/appearance/ThreadBadgeStore';
+import { CollapseSurface, shouldCollapseCommentPieces } from '../model/LongTextCollapse';
+import { CollapseToggleRow } from './CollapseToggleRow';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import { AvatarComponent } from './AvatarComponent';
 import { ThreadAuthorBadge } from './ThreadAuthorBadge';
 import { UserBawuBadge } from './RoleBadge';
@@ -15,6 +19,8 @@ import { ReplyMetaBar } from './ReplyMetaBar';
 import { CommentMetadata } from './CommentMetadata';
 import { SubReplyPreviewBox } from './SubReplyPreviewBox';
 import { CommentActionHost } from './CommentActionHost';
+import { CommentActionSheetState } from './CommentActionSheet';
+import { ReplyRichBody } from './ReplyRichBody';
 import { postCommentTarget } from '../model/CommentAction';
 
 const AVATAR_SIZE: number = 36;
@@ -25,16 +31,34 @@ const NAME_BODY_GAP: number = 8;
 const BODY_META_GAP: number = 10;
 const SUB_BOX_GAP: number = 10;
 
-// 禁止加 @ReusableV2：正文通过 @BuilderParam bodyBuilder 传入外部闭包，组件复用时 @BuilderParam 不更新，会导致评论正文与用户错位。
+/** 按卡片形态、媒体复杂度与楼中楼有无分池复用，避免跳楼回顶时整批销毁与重建评论卡片。 */
+export function replyReuseId(item: PostItem, cardStyle: boolean, hasSubPreview: boolean): string {
+  let hasRichMedia: boolean = false;
+  for (let i: number = 0; i < item.contents.length; i++) {
+    const kind: ContentKind = item.contents[i].kind;
+    if (kind !== ContentKind.TEXT) {
+      hasRichMedia = true;
+      break;
+    }
+  }
+  return `${cardStyle ? 'c' : 'f'}_${hasRichMedia ? 'r' : 't'}_${hasSubPreview ? 's' : 'p'}`;
+}
+
+@ReusableV2
 @ComponentV2
 export struct ReplyItem {
   @Param tid: number = 0;
   @Param threadTitle: string = '';
+  @Param actionSheet: CommentActionSheetState | undefined = undefined;
   @Param canDelete: boolean = false;
   @Param deletePending: boolean = false;
+  @Param canToggleOnlyAuthor: boolean = false;
+  @Param onlyAuthorActive: boolean = false;
   @Param canDeleteSub: (sub: SubPostItem) => boolean = (_sub: SubPostItem): boolean => false;
   @Event onDelete: () => void = (): void => {};
   @Event onDeleteSub: (sub: SubPostItem) => void = (_sub: SubPostItem): void => {};
+  @Event onReplySub: (sub: SubPostItem) => void = (_sub: SubPostItem): void => {};
+  @Event onToggleOnlyAuthor: () => void = (): void => {};
   @Require @Param item: PostItem;
   @Param isThreadAuthor: boolean = false;
 
@@ -49,17 +73,18 @@ export struct ReplyItem {
   @Param cardStyle: boolean = false;
   /** 本地临时插入评论的入场高亮态，由 VM 在 1800ms 后自动清除。 */
   @Param isHighlighted: boolean = false;
-  @BuilderParam bodyBuilder: () => void = this.emptyBody;
+  @Param bodyImageWidth: number = 0;
+  @Param screenDensity: number = 3;
+  @Param bodyExpanded: boolean = false;
 
   @Event onToggleLike: () => void = (): void => {};
+  @Event onToggleExpand: () => void = (): void => {};
   @Event onReply: () => void = (): void => {};
   @Event onOpenSubDetail: () => void = (): void => {};
   @Event onRetrySubPosts: () => void = (): void => {};
   @Event onViewImage: (url: string) => void = (): void => {};
-
-  @Builder
-  emptyBody() {
-  }
+  @Event onOpenGalleryImage: (imageUrls: string[], index: number, pieces: ContentPiece[]) => void =
+    (_urls: string[], _index: number, _pieces: ContentPiece[]): void => {};
 
   /** 本地临时插入评论优先展示"刚刚"，有真实楼层号时辅以弱化楼层号，降低跳号违和感。 */
   private displayTimeText(): string {
@@ -74,10 +99,34 @@ export struct ReplyItem {
     return this.subPosts.length > 0 || this.subLoading || this.subErrorText.length > 0;
   }
 
+  @Computed
+  get isLongBody(): boolean {
+    return shouldCollapseCommentPieces(this.item.contents, this.bodyImageWidth,
+      COMMENT_BODY_SIZE, COMMENT_BODY_LINE_HEIGHT);
+  }
+
+  private isBodyCollapsed(): boolean {
+    return this.isLongBody && !this.bodyExpanded;
+  }
+
   build() {
-    CommentActionHost({ target: postCommentTarget(this.item, this.tid, this.threadTitle),
-      canDelete: this.canDelete, deletePending: this.deletePending, onDelete: this.onDelete,
-      content: (): void => { this.ReplyContent(); } })
+    CommentActionHost({
+      target: postCommentTarget(this.item, this.tid, this.threadTitle, this.isThreadAuthor),
+      actionSheet: this.actionSheet,
+      canDelete: this.canDelete,
+      deletePending: this.deletePending,
+      canReply: true,
+      canToggleOnlyAuthor: this.isThreadAuthor && this.canToggleOnlyAuthor,
+      onlyAuthorActive: this.onlyAuthorActive,
+      onDelete: this.onDelete,
+      onReply: this.onReply,
+      onOpenAuthor: (): void => {
+        openUserByIdentity(this.item.author.id, this.item.author.portraitUrl,
+          this.item.author.displayName, this.getUIContext());
+      },
+      onToggleOnlyAuthor: this.onToggleOnlyAuthor,
+      content: (): void => { this.ReplyContent(); }
+    })
   }
 
   @Builder
@@ -99,15 +148,17 @@ export struct ReplyItem {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .onClick(() => { openUserByIdentity(this.item.author.id, this.item.author.portraitUrl, this.item.author.displayName, this.getUIContext()); })
-              UserGrowthBadge({ level: this.item.author.growthLevel })
-              if (this.item.author.level > 0) {
+              if (threadBadgeStore.showPersonalLevel && this.item.author.growthLevel >= 0) {
+                UserGrowthBadge({ level: this.item.author.growthLevel })
+              }
+              if (threadBadgeStore.showForumLevel && this.item.author.level > 0) {
                 ForumLevelBadge({ level: this.item.author.level, levelName: this.item.author.levelName })
                   .flexShrink(0).accessibilityText(`吧内等级 ${this.item.author.level} ${this.item.author.levelName}`)
               }
               if (this.isThreadAuthor) {
                 ThreadAuthorBadge();
               }
-              if (this.item.author.isBawu) {
+              if (threadBadgeStore.showBawuBadge && this.item.author.isBawu) {
                 UserBawuBadge({
                   isBawu: this.item.author.isBawu,
                   bawuType: this.item.author.bawuType,
@@ -139,11 +190,32 @@ export struct ReplyItem {
 
         // 取消正文左缩进，最大化卡片内阅读宽度；点击正文即可回复。
         Column() {
-          this.bodyBuilder();
+          ReplyRichBody({
+            pieces: this.item.contents,
+            imageWidth: this.bodyImageWidth,
+            screenDensity: this.screenDensity,
+            cardStyle: this.cardStyle,
+            collapsed: this.isBodyCollapsed(),
+            collapseSurface: CollapseSurface.CARD,
+            onOpenGalleryImage: this.onOpenGalleryImage
+          })
         }
         .width('100%')
         .margin({ top: 9 })
-        .onClick(() => { this.onReply(); })
+        .onClick(() => {
+          if (this.actionSheet !== undefined && this.actionSheet.consumeRecentLongPress()) { return; }
+          this.onReply();
+        })
+
+        if (this.isLongBody) {
+          CollapseToggleRow({
+            expanded: this.bodyExpanded,
+            expandLabel: '展开',
+            collapseLabel: '收起',
+            onToggle: (): void => { this.onToggleExpand(); }
+          })
+            .margin({ top: 4 })
+        }
 
         // 回复入口、楼主回复标签与点赞（位于预览区上方）。
         ReplyMetaBar({
@@ -162,13 +234,16 @@ export struct ReplyItem {
             tid: this.tid,
             parentPid: this.item.pid,
             threadTitle: this.threadTitle,
+            actionSheet: this.actionSheet,
             subPosts: this.subPosts,
             canDeleteSub: this.canDeleteSub,
             deletePending: this.deletePending,
             onDeleteSub: this.onDeleteSub,
+            onReplySub: this.onReplySub,
             totalCount: this.subTotalCount,
             loading: this.subLoading,
             errorText: this.subErrorText,
+            contentWidthVp: Math.max(0, this.bodyImageWidth - 24),
             onOpenDetail: this.onOpenSubDetail,
             onRetry: this.onRetrySubPosts,
             onViewImage: this.onViewImage
@@ -186,7 +261,8 @@ export struct ReplyItem {
       })
       .borderRadius(ThreadCardLayout.RADIUS)
       .backgroundColor(this.isHighlighted ? DetailTheme.ACCENT_LIGHT : BrandTheme.CARD)
-      .animation({ duration: 360, curve: Curve.EaseOut })
+      .shadow(CardSurfaceStyle.cardShadow(true))
+      .animation(this.item.isLocalInserted ? { duration: 360, curve: Curve.EaseOut } : undefined)
     } else {
       Column() {
         // 左右双栏：左栏只有头像；右栏是「用户名行 → 正文 → 底部行 → 灰块」整列。
@@ -208,15 +284,17 @@ export struct ReplyItem {
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .onClick(() => { openUserByIdentity(this.item.author.id, this.item.author.portraitUrl, this.item.author.displayName, this.getUIContext()); })
-                UserGrowthBadge({ level: this.item.author.growthLevel })
-                if (this.item.author.level > 0) {
+                if (threadBadgeStore.showPersonalLevel && this.item.author.growthLevel >= 0) {
+                  UserGrowthBadge({ level: this.item.author.growthLevel })
+                }
+                if (threadBadgeStore.showForumLevel && this.item.author.level > 0) {
                   ForumLevelBadge({ level: this.item.author.level, levelName: this.item.author.levelName })
                     .flexShrink(0).accessibilityText(`吧内等级 ${this.item.author.level} ${this.item.author.levelName}`)
                 }
                 if (this.isThreadAuthor) {
                   ThreadAuthorBadge();
                 }
-                if (this.item.author.isBawu) {
+                if (threadBadgeStore.showBawuBadge && this.item.author.isBawu) {
                   UserBawuBadge({
                     isBawu: this.item.author.isBawu,
                     bawuType: this.item.author.bawuType,
@@ -243,11 +321,32 @@ export struct ReplyItem {
 
             // 时间与 IP 下方接正文，保留紧凑间距（NAME_BODY_GAP）。
             Column() {
-              this.bodyBuilder();
+              ReplyRichBody({
+                pieces: this.item.contents,
+                imageWidth: this.bodyImageWidth,
+                screenDensity: this.screenDensity,
+                cardStyle: this.cardStyle,
+                collapsed: this.isBodyCollapsed(),
+                collapseSurface: CollapseSurface.DETAIL,
+                onOpenGalleryImage: this.onOpenGalleryImage
+              })
             }
             .width('100%')
             .margin({ top: NAME_BODY_GAP })
-            .onClick(() => { this.onReply(); })
+            .onClick(() => {
+              if (this.actionSheet !== undefined && this.actionSheet.consumeRecentLongPress()) { return; }
+              this.onReply();
+            })
+
+            if (this.isLongBody) {
+              CollapseToggleRow({
+                expanded: this.bodyExpanded,
+                expandLabel: '展开',
+                collapseLabel: '收起',
+                onToggle: (): void => { this.onToggleExpand(); }
+              })
+                .margin({ top: 4 })
+            }
 
             // 底部：回复入口、楼主回复标签与点赞。
             ReplyMetaBar({
@@ -266,13 +365,16 @@ export struct ReplyItem {
                 tid: this.tid,
                 parentPid: this.item.pid,
                 threadTitle: this.threadTitle,
+                actionSheet: this.actionSheet,
                 subPosts: this.subPosts,
                 canDeleteSub: this.canDeleteSub,
                 deletePending: this.deletePending,
                 onDeleteSub: this.onDeleteSub,
+                onReplySub: this.onReplySub,
                 totalCount: this.subTotalCount,
                 loading: this.subLoading,
                 errorText: this.subErrorText,
+                contentWidthVp: Math.max(0, this.bodyImageWidth - 24),
                 onOpenDetail: this.onOpenSubDetail,
                 onRetry: this.onRetrySubPosts,
                 onViewImage: this.onViewImage
@@ -294,7 +396,7 @@ export struct ReplyItem {
       }
       .width('100%')
       .backgroundColor(this.isHighlighted ? DetailTheme.ACCENT_LIGHT : Color.Transparent)
-      .animation({ duration: 360, curve: Curve.EaseOut })
+      .animation(this.item.isLocalInserted ? { duration: 360, curve: Curve.EaseOut } : undefined)
     }
   }
 }

@@ -1,6 +1,9 @@
 /** 吧头像组件：优先显示图片，加载失败时回退到文字头像；支持按吧名局部精准响应后台补图。 */
 import { AppTheme } from '../theme/Theme';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
+import { pxSourceSize } from '../utils/ImageDecodeSize';
+
+const LIVE_AVATAR_SLOT_LIMIT: number = 512;
 
 export function forumAvatarRadius(size: number): number {
   return size * 14 / 64;
@@ -19,6 +22,10 @@ function slotForForum(forumName: string): ForumAvatarLiveSlot | undefined {
   if (key.length === 0) { return undefined; }
   let slot: ForumAvatarLiveSlot | undefined = liveAvatarSlots.get(key);
   if (slot === undefined) {
+    if (liveAvatarSlots.size >= LIVE_AVATAR_SLOT_LIMIT) {
+      const oldest: IteratorResult<string> = liveAvatarSlots.keys().next();
+      if (!oldest.done) { liveAvatarSlots.delete(oldest.value); }
+    }
     slot = new ForumAvatarLiveSlot();
     liveAvatarSlots.set(key, slot);
   }
@@ -115,6 +122,8 @@ export struct ForumAvatarImage {
           .height(this.avatarSize)
           .borderRadius(this.radius)
           .objectFit(ImageFit.Cover)
+          .sourceSize(pxSourceSize(this.avatarSize, this.avatarSize))
+          .autoResize(true)
           .backgroundColor(this.bgColor)
           .onError(this.errorHandler(this.effectiveUrl, this.effectiveRevision))
       } else {

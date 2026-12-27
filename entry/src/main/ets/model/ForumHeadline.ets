@@ -105,19 +105,42 @@ function readHeadSdkPic(r: ProtoReader): string {
   return pic;
 }
 
-/** `activityhead.head_imgs[]` 元素（`type` 含义未考证，仅透传 `img_url`） */
-class RawHeadImg {
-  img_url: string = '';
+/** `activityhead.head_imgs[]` 元素：`type=1` 吧自定义头图、`type=2` 官方默认渐变图、`type=3` 商业推广/广告横幅。 */
+interface RawHeadImg {
+  img_url?: string;
+  type?: number | string;
+  isAdvancedHeadImg?: number | string;
+  pc_url?: string;
+  tag_name_url?: string;
+  download_url?: string;
 }
 
-class RawActivityHead {
-  head_imgs: RawHeadImg[] = [];
+interface RawActivityHead {
+  is_ad?: boolean | number | string;
+  head_imgs?: RawHeadImg[];
 }
 
 /** `frsBottom_pc` 响应里与头图相关的最小字段集 */
-class RawFrsBottom {
-  error_code: number = -1;
-  activityhead: RawActivityHead | null = null;
+interface RawFrsBottom {
+  error_code?: number;
+  activityhead?: RawActivityHead | null;
+}
+
+function isTruthyFlag(value: boolean | number | string | undefined): boolean {
+  return value === true || value === 1 || value === '1' || value === 'true';
+}
+
+function isForumCoverType(type: number | string | undefined): boolean {
+  return type === 1 || type === '1' || type === 2 || type === '2';
+}
+
+function isCommercialHeadImg(item: RawHeadImg): boolean {
+  if (item.type === 3 || item.type === '3' || isTruthyFlag(item.isAdvancedHeadImg)) {
+    return true;
+  }
+  return (item.tag_name_url ?? '').trim().length > 0 ||
+    (item.pc_url ?? '').trim().length > 0 ||
+    (item.download_url ?? '').trim().length > 0;
 }
 
 export function parseForumHeadlineJson(text: string): ForumHeadlineResult {
@@ -128,15 +151,26 @@ export function parseForumHeadlineJson(text: string): ForumHeadlineResult {
   }
   try {
     const raw = JSON.parse(trimmed) as RawFrsBottom;
-    out.errorno = raw.error_code;
+    out.errorno = typeof raw.error_code === 'number' ? raw.error_code : -1;
     // 用 truthy 判断：JSON 缺字段时是 undefined（不等于 null），!== null 会漏
+    let isAdHead: boolean = false;
     let imgs: RawHeadImg[] | null = null;
     if (raw.activityhead) {
-      imgs = raw.activityhead.head_imgs;
+      isAdHead = isTruthyFlag(raw.activityhead.is_ad);
+      imgs = raw.activityhead.head_imgs ?? null;
     }
     if (imgs !== null && imgs !== undefined) {
       for (let i = 0; i < imgs.length; i++) {
-        const url: string = (imgs[i].img_url ?? '').trim();
+        const item: RawHeadImg | null | undefined = imgs[i];
+        if (item === null || item === undefined || isCommercialHeadImg(item)) {
+          continue;
+        }
+        // `_client_type=4` 下存在广告位的吧仍可能带 `is_ad=true`，但 `head_imgs` 已是真实 `type=1/2` 吧图；
+        // 仅当 `is_ad=true` 且缺少明确吧图类型时兜底拒收。
+        if (isAdHead && !isForumCoverType(item.type)) {
+          continue;
+        }
+        const url: string = (item.img_url ?? '').trim();
         if (url.length > 0) {
           out.imgUrl = url;
           break;

@@ -4,7 +4,8 @@
  */
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { ForumApi } from '../api/ForumApi';
+import { SearchApi } from '../api/SearchApi';
 import { authSession } from '../auth/AuthSession';
 import { FORUM_AVATAR_URL_TTL_MS } from '../model/CachePolicy';
 import { FollowForumItem } from '../model/FollowForum';
@@ -209,7 +210,8 @@ export class ComposeOptionsVM {
   private topicEpoch: number = 0;
   private avatarGen: number = 0;
   private searchPage: number = 0;
-  private api: TiebaApi = new TiebaApi();
+  private forumApi: ForumApi = new ForumApi();
+  private searchApi: SearchApi = new SearchApi();
   private context: common.UIAbilityContext | undefined = undefined;
   private fastQueue: AvatarTask[] = [];
   private slowQueue: AvatarTask[] = [];
@@ -403,7 +405,7 @@ export class ComposeOptionsVM {
           if (task.gen !== this.avatarGen) { continue; }
           let url: string = '';
           try {
-            url = await this.api.fetchForumAvatar(device, authSession.session(), task.name, task.forumId, 'compose-forum');
+            url = await this.forumApi.fetchForumAvatar(device, authSession.session(), task.name, task.forumId, 'compose-forum');
           } catch (err) {
             hilog.warn(0x0000, 'ComposeOptionsVM', 'avatar %{public}s failed: %{public}s',
               task.name, (err as Error).message);
@@ -455,7 +457,7 @@ export class ComposeOptionsVM {
       this.cachedDevice = device;
       if (!this.alive) { return; }
       const knownId: number = forumId > 0 ? forumId : getForumAvatarId(name);
-      const url: string = await this.api.fetchForumAvatar(
+      const url: string = await this.forumApi.fetchForumAvatar(
         device, authSession.session(), name, knownId, 'compose-retry'
       );
       if (!this.alive || url.length === 0) { return; }
@@ -550,7 +552,7 @@ export class ComposeOptionsVM {
         ? (this.cachedDevice ?? await DeviceIdentity.ensure(this.context)) : new TiebaDevice();
       if (this.context !== undefined) { this.cachedDevice = device; }
       if (!this.alive || epoch !== this.searchEpoch) { return; }
-      const response = await this.api.searchForums(device, authSession.session(), query, page);
+      const response = await this.searchApi.searchForums(device, authSession.session(), query, page);
       if (!this.alive || epoch !== this.searchEpoch) { return; }
       if (!response.ok) { this.searchError = response.describeFailure(); return; }
       if (response.data.page !== page) { this.searchError = '搜索页码不匹配，请重试'; return; }
@@ -595,7 +597,7 @@ export class ComposeOptionsVM {
     const epoch: number = ++this.topicEpoch;
     this.topicsLoading = true; this.topicError = '';
     try {
-      const response = await this.api.fetchHotTopics();
+      const response = await this.searchApi.fetchHotTopics();
       if (!this.alive || epoch !== this.topicEpoch) { return; }
       if (!response.ok) { this.topicError = response.describeFailure(); return; }
       const seen: Set<number> = new Set<number>();

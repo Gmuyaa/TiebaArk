@@ -3,11 +3,13 @@
  * 彻底免疫服务端 `?tbpicau=` 6 小时签名过期，二次打开直接返回 `file://` 本地 URI（零网络请求）。
  *
  * 目录位于应用 `cacheDir` 下，天然纳入 `ApplicationCache` 统计与一键清理，并遵守 `cacheMaintenance.busy`。
+ * 建索引、过期清理与写盘均采用异步 `fileIo`，避免阻塞 UI 主线程。
  */
 import { common } from '@kit.AbilityKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { isForumAvatarUrlExpired } from '../model/ForumAvatarCache';
+import { FORUM_AVATAR_DISK_MAX_BYTES, FORUM_AVATAR_DISK_MAX_FILES } from '../model/CachePolicy';
 import { HttpClient, HttpResult } from '../net/HttpClient';
 import { cacheMaintenance } from './ApplicationCache';
 
@@ -30,6 +32,14 @@ const AUTH_PLACEHOLDER_ETAG: string = '11111223334445555666667777888999';
 /** 已确认存在且未过期的本地文件索引：filename -> fileUri。 */
 const localFileIndex: Map<string, string> = new Map<string, string>();
 let indexedDir: string = '';
+let indexingTask: Promise<void> | undefined = undefined;
+
+class AvatarDiskEntry {
+  fileName: string = '';
+  fullPath: string = '';
+  size: number = 0;
+  mtime: number = 0;
+}
 
 class WarmTask {
   context: common.Context;
@@ -90,20 +100,21 @@ function isAuthErrorPlaceholderResponse(res: HttpResult): boolean {
   return isBaiduAuthPlaceholderBytes(res.bytes);
 }
 
-function isPoisonedDiskFile(fullPath: string, size: number): boolean {
+async function isPoisonedDiskFile(fullPath: string, size: number): Promise<boolean> {
   if (size !== AUTH_PLACEHOLDER_BYTES) { return false; }
+  let file: fileIo.File | undefined = undefined;
   try {
-    const file: fileIo.File = fileIo.openSync(fullPath, fileIo.OpenMode.READ_ONLY);
-    try {
-      const buf: ArrayBuffer = new ArrayBuffer(AUTH_PLACEHOLDER_BYTES);
-      const readLen: number = fileIo.readSync(file.fd, buf);
-      if (readLen !== AUTH_PLACEHOLDER_BYTES) { return false; }
-      return isBaiduAuthPlaceholderBytes(new Uint8Array(buf));
-    } finally {
-      fileIo.closeSync(file);
-    }
+    file = await fileIo.open(fullPath, fileIo.OpenMode.READ_ONLY);
+    const buf: ArrayBuffer = new ArrayBuffer(AUTH_PLACEHOLDER_BYTES);
+    const readLen: number = await fileIo.read(file.fd, buf);
+    if (readLen !== AUTH_PLACEHOLDER_BYTES) { return false; }
+    return isBaiduAuthPlaceholderBytes(new Uint8Array(buf));
   } catch {
     return false;
+  } finally {
+    if (file !== undefined) {
+      try { await fileIo.close(file); } catch {}
+    }
   }
 }
 
@@ -124,10 +135,10 @@ function isValidImageBytes(bytes: Uint8Array): boolean {
   return false;
 }
 
-function ensureDir(dir: string): boolean {
+async function ensureDirAsync(dir: string): Promise<boolean> {
   try {
-    if (!fileIo.accessSync(dir)) {
-      fileIo.mkdirSync(dir, true);
+    if (!(await fileIo.access(dir))) {
+      await fileIo.mkdir(dir, true);
     }
     return true;
   } catch {
@@ -135,42 +146,83 @@ function ensureDir(dir: string): boolean {
   }
 }
 
-/** 首次进入时扫一次 `forum_avatars` 目录建内存索引，后续查 100+ 吧头像纯内存 O(1) 命中。 */
-export function warmLocalForumAvatarIndex(context: common.Context | undefined): void {
-  if (context === undefined) { return; }
-  const dir: string = avatarDir(context);
-  if (indexedDir === dir) { return; }
-  indexedDir = dir;
-  localFileIndex.clear();
+async function buildLocalIndexAsync(dir: string): Promise<void> {
   try {
-    if (!fileIo.accessSync(dir)) { return; }
-    const names: string[] = fileIo.listFileSync(dir);
+    if (!(await fileIo.access(dir))) { return; }
+    const names: string[] = await fileIo.listFile(dir);
     const nowSec: number = Math.floor(Date.now() / 1000);
     const ttlSec: number = Math.floor(FORUM_AVATAR_DISK_TTL_MS / 1000);
+    const validEntries: AvatarDiskEntry[] = [];
+    let totalBytes: number = 0;
     let purged: number = 0;
+
     for (let i = 0; i < names.length; i++) {
       const fileName: string = names[i];
-      if (!fileName.startsWith('fa_') || !fileName.endsWith('.img')) { continue; }
+      if (!fileName.startsWith('fa_') || !fileName.endsWith('.img')) {
+        if (fileName.endsWith('.tmp')) {
+          try { await fileIo.unlink(`${dir}/${fileName}`); purged++; } catch {}
+        }
+        continue;
+      }
       const fullPath: string = `${dir}/${fileName}`;
       try {
-        const stat: fileIo.Stat = fileIo.statSync(fullPath);
-        if (stat.size >= MIN_IMAGE_BYTES && (nowSec - stat.mtime) <= ttlSec) {
-          if (isPoisonedDiskFile(fullPath, stat.size)) {
-            try { fileIo.unlinkSync(fullPath); } catch { /* 清理失败不影响跳过 */ }
-            purged++;
-            continue;
-          }
-          localFileIndex.set(fileName, fileUri.getUriFromPath(fullPath));
+        const stat: fileIo.Stat = await fileIo.stat(fullPath);
+        const expired: boolean = stat.size < MIN_IMAGE_BYTES || (nowSec - stat.mtime) > ttlSec;
+        if (expired || await isPoisonedDiskFile(fullPath, stat.size)) {
+          try { await fileIo.unlink(fullPath); } catch {}
+          purged++;
+          continue;
         }
+        const entry: AvatarDiskEntry = new AvatarDiskEntry();
+        entry.fileName = fileName;
+        entry.fullPath = fullPath;
+        entry.size = stat.size;
+        entry.mtime = stat.mtime;
+        validEntries.push(entry);
+        totalBytes += stat.size;
       } catch {
         // 单文件 stat 失败直接忽略
       }
+    }
+
+    // 超出文件数或总容量上限时，按最旧 mtime 异步淘汰，防止磁盘缓存长期膨胀。
+    if (validEntries.length > FORUM_AVATAR_DISK_MAX_FILES || totalBytes > FORUM_AVATAR_DISK_MAX_BYTES) {
+      validEntries.sort((a: AvatarDiskEntry, b: AvatarDiskEntry): number => a.mtime - b.mtime);
+      let keepStart: number = 0;
+      while (keepStart < validEntries.length &&
+        (validEntries.length - keepStart > FORUM_AVATAR_DISK_MAX_FILES ||
+          totalBytes > FORUM_AVATAR_DISK_MAX_BYTES)) {
+        const evicted: AvatarDiskEntry = validEntries[keepStart];
+        try { await fileIo.unlink(evicted.fullPath); } catch {}
+        totalBytes -= evicted.size;
+        purged++;
+        keepStart++;
+      }
+      validEntries.splice(0, keepStart);
+    }
+
+    for (let i = 0; i < validEntries.length; i++) {
+      const entry: AvatarDiskEntry = validEntries[i];
+      localFileIndex.set(entry.fileName, fileUri.getUriFromPath(entry.fullPath));
     }
     hilog.info(0x0000, TAG, 'local forum avatar index ready: %{public}d files (purged=%{public}d)',
       localFileIndex.size, purged);
   } catch {
     // 目录不可读时安全退化为无本地缓存
   }
+}
+
+/** 异步扫描 `forum_avatars` 目录建内存索引并清理过期/超预算文件，不阻塞 UI 主线程。 */
+export function warmLocalForumAvatarIndex(context: common.Context | undefined): void {
+  if (context === undefined) { return; }
+  const dir: string = avatarDir(context);
+  if (indexedDir === dir) { return; }
+  indexedDir = dir;
+  localFileIndex.clear();
+  const task: Promise<void> = buildLocalIndexAsync(dir).finally((): void => {
+    if (indexingTask === task) { indexingTask = undefined; }
+  });
+  indexingTask = task;
 }
 
 /** 极速同步查询某吧是否已有未过期的本地头像文件，有则返回 `file://...`，否则返回空串。 */
@@ -187,21 +239,23 @@ export function lookupLocalForumAvatar(context: common.Context | undefined, foru
   return '';
 }
 
-/** 本地文件损坏或被清理时移出索引并尝试删除，供加载失败自愈调用。 */
+/** 本地文件损坏或被清理时移出索引并异步删除，供加载失败自愈调用。 */
 export function evictLocalForumAvatar(context: common.Context | undefined, forumName: string): void {
   if (context === undefined) { return; }
   const name: string = forumName.trim();
   if (name.length === 0) { return; }
   const key: string = forumFileKey(name);
   localFileIndex.delete(key);
-  try {
-    const fullPath: string = `${avatarDir(context)}/${key}`;
-    if (fileIo.accessSync(fullPath)) {
-      fileIo.unlinkSync(fullPath);
+  const fullPath: string = `${avatarDir(context)}/${key}`;
+  void (async (): Promise<void> => {
+    try {
+      if (await fileIo.access(fullPath)) {
+        await fileIo.unlink(fullPath);
+      }
+    } catch {
+      // 删除失败不影响远端重试
     }
-  } catch {
-    // 删除失败不影响远端重试
-  }
+  })();
 }
 
 /** 后台静默把有效远端头像 URL 下载落盘，供后续打开秒出图。 */
@@ -228,6 +282,9 @@ function pumpWarmQueue(): void {
 async function runWarmWorker(): Promise<void> {
   const client: HttpClient = new HttpClient();
   try {
+    if (indexingTask !== undefined) {
+      await indexingTask;
+    }
     while (warmQueue.length > 0) {
       const task: WarmTask | undefined = warmQueue.shift();
       if (task === undefined) { continue; }
@@ -240,26 +297,33 @@ async function runWarmWorker(): Promise<void> {
         if (!res.ok || isAuthErrorPlaceholderResponse(res) || !isValidImageBytes(res.bytes) || cacheMaintenance.busy) {
           continue;
         }
-        if (!ensureDir(dir)) { continue; }
+        if (!(await ensureDirAsync(dir))) { continue; }
         const targetPath: string = `${dir}/${key}`;
         const tmpPath: string = `${dir}/${key}.tmp`;
-        const file: fileIo.File = fileIo.openSync(
+        const file: fileIo.File = await fileIo.open(
           tmpPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY
         );
         try {
-          const payload: ArrayBuffer = res.bytes.buffer.slice(
-            res.bytes.byteOffset, res.bytes.byteOffset + res.bytes.byteLength
-          );
-          fileIo.writeSync(file.fd, payload);
+          const payload: ArrayBuffer = res.bytes.byteOffset === 0 && res.bytes.byteLength === res.bytes.buffer.byteLength
+            ? (res.bytes.buffer as ArrayBuffer)
+            : res.bytes.buffer.slice(res.bytes.byteOffset, res.bytes.byteOffset + res.bytes.byteLength);
+          await fileIo.write(file.fd, payload);
         } finally {
-          fileIo.closeSync(file);
+          await fileIo.close(file);
         }
         try {
-          if (fileIo.accessSync(targetPath)) { fileIo.unlinkSync(targetPath); }
+          if (await fileIo.access(targetPath)) { await fileIo.unlink(targetPath); }
         } catch {
           // 忽略覆盖前删除失败
         }
-        fileIo.renameSync(tmpPath, targetPath);
+        await fileIo.rename(tmpPath, targetPath);
+        if (localFileIndex.size >= FORUM_AVATAR_DISK_MAX_FILES) {
+          const oldest: IteratorResult<string> = localFileIndex.keys().next();
+          if (!oldest.done) {
+            localFileIndex.delete(oldest.value);
+            try { await fileIo.unlink(`${dir}/${oldest.value}`); } catch {}
+          }
+        }
         localFileIndex.set(key, fileUri.getUriFromPath(targetPath));
       } catch {
         // 单个头像缓存失败静默忽略，不影响展示

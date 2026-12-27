@@ -1,4 +1,4 @@
-/** 各接口的响应类型；请求和传输实现见 TiebaApi。 */
+/** 各业务域接口的响应类型；协议与请求实现按业务域分布在 `api/*Api.ets`。 */
 import { ApiResult } from './ApiResult';
 import { AddPostResult } from '../model/AddPostResult';
 import { RiskDecision } from '../model/RiskControl';

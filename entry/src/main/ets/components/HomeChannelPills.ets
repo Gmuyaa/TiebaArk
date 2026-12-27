@@ -93,7 +93,7 @@ export struct HomeChannelPills {
                 .fontWeight(this.selectedChannel === label ? FontWeight.Medium : FontWeight.Normal)
                 .fontColor(this.selectedChannel === label ? AppTheme.ACCENT : AppTheme.TAB_UNDERLINE_TEXT)
                 .padding({ left: CHANNEL_PADDING, right: CHANNEL_PADDING })
-                .onAreaChange((_old: Area, area: Area) => {
+                .onSizeChange((_old: SizeOptions, area: SizeOptions) => {
                   this.updateChannelWidth(index, Number(area.width));
                 })
             }

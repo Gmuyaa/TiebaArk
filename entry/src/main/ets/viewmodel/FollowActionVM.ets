@@ -1,7 +1,7 @@
 import { FOLLOW_ACTION_CACHE_ENTRIES } from '../model/CachePolicy';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { UserApi } from '../api/UserApi';
 import { authSession } from '../auth/AuthSession';
 import { FollowKind } from '../model/FollowOperation';
 import { profilePortrait } from '../model/PageDirectory';
@@ -52,7 +52,7 @@ export class FollowActionVM {
   @Trace verifying: boolean = false;
   @Trace verificationError: string = '';
   @Trace self: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private api: UserApi = new UserApi();
   private owner: string;
   private sequence: number = 0;
   private readAt: number = 0;

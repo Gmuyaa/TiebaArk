@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { ThreadApi } from '../api/ThreadApi';
 import { authSession } from '../auth/AuthSession';
 import { VideoFeedItem, appendVideoFeed } from '../model/VideoFeed';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
@@ -17,7 +17,7 @@ export class VideoFeedVM {
   private epoch: number = 0;
   private account: string = accountWithPortrait();
   private disposed: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private api: ThreadApi = new ThreadApi();
   private current(mine: number): boolean { return !this.disposed && mine === this.epoch && this.account === accountWithPortrait(); }
   async refresh(context: common.UIAbilityContext): Promise<void> {
     if (this.disposed) { return; }

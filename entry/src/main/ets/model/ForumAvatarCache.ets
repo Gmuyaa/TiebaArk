@@ -74,6 +74,19 @@ type ForumAvatarRow = Object[];
 export class ForumAvatarCache {
   private entries: Map<string, ForumAvatarCacheEntry> = new Map<string, ForumAvatarCacheEntry>();
   private dirty: boolean = false;
+  private dirtyListener: (() => void) | undefined = undefined;
+
+  /** 注册脏状态通知钩子（平台层按需防抖落盘，避免常驻轮询定时器）。 */
+  setDirtyListener(listener: (() => void) | undefined): void {
+    this.dirtyListener = listener;
+  }
+
+  private setDirty(): void {
+    this.dirty = true;
+    if (this.dirtyListener !== undefined) {
+      this.dirtyListener();
+    }
+  }
 
   size(): number {
     return this.entries.size;
@@ -89,7 +102,7 @@ export class ForumAvatarCache {
   }
 
   markDirty(): void {
-    this.dirty = true;
+    this.setDirty();
   }
 
   /**
@@ -126,7 +139,7 @@ export class ForumAvatarCache {
       out.url = nextUrl;
       out.savedAtMs = urlChanged || refreshTime ? nowMs : existing.savedAtMs;
       this.entries.set(name, out);
-      this.dirty = true;
+      this.setDirty();
       return true;
     }
     if (url.length === 0 && !(Number.isSafeInteger(forumId) && forumId > 0)) {
@@ -139,7 +152,7 @@ export class ForumAvatarCache {
     out.savedAtMs = nowMs;
     this.evictIfFull(name);
     this.entries.set(name, out);
-    this.dirty = true;
+    this.setDirty();
     return true;
   }
 
@@ -184,13 +197,13 @@ export class ForumAvatarCache {
   forget(forumName: string): void {
     const name: string = forumName.trim();
     if (name.length > 0 && this.entries.delete(name)) {
-      this.dirty = true;
+      this.setDirty();
     }
   }
 
   clear(): void {
     if (this.entries.size > 0) {
-      this.dirty = true;
+      this.setDirty();
     }
     this.entries.clear();
   }

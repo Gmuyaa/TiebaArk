@@ -4,6 +4,7 @@ import { SettingsLayout } from '../common/appearance/SettingsLayout';
 import { common } from '@kit.AbilityKit';
 import { authSession } from '../auth/AuthSession';
 import { ForbiddenForum } from '../model/ForbiddenForums';
+import { ListDataSource } from '../model/ListDataSource';
 import { ForbiddenForumsVM } from '../viewmodel/ForbiddenForumsVM';
 import { threadBlockStore } from '../utils/ThreadBlockStore';
 import { SettingsEntryRow, SettingsInfoRow, SettingsStatusKind, SettingsStatusLine } from './SettingsComponents';
@@ -18,6 +19,12 @@ export struct ForbiddenForumsPane {
   @Param scroller: Scroller = new Scroller();
   @Param topInset: number = 0;
   @Event onScrolled: () => void = (): void => {};
+  private itemSource: ListDataSource<ForbiddenForum> = new ListDataSource<ForbiddenForum>();
+
+  @Monitor('vm.items')
+  private syncItemSource(): void {
+    this.itemSource.sync(this.vm.items, (item: ForbiddenForum): string => item.id);
+  }
 
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -28,6 +35,7 @@ export struct ForbiddenForumsPane {
   }
 
   aboutToAppear(): void {
+    this.syncItemSource();
     this.reload();
   }
 
@@ -94,16 +102,13 @@ export struct ForbiddenForumsPane {
           SettingsInfoRow({ label: this.vm.loading ? '正在读取…' : '暂无屏蔽吧', showDivider: false })
         }.backgroundColor(AppTheme.CARD).borderRadius(SettingsLayout.CARD_RADIUS)
       }
-      Repeat<ForbiddenForum>(this.vm.items)
-        .each((row: RepeatItem<ForbiddenForum>) => {
-          ListItem() { this.ForumRow(row.item) }
-            .swipeAction({
-              end: this.vm.selecting ? undefined : (): void => { this.DeleteSwipeAction(row.item); },
-              edgeEffect: SwipeEdgeEffect.Spring
-            })
-        })
-        .key((item: ForbiddenForum): string => item.id)
-        .virtualScroll({ reusable: false })
+      LazyForEach(this.itemSource, (item: ForbiddenForum) => {
+        ListItem() { this.ForumRow(item) }
+          .swipeAction({
+            end: this.vm.selecting ? undefined : (): void => { this.DeleteSwipeAction(item); },
+            edgeEffect: SwipeEdgeEffect.Spring
+          })
+      }, (item: ForbiddenForum): string => item.id)
       ListItem() {
         Column() {
           if (this.vm.error.length > 0) {
@@ -129,7 +134,7 @@ export struct ForbiddenForumsPane {
       }
     }
     .width('100%').height('100%').padding({ left: SettingsLayout.PAGE_GUTTER, right: SettingsLayout.PAGE_GUTTER })
-    .scrollBar(BarState.Off).cachedCount(2)
+    .scrollBar(BarState.Off).cachedCount(4)
     .onDidScroll(() => { this.onScrolled(); })
     .onReachEnd(() => {
       void this.vm.load(this.context(), true, this.onPageStarted, this.onPageSettled).then((): void => { this.syncMirror(); });

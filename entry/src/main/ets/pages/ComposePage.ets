@@ -1283,6 +1283,10 @@ export struct ComposePage {
       })
     }
     .hideTitleBar(true)
+    .systemBarStyle(
+      { statusBarContentColor: AppTheme.statusBarColor(this.previewUrls.length > 0 || themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(this.previewUrls.length > 0 || themeModeStore.isDark) }
+    )
     .onShown((): void => { this.useEditorKeyboardMode(); this.trackKeyboard(); })
     .onHidden((reason: VisibilityChangeReason): void => {
       // 收藏管理覆盖当前编辑页，保留源面板以便返回；真实离场仍释放监听。

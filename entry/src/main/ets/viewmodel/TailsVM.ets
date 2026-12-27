@@ -3,7 +3,7 @@
  * 会话凭据只在内存里比较，不落盘。
  */
 import { common } from '@kit.AbilityKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { UserApi } from '../api/UserApi';
 import { authSession } from '../auth/AuthSession';
 import { TailChange, TailItem, TailList, tailChangeError } from '../model/Tails';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
@@ -25,7 +25,7 @@ export class TailsVM {
   private epoch: number = 0;
   private disposed: boolean = false;
   private readValid: boolean = false;
-  private api: TiebaApi = new TiebaApi();
+  private api: UserApi = new UserApi();
 
   async load(context: common.UIAbilityContext): Promise<void> {
     if (this.disposed || ((this.pending || this.loading) && this.sameAccount())) { return; }

@@ -3,6 +3,7 @@
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { HdsNavDestination } from '@kit.UIDesignKit';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
 import { authSession } from '../auth/AuthSession';
 import { AuthSnapshot } from '../auth/AuthModel';
 import { AvatarCrop } from '../model/AvatarUpload';
@@ -10,7 +11,12 @@ import { portraitUrl } from '../model/ThreadDetail';
 import { UserProfileInfo } from '../model/UserProfile';
 import { NavigationService, ProfileEditParams } from '../navigation/AppNavigation';
 import { AppTheme } from '../theme/Theme';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
+import { UiLayout } from '../common/appearance/UiLayout';
+import { topBarBlurStore } from '../common/appearance/TopBarBlurStore';
+import { buildHdsTitleBarBlurStyle } from '../common/appearance/TopBarBlurStyleBuilder';
+import { TopBarFogScrim, isTopFogTriggered } from '../components/TopBarBlurScrim';
 import { windowBreakpoint } from '../common/appearance/WindowBreakpointStore';
 import { STATUS_BAR_FALLBACK_VP, readStatusBarVp } from '../utils/SafeArea';
 import { AvatarEditVM } from '../viewmodel/AvatarEditVM';
@@ -25,6 +31,8 @@ import {
 export struct ProfileEditPage {
   @Param routeParams: ProfileEditParams | undefined = undefined;
   @Local statusBarH: number = STATUS_BAR_FALLBACK_VP;
+  @Local private topFogVisible: boolean = false;
+  private scroller: Scroller = new Scroller();
   @Local avatarVm: AvatarEditVM = new AvatarEditVM();
   @Local cropOpen: boolean = false;
   @Local editField: '' | 'nickname' | 'intro' = '';
@@ -404,7 +412,7 @@ export struct ProfileEditPage {
       .padding(20)
       .borderRadius(20)
       .backgroundColor(AppTheme.CARD)
-      .shadow({ radius: 24, color: '#30000000', offsetX: 0, offsetY: 8 })
+      .shadow(CardSurfaceStyle.elevatedSheetShadow())
     }
     .width('100%')
     .height('100%')
@@ -479,39 +487,70 @@ export struct ProfileEditPage {
       .padding(20)
       .borderRadius(20)
       .backgroundColor(AppTheme.CARD)
-      .shadow({ radius: 24, color: '#30000000', offsetX: 0, offsetY: 8 })
+      .shadow(CardSurfaceStyle.elevatedSheetShadow())
     }
     .width('100%')
     .height('100%')
     .zIndex(90)
   }
 
+  private headerTotalHeight(): number {
+    return this.statusBarH + UiLayout.HEADER_HEIGHT;
+  }
+
+  private syncTopFog(): void {
+    const next: boolean = isTopFogTriggered(this.scroller);
+    if (next !== this.topFogVisible) {
+      this.topFogVisible = next;
+    }
+  }
+
+  @Builder
+  private HdsTopBar() {
+    Column() {
+      PageHeader({ title: '编辑资料', topInset: this.statusBarH, onBack: (): void => { NavigationService.back(); } })
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Start)
+    .clip(false)
+    .transition(TransitionEffect.IDENTITY)
+  }
+
   build() {
     HdsNavDestination() {
-      Stack() {
-        Column() {
-          PageHeader({ title: '编辑资料', onBack: (): void => { NavigationService.back(); } })
-          Scroll() {
-            Column() {
-              this.AvatarHeader()
-              SettingsCard({
-                marginTop: 4,
-                content: (): void => { this.ProfileFieldsCard(); }
-              })
-            }
-            .width('100%')
-            .constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
-            .padding({ left: SettingsLayout.PAGE_GUTTER, right: SettingsLayout.PAGE_GUTTER, bottom: 32 })
+      Stack({ alignContent: Alignment.Top }) {
+        Scroll(this.scroller) {
+          Column() {
+            this.AvatarHeader()
+            SettingsCard({
+              marginTop: 4,
+              content: (): void => { this.ProfileFieldsCard(); }
+            })
           }
-          .layoutWeight(1)
           .width('100%')
-          .align(Alignment.Top)
-          .scrollBar(BarState.Off)
+          .constraintSize({ maxWidth: windowBreakpoint.readingMaxWidth() })
+          .padding({
+            left: SettingsLayout.PAGE_GUTTER,
+            right: SettingsLayout.PAGE_GUTTER,
+            top: this.headerTotalHeight(),
+            bottom: SettingsLayout.PAGE_BOTTOM_GAP
+          })
         }
         .width('100%')
         .height('100%')
-        .padding({ top: this.statusBarH })
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
         .backgroundColor(AppTheme.BG)
+        .onDidScroll((): void => { this.syncTopFog(); })
+        .onReachStart((): void => { if (this.topFogVisible) { this.topFogVisible = false; } })
+
+        TopBarFogScrim({
+          visible: this.topFogVisible && !this.cropOpen,
+          coreHeight: this.headerTotalHeight(),
+          hdsPaired: true
+        })
+          .position({ x: 0, y: 0 })
 
         if (this.editField.length > 0) {
           this.EditFieldDialog()
@@ -538,8 +577,19 @@ export struct ProfileEditPage {
       }
       .width('100%')
       .height('100%')
+      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     }
-    .hideTitleBar(true)
+    .titleBar({
+      style: buildHdsTitleBarBlurStyle(topBarBlurStore.snapshot(), true),
+      content: { stackBuilder: (): void => { this.HdsTopBar(); } }
+    })
+    .hideBackButton(true)
+    .hideTitleBar(this.cropOpen)
+    .bindToScrollable([this.scroller])
+    .systemBarStyle(
+      { statusBarContentColor: AppTheme.statusBarColor(this.cropOpen || themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(this.cropOpen || themeModeStore.isDark) }
+    )
     .onBackPressed((): boolean => {
       if (this.cropOpen) {
         this.cropOpen = false;

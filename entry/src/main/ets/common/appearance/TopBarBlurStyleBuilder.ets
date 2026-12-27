@@ -7,18 +7,20 @@ import {
   TitleBarStyleOptions
 } from '@kit.UIDesignKit';
 import {
+  DEFAULT_TOP_BAR_BLUR_SENSITIVITY,
+  STATUS_BAR_EXPERIENCE_FADE_VP,
+  TOP_BAR_EXPERIENCE_FADE_VP,
   TopBarBlurConfig,
   TopBarBlurStyle,
-  TopBarBlurTrigger,
   forumBaseBlurRadius,
   forumBlurRadiusFor,
   forumBlurStopsFor,
   linearTopBarBlurRadiusFor,
-  normalizeTopBarBlurFadeHeight,
+  normalizeTopBarBlurStyle,
   statusBarBlurStopsFor,
   topBarBlurEffectiveEnabled,
-  topBarBlurSupportsGradientParams,
-  topBarBlurTriggerOffsetVp
+  topBarBlurTriggerOffsetVp,
+  topBarFogStrengthScale
 } from '../../model/TopBarBlur';
 import { themeModeStore } from './ThemeModeStore';
 import { visualThemeStore } from './VisualThemeStore';
@@ -48,6 +50,18 @@ export function emptyLinearBlurParams(): ForumLinearBlurParams {
   };
 }
 
+/** 模糊关闭或顶部未触发（radius<=0）时返回 undefined，避免 ArkUI 仍对整屏挂载 RSFilterDrawable 与离屏快照。 */
+export function linearBlurRadiusArg(radius: number): number | undefined {
+  return radius > 0 ? radius : undefined;
+}
+
+export function linearBlurOptionsArg(
+  radius: number,
+  stops: FractionStop[]
+): LinearGradientBlurOptions | undefined {
+  return radius > 0 ? { fractionStops: stops, direction: GradientDirection.Bottom } : undefined;
+}
+
 function visualLinearBlurRadius(rawRadius: number): number {
   if (rawRadius <= 0) { return 0; }
   return Math.min(LINEAR_BLUR_MAX_RADIUS, Math.round(rawRadius * LINEAR_BLUR_VISUAL_SCALE * 10) / 10);
@@ -56,16 +70,19 @@ function visualLinearBlurRadius(rawRadius: number): number {
 function buildLinearBlurParams(
   config: TopBarBlurConfig,
   rawRadius: number,
+  scrollProgress: number,
   stops: FractionStop[],
-  coreHeightVp: number
+  coreHeightVp: number,
+  featherVp: number
 ): ForumLinearBlurParams {
   const safeCore: number = Math.max(8, coreHeightVp);
-  const tailVp: number = config.style === TopBarBlurStyle.UNIFORM
-    ? 4
-    : Math.max(8, normalizeTopBarBlurFadeHeight(config.fadeHeight));
+  const tailVp: number = Math.max(12, featherVp);
   const scrimHeight: number = safeCore + tailVp;
-  const scrimCoreRatio: number = Math.max(0.2, Math.min(0.95, safeCore / scrimHeight));
-  if (rawRadius <= 0 || config.style === TopBarBlurStyle.OFF) {
+  const scrimCoreRatio: number = Math.max(0.24, Math.min(0.88, safeCore / scrimHeight));
+  const style: TopBarBlurStyle = normalizeTopBarBlurStyle(config.style as number);
+  const strength: number = topBarFogStrengthScale(config.radius);
+
+  if (style === TopBarBlurStyle.OFF || strength <= 0) {
     return {
       radius: 0,
       stops: stops,
@@ -74,11 +91,29 @@ function buildLinearBlurParams(
       scrimCoreRatio: scrimCoreRatio
     };
   }
-  const base: number = Math.max(0.1, forumBaseBlurRadius(config.style, config.radius));
+
+  const clampedProgress: number = Math.max(0, Math.min(1, scrollProgress));
+  if (style === TopBarBlurStyle.SOFT_FOG) {
+    return {
+      radius: 0,
+      stops: stops,
+      scrimOpacity: Math.min(1, Math.round(clampedProgress * strength * 1000) / 1000),
+      scrimHeight: scrimHeight,
+      scrimCoreRatio: scrimCoreRatio
+    };
+  }
+
+  if (rawRadius <= 0) {
+    return {
+      radius: 0,
+      stops: stops,
+      scrimOpacity: 0,
+      scrimHeight: scrimHeight,
+      scrimCoreRatio: scrimCoreRatio
+    };
+  }
+  const base: number = Math.max(0.1, forumBaseBlurRadius(style, config.radius));
   const progress: number = Math.max(0, Math.min(1, rawRadius / base));
-  const strength: number = config.style === TopBarBlurStyle.UNIFORM
-    ? 1
-    : Math.min(1.15, Math.max(0.35, config.radius / 80));
   return {
     radius: visualLinearBlurRadius(rawRadius),
     stops: stops,
@@ -88,98 +123,71 @@ function buildLinearBlurParams(
   };
 }
 
-function hdsScrollEffectTypeOf(style: TopBarBlurStyle): ScrollEffectType {
-  switch (style) {
-    case TopBarBlurStyle.GRADIENT:
-      return ScrollEffectType.GRADIENT_BLUR;
-    case TopBarBlurStyle.UNIFORM:
-      return ScrollEffectType.GRADUAL_BLUR;
-    case TopBarBlurStyle.IMMERSIVE_GRADIENT:
-    default:
-      return ScrollEffectType.IMMERSIVE_GRADIENT_BLUR;
-  }
-}
-
 function topBarMaskTint(): ResourceColor {
+  // 配合内容层 TopBarFogScrim 柔雾罩使用时调轻 HDS 自身纯色遮罩，保留通透模糊感并避免双层叠加发闷。
   if (themeModeStore.isDark) {
-    return '#33000000';
+    const rgb: string = visualThemeStore.isPaper ? '202522' : '000000';
+    return `#5C${rgb}`;
   }
-  return visualThemeStore.isPaper ? '#40FBF9F4' : '#40FFFFFF';
+  const rgb: string = visualThemeStore.isPaper ? 'F3EEE4' : 'F4F4F6';
+  return `#66${rgb}`;
 }
 
 function activeBackgroundStyle(config: TopBarBlurConfig): HdsNavigationBackgroundStyle {
-  if (topBarBlurSupportsGradientParams(config.style)) {
-    return {
-      backgroundColor: topBarMaskTint(),
-      maskExtraHeight: config.fadeHeight,
-      blurRadius: config.radius
-    };
-  }
-  // GRADUAL_BLUR 使用系统固定模糊半径且无渐隐带，不再传 blurRadius / maskExtraHeight。
   return {
     backgroundColor: topBarMaskTint(),
-    maskExtraHeight: 0
+    maskExtraHeight: TOP_BAR_EXPERIENCE_FADE_VP,
+    blurRadius: config.radius
   };
 }
 
-/** 生成进吧、帖子详情与私信聊天共用的 HDS 顶栏模糊样式。 */
+/** 顶栏滚动隐藏但需要保留 stackBuilder 位移动画时，关闭 HDS 原生全高模糊底罩。 */
+export function buildDisabledHdsTitleBarStyle(): TitleBarStyleOptions {
+  return {
+    blurStrategy: BlurStrategy.DISABLE,
+    scrollEffectOpts: {
+      enableScrollEffect: false,
+      scrollEffectType: ScrollEffectType.IMMERSIVE_GRADIENT_BLUR
+    },
+    originalStyle: {
+      backgroundStyle: {
+        backgroundColor: Color.Transparent,
+        maskExtraHeight: 0,
+        blurRadius: 0
+      }
+    },
+    scrollEffectStyle: {
+      backgroundStyle: {
+        backgroundColor: Color.Transparent,
+        maskExtraHeight: 0,
+        blurRadius: 0
+      }
+    }
+  };
+}
+
+/** 生成各页面共用的 HDS 顶栏渐变模糊样式；customTriggerOffsetVp 用于吧页等带封面区的自定义渐显跨度。 */
 export function buildHdsTitleBarBlurStyle(
   config: TopBarBlurConfig,
-  scrollBlurAllowed: boolean
+  scrollBlurAllowed: boolean,
+  customTriggerOffsetVp?: number
 ): TitleBarStyleOptions {
-  if (!topBarBlurEffectiveEnabled(config, scrollBlurAllowed)) {
-    return {
-      blurStrategy: BlurStrategy.DISABLE,
-      scrollEffectOpts: {
-        enableScrollEffect: false,
-        scrollEffectType: ScrollEffectType.IMMERSIVE_GRADIENT_BLUR
-      },
-      originalStyle: {
-        backgroundStyle: {
-          backgroundColor: Color.Transparent,
-          maskExtraHeight: 0,
-          blurRadius: 0
-        }
-      },
-      scrollEffectStyle: {
-        backgroundStyle: {
-          backgroundColor: Color.Transparent,
-          maskExtraHeight: 0,
-          blurRadius: 0
-        }
-      }
-    };
+  if (!topBarBlurEffectiveEnabled(config, scrollBlurAllowed) || config.radius <= 0) {
+    return buildDisabledHdsTitleBarStyle();
   }
 
-  const effectType: ScrollEffectType = hdsScrollEffectTypeOf(config.style);
   const activeBg: HdsNavigationBackgroundStyle = activeBackgroundStyle(config);
-
-  if (config.trigger === TopBarBlurTrigger.ALWAYS) {
-    // originalStyle 与 scrollEffectStyle 写入同一目标模糊参数，确保顶部静止与滚动过程连续一致。
-    return {
-      blurStrategy: BlurStrategy.ENABLE,
-      scrollEffectOpts: {
-        enableScrollEffect: true,
-        scrollEffectType: effectType,
-        blurEffectiveStartOffset: LengthMetrics.vp(0),
-        blurEffectiveEndOffset: LengthMetrics.vp(1)
-      },
-      originalStyle: {
-        backgroundStyle: activeBg
-      },
-      scrollEffectStyle: {
-        backgroundStyle: activeBg
-      }
-    };
-  }
+  const endOffsetVp: number = customTriggerOffsetVp !== undefined && customTriggerOffsetVp > 0
+    ? customTriggerOffsetVp
+    : topBarBlurTriggerOffsetVp(DEFAULT_TOP_BAR_BLUR_SENSITIVITY);
 
   return {
     blurStrategy: BlurStrategy.ENABLE,
     scrollEffectOpts: {
       enableScrollEffect: true,
-      scrollEffectType: effectType,
+      scrollEffectType: ScrollEffectType.IMMERSIVE_GRADIENT_BLUR,
       blurEffectiveStartOffset: LengthMetrics.vp(0),
-      blurEffectiveEndOffset: LengthMetrics.vp(topBarBlurTriggerOffsetVp(config.sensitivity))
+      blurEffectiveEndOffset: LengthMetrics.vp(endOffsetVp)
     },
     originalStyle: {
       backgroundStyle: {
@@ -194,7 +202,7 @@ export function buildHdsTitleBarBlurStyle(
   };
 }
 
-/** 生成吧页内容层 .linearGradientBlur() 参数，与 HDS 顶栏同源换算。 */
+/** 生成吧页内容层 .linearGradientBlur() 参数，与全站体验高度同源。 */
 export function resolveForumLinearBlur(
   config: TopBarBlurConfig,
   scrollBlurAllowed: boolean,
@@ -205,11 +213,17 @@ export function resolveForumLinearBlur(
   viewportH: number
 ): ForumLinearBlurParams {
   const rawRadius: number = forumBlurRadiusFor(config, scrollBlurAllowed, scrollOffset, coverSpacerH);
-  const stops: FractionStop[] = forumBlurStopsFor(config.style, config.fadeHeight, statusBarH, toolbarH, viewportH);
-  return buildLinearBlurParams(config, rawRadius, stops, Math.max(0, statusBarH) + Math.max(16, toolbarH));
+  const span: number = Math.max(8, coverSpacerH * 0.45);
+  const progress: number = scrollBlurAllowed ? Math.max(0, Math.min(1, scrollOffset / span)) : 0;
+  const stops: FractionStop[] = forumBlurStopsFor(
+    TopBarBlurStyle.IMMERSIVE_GRADIENT, TOP_BAR_EXPERIENCE_FADE_VP, statusBarH, toolbarH, viewportH
+  );
+  return buildLinearBlurParams(
+    config, rawRadius, progress, stops, Math.max(0, statusBarH) + Math.max(16, toolbarH), TOP_BAR_EXPERIENCE_FADE_VP
+  );
 }
 
-/** 生成常规滚动页（如设置页）内容层 .linearGradientBlur() 参数，按顶栏模糊偏好实时联动。 */
+/** 生成常规滚动页（如设置页、楼中楼）内容层 .linearGradientBlur() 与柔雾参数，遵循统一体验高度逻辑。 */
 export function resolveLinearTopBarBlur(
   config: TopBarBlurConfig,
   scrollBlurAllowed: boolean,
@@ -219,8 +233,14 @@ export function resolveLinearTopBarBlur(
   viewportH: number
 ): ForumLinearBlurParams {
   const rawRadius: number = linearTopBarBlurRadiusFor(config, scrollBlurAllowed, scrollOffset);
-  const stops: FractionStop[] = forumBlurStopsFor(config.style, config.fadeHeight, statusBarH, toolbarH, viewportH);
-  return buildLinearBlurParams(config, rawRadius, stops, Math.max(0, statusBarH) + Math.max(16, toolbarH));
+  const span: number = Math.max(1, topBarBlurTriggerOffsetVp(DEFAULT_TOP_BAR_BLUR_SENSITIVITY));
+  const progress: number = scrollBlurAllowed ? Math.max(0, Math.min(1, scrollOffset / span)) : 0;
+  const stops: FractionStop[] = forumBlurStopsFor(
+    TopBarBlurStyle.IMMERSIVE_GRADIENT, TOP_BAR_EXPERIENCE_FADE_VP, statusBarH, toolbarH, viewportH
+  );
+  return buildLinearBlurParams(
+    config, rawRadius, progress, stops, Math.max(0, statusBarH) + Math.max(16, toolbarH), TOP_BAR_EXPERIENCE_FADE_VP
+  );
 }
 
 /** 生成仅覆盖状态栏区域的 .linearGradientBlur() 参数（顶栏隐藏但状态栏仍可见时使用）。 */
@@ -232,8 +252,12 @@ export function resolveStatusBarLinearBlur(
   viewportH: number
 ): ForumLinearBlurParams {
   const rawRadius: number = linearTopBarBlurRadiusFor(config, scrollBlurAllowed, scrollOffset);
-  const stops: FractionStop[] = statusBarBlurStopsFor(config.style, config.fadeHeight, statusBarH, viewportH);
-  return buildLinearBlurParams(config, rawRadius, stops, Math.max(8, statusBarH));
+  const span: number = Math.max(1, topBarBlurTriggerOffsetVp(DEFAULT_TOP_BAR_BLUR_SENSITIVITY));
+  const progress: number = scrollBlurAllowed ? Math.max(0, Math.min(1, scrollOffset / span)) : 0;
+  const stops: FractionStop[] = statusBarBlurStopsFor(
+    TopBarBlurStyle.IMMERSIVE_GRADIENT, STATUS_BAR_EXPERIENCE_FADE_VP, statusBarH, viewportH
+  );
+  return buildLinearBlurParams(config, rawRadius, progress, stops, Math.max(8, statusBarH), STATUS_BAR_EXPERIENCE_FADE_VP);
 }
 
 /** 生成吧页顶栏收起后仅覆盖状态栏区域的 .linearGradientBlur() 参数，保持与封面滚距同源连续。 */
@@ -246,6 +270,10 @@ export function resolveForumStatusBarLinearBlur(
   viewportH: number
 ): ForumLinearBlurParams {
   const rawRadius: number = forumBlurRadiusFor(config, scrollBlurAllowed, scrollOffset, coverSpacerH);
-  const stops: FractionStop[] = statusBarBlurStopsFor(config.style, config.fadeHeight, statusBarH, viewportH);
-  return buildLinearBlurParams(config, rawRadius, stops, Math.max(8, statusBarH));
+  const span: number = Math.max(8, coverSpacerH * 0.45);
+  const progress: number = scrollBlurAllowed ? Math.max(0, Math.min(1, scrollOffset / span)) : 0;
+  const stops: FractionStop[] = statusBarBlurStopsFor(
+    TopBarBlurStyle.IMMERSIVE_GRADIENT, STATUS_BAR_EXPERIENCE_FADE_VP, statusBarH, viewportH
+  );
+  return buildLinearBlurParams(config, rawRadius, progress, stops, Math.max(8, statusBarH), STATUS_BAR_EXPERIENCE_FADE_VP);
 }

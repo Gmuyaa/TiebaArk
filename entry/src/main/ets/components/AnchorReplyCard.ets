@@ -8,7 +8,15 @@ import { PostItem } from '../model/ThreadDetail';
 import { AgreeState } from '../viewmodel/AgreeActionVM';
 import { AppTheme, DetailTheme } from '../theme/Theme';
 import { COMMENT_NICKNAME_SIZE } from '../common/appearance/PostTypography';
+import { themeModeStore } from '../common/appearance/ThemeModeStore';
+import { visualThemeStore } from '../common/appearance/VisualThemeStore';
+import {
+  COLLAPSE_FADE_HEIGHT_VP, COMMENT_COLLAPSE_MAX_HEIGHT_VP, CollapseSurface, collapseFadeColors
+} from '../model/LongTextCollapse';
+import { CollapseToggleRow } from './CollapseToggleRow';
+import { threadBadgeStore } from '../common/appearance/ThreadBadgeStore';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import { AvatarComponent } from './AvatarComponent';
 import { ThreadAuthorBadge } from './ThreadAuthorBadge';
 import { UserBawuBadge } from './RoleBadge';
@@ -17,12 +25,14 @@ import { UserGrowthBadge } from './UserGrowthBadge';
 import { ReplyMetaBar } from './ReplyMetaBar';
 import { CommentMetadata } from './CommentMetadata';
 import { CommentActionHost } from './CommentActionHost';
+import { CommentActionSheetState } from './CommentActionSheet';
 import { postCommentTarget } from '../model/CommentAction';
 
 @ComponentV2
 export struct AnchorReplyCard {
   @Param tid: number = 0;
   @Param threadTitle: string = '';
+  @Param actionSheet: CommentActionSheetState | undefined = undefined;
   @Param canDelete: boolean = false;
   @Param deletePending: boolean = false;
   @Event onDelete: () => void = (): void => {};
@@ -32,18 +42,30 @@ export struct AnchorReplyCard {
   @Param cardStyle: boolean = false;
 
   @Require @Param agreeState: AgreeState;
+  @Param collapsible: boolean = false;
+  @Param collapsed: boolean = false;
   @BuilderParam bodyBuilder: () => void = this.emptyBody;
   @Event onToggleLike: () => void = (): void => {};
   @Event onReply: () => void = (): void => {};
+  @Event onToggleCollapse: () => void = (): void => {};
+  @Event onBodyMeasured: (heightVp: number) => void = (_h: number): void => {};
 
   @Builder
   emptyBody() {
   }
 
   build() {
-    CommentActionHost({ target: postCommentTarget(this.item, this.tid, this.threadTitle),
-      canDelete: this.canDelete, deletePending: this.deletePending, onDelete: this.onDelete,
-      content: (): void => { this.ReplyContent(); } })
+    CommentActionHost({
+      target: postCommentTarget(this.item, this.tid, this.threadTitle, this.isThreadAuthor),
+      actionSheet: this.actionSheet,
+      canDelete: this.canDelete,
+      deletePending: this.deletePending,
+      canReply: true,
+      onDelete: this.onDelete,
+      onReply: this.onReply,
+      onOpenAuthor: this.onOpenAuthor,
+      content: (): void => { this.ReplyContent(); }
+    })
   }
 
   @Builder
@@ -64,15 +86,17 @@ export struct AnchorReplyCard {
                 .fontColor(DetailTheme.TEXT_MAIN)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-              UserGrowthBadge({ level: this.item.author.growthLevel })
-              if (this.item.author.level > 0) {
+              if (threadBadgeStore.showPersonalLevel) {
+                UserGrowthBadge({ level: this.item.author.growthLevel })
+              }
+              if (threadBadgeStore.showForumLevel && this.item.author.level > 0) {
                 ForumLevelBadge({ level: this.item.author.level, levelName: this.item.author.levelName })
                   .flexShrink(0).accessibilityText(`吧内等级 ${this.item.author.level} ${this.item.author.levelName}`)
               }
               if (this.isThreadAuthor) {
                 ThreadAuthorBadge();
               }
-              if (this.item.author.isBawu) {
+              if (threadBadgeStore.showBawuBadge && this.item.author.isBawu) {
                 UserBawuBadge({
                   isBawu: this.item.author.isBawu,
                   bawuType: this.item.author.bawuType,
@@ -103,11 +127,57 @@ export struct AnchorReplyCard {
         .alignItems(VerticalAlign.Top)
 
         Column() {
-          this.bodyBuilder();
+          if (this.collapsed && this.collapsible) {
+            Stack({ alignContent: Alignment.Bottom }) {
+              Column() {
+                this.bodyBuilder();
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .constraintSize({ maxHeight: COMMENT_COLLAPSE_MAX_HEIGHT_VP })
+              .clip(true)
+
+              Column()
+                .width('100%')
+                .height(COLLAPSE_FADE_HEIGHT_VP)
+                .linearGradient({
+                  direction: GradientDirection.Bottom,
+                  colors: collapseFadeColors(themeModeStore.isDark, visualThemeStore.isPaper, CollapseSurface.CARD)
+                })
+                .hitTestBehavior(HitTestMode.Transparent)
+                .accessibilityLevel('no')
+            }
+            .width('100%')
+          } else {
+            Column() {
+              this.bodyBuilder();
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
+              const h: number = Number(area.height);
+              if (!this.collapsed && h > 0) {
+                this.onBodyMeasured(h);
+              }
+            })
+          }
         }
         .width('100%')
         .margin({ top: 9 })
-        .onClick(() => { this.onReply(); })
+        .onClick(() => {
+          if (this.actionSheet !== undefined && this.actionSheet.consumeRecentLongPress()) { return; }
+          this.onReply();
+        })
+
+        if (this.collapsible) {
+          CollapseToggleRow({
+            expanded: !this.collapsed,
+            expandLabel: '展开',
+            collapseLabel: '收起',
+            onToggle: (): void => { this.onToggleCollapse(); }
+          })
+            .margin({ top: 4 })
+        }
 
         ReplyMetaBar({
           floor: this.item.floor,
@@ -129,6 +199,7 @@ export struct AnchorReplyCard {
       })
       .borderRadius(ThreadCardLayout.RADIUS)
       .backgroundColor(AppTheme.CARD)
+      .shadow(CardSurfaceStyle.cardShadow(true))
     } else {
       Row({ space: 12 }) {
         AvatarComponent({ url: this.item.author.portraitUrl, avatarSize: 36, fallbackName: this.item.author.displayName })
@@ -145,15 +216,17 @@ export struct AnchorReplyCard {
                 .fontColor(DetailTheme.COMMENT_NICKNAME)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-              UserGrowthBadge({ level: this.item.author.growthLevel })
-              if (this.item.author.level > 0) {
+              if (threadBadgeStore.showPersonalLevel) {
+                UserGrowthBadge({ level: this.item.author.growthLevel })
+              }
+              if (threadBadgeStore.showForumLevel && this.item.author.level > 0) {
                 ForumLevelBadge({ level: this.item.author.level, levelName: this.item.author.levelName })
                   .flexShrink(0).accessibilityText(`吧内等级 ${this.item.author.level} ${this.item.author.levelName}`)
               }
               if (this.isThreadAuthor) {
                 ThreadAuthorBadge();
               }
-              if (this.item.author.isBawu) {
+              if (threadBadgeStore.showBawuBadge && this.item.author.isBawu) {
                 UserBawuBadge({
                   isBawu: this.item.author.isBawu,
                   bawuType: this.item.author.bawuType,
@@ -178,10 +251,53 @@ export struct AnchorReplyCard {
             .margin({ top: 2 })
 
           Column() {
-            this.bodyBuilder();
+            if (this.collapsed && this.collapsible) {
+              Stack({ alignContent: Alignment.Bottom }) {
+                Column() {
+                  this.bodyBuilder();
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
+                .constraintSize({ maxHeight: COMMENT_COLLAPSE_MAX_HEIGHT_VP })
+                .clip(true)
+
+                Column()
+                  .width('100%')
+                  .height(COLLAPSE_FADE_HEIGHT_VP)
+                  .linearGradient({
+                    direction: GradientDirection.Bottom,
+                    colors: collapseFadeColors(themeModeStore.isDark, visualThemeStore.isPaper, CollapseSurface.SHEET)
+                  })
+                  .hitTestBehavior(HitTestMode.Transparent)
+                  .accessibilityLevel('no')
+              }
+              .width('100%')
+            } else {
+              Column() {
+                this.bodyBuilder();
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
+                const h: number = Number(area.height);
+                if (!this.collapsed && h > 0) {
+                  this.onBodyMeasured(h);
+                }
+              })
+            }
           }
           .width('100%')
           .margin({ top: 8 })
+
+          if (this.collapsible) {
+            CollapseToggleRow({
+              expanded: !this.collapsed,
+              expandLabel: '展开',
+              collapseLabel: '收起',
+              onToggle: (): void => { this.onToggleCollapse(); }
+            })
+              .margin({ top: 4 })
+          }
 
           ReplyMetaBar({
             detailLayout: true,

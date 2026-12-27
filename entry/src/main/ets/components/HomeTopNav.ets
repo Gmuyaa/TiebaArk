@@ -281,7 +281,7 @@ export struct HomeTopNav {
             .fontWeight(this.selectedChannel === label ? FontWeight.Medium : FontWeight.Normal)
             .fontColor(this.selectedChannel === label ? AppTheme.ACCENT : this.unselectedChannelColor())
             .padding({ left: this.itemPadding(), right: this.itemPadding() })
-            .onAreaChange((_old: Area, area: Area) => {
+            .onSizeChange((_old: SizeOptions, area: SizeOptions) => {
               this.updateChannelWidth(index, Number(area.width));
               if (Math.abs(Number(area.height) - this.measuredTextH) > 0.5) {
                 this.measuredTextH = Number(area.height);
@@ -369,7 +369,7 @@ export struct HomeTopNav {
     .scrollable(ScrollDirection.Horizontal)
     .scrollBar(BarState.Off)
     .align(Alignment.Start)
-    .onAreaChange((_old: Area, area: Area) => {
+    .onSizeChange((_old: SizeOptions, area: SizeOptions) => {
       const width: number = Number(area.width);
       if (width <= 0 || Math.abs(width - this.viewportW) < 0.5) { return; }
       this.viewportW = width;
@@ -403,7 +403,7 @@ export struct HomeTopNav {
     .scrollable(ScrollDirection.Horizontal)
     .scrollBar(BarState.Off)
     .align(Alignment.Start)
-    .onAreaChange((_old: Area, area: Area) => {
+    .onSizeChange((_old: SizeOptions, area: SizeOptions) => {
       const width: number = Number(area.width);
       if (width <= 0 || Math.abs(width - this.viewportW) < 0.5) { return; }
       this.viewportW = width;
@@ -496,7 +496,7 @@ export struct HomeTopNav {
       .padding({ left: UNIFIED_PAD_L, right: UNIFIED_PAD_R })
     }
     .layoutWeight(1).height(CONTAINER_H).borderRadius(UNIFIED_RADIUS).clip(false)
-    .onAreaChange((_old: Area, area: Area): void => {
+    .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
       const width: number = Number(area.width);
       if (width > 0 && Math.abs(width - this.unifiedWidth) > 0.5) { this.unifiedWidth = width; }
     })
@@ -609,7 +609,7 @@ export struct HomeTopNav {
     .alignItems(VerticalAlign.Center)
   }
 
-  /** 居中三段玻璃微胶囊（与底栏同款 BOTTOM_BAR 材质） */
+  /** 三段玻璃微胶囊（与底栏同款 BOTTOM_BAR 材质） */
   @Builder
   CompactSegmentPill(pillWidth: number) {
     Stack({ alignContent: Alignment.Start }) {
@@ -670,30 +670,26 @@ export struct HomeTopNav {
     .alignItems(VerticalAlign.Center)
   }
 
-  /** 4. 居中玻璃微胶囊 + 右侧搜索球（无头像） */
+  /** 4. 左侧玻璃微胶囊 + 右侧搜索球（无头像） */
   @Builder
   BalancedIslandContent() {
-    Stack({ alignContent: Alignment.Center }) {
+    Row() {
       this.CompactSegmentPill(194)
 
-      Row() {
-        Blank()
-        GlassCircleButton({
-          symbol: $r('sys.symbol.magnifyingglass'),
-          diameter: 38,
-          iconSize: 17,
-          slot: MaterialSlot.BOTTOM_BAR,
-          accessibilityLabel: '搜索',
-          onTap: (): void => { this.onSearch(); }
-        })
-      }
-      .width('100%')
-      .height(this.rowHeight())
-      .alignItems(VerticalAlign.Center)
-      .hitTestBehavior(HitTestMode.Transparent)
+      Blank()
+
+      GlassCircleButton({
+        symbol: $r('sys.symbol.magnifyingglass'),
+        diameter: 38,
+        iconSize: 17,
+        slot: MaterialSlot.BOTTOM_BAR,
+        accessibilityLabel: '搜索',
+        onTap: (): void => { this.onSearch(); }
+      })
     }
     .width('100%')
     .height(this.rowHeight())
+    .alignItems(VerticalAlign.Center)
   }
 
   build() {
@@ -738,7 +734,7 @@ export struct HomeTopNav {
           // 「悬浮双岛」整组居中（宽屏时余量落在两侧，不是把两岛推开）
           .justifyContent(this.isIslands() ? FlexAlign.Center : FlexAlign.Start)
 
-          .onAreaChange((_old: Area, area: Area) => {
+          .onSizeChange((_old: SizeOptions, area: SizeOptions) => {
             const width: number = Number(area.width);
             if (width <= 0 || Math.abs(width - this.islandsRowW) < 0.5) { return; }
             this.islandsRowW = width;
@@ -752,7 +748,7 @@ export struct HomeTopNav {
       .height(this.rowHeight())
 
       .alignItems(VerticalAlign.Center)
-      .scale({ x: this.hidden ? 0.04 : 1, y: this.hidden ? 0.04 : 1,
+      .scale({ x: this.hidden ? 0.88 : 1, y: this.hidden ? 0.88 : 1,
         centerX: '50%', centerY: 0 })
       .translate({ y: this.hidden ? -this.rowHeight() - 10 : 0 })
       .opacity(this.hidden ? 0 : 1)

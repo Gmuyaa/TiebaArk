@@ -4,8 +4,8 @@ import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   ApiResult, PollVoteResponse, ReplyResponse, StoreOpResponse, SubPostResponse,
-  ThreadDetailResponse, TiebaApi
-} from '../api/TiebaApi';
+  ThreadApi, ThreadDetailResponse
+} from '../api/ThreadApi';
 import {
   applyLocalPollVote, ContentKind, ContentPiece, copyPostItem, emojiCodeFromReplyToken, emojiImageUrl,
   isOnlyAuthorSort, isReverseReplySort, markSubPostThreadAuthor, portraitUrl, PostItem, ReplySortType,
@@ -30,11 +30,13 @@ import { threadLikeStore } from './ThreadLikeStore';
 import { noteContentDeleted } from './ContentDeletionRevision';
 
 /** 只是请求意图：服务端会按自己的 page_size 返回。 */
-const REQUEST_PAGE_SIZE: number = 10;
+const REQUEST_PAGE_SIZE: number = 20;
 const SUB_POST_PAGE_SIZE: number = 30;
 const SUB_POST_SLOW_MS: number = 1500;
 const DEFAULT_FLOOR_PAGE_SIZE: number = 30;
 const MAX_JUMP_SEARCH_STEPS: number = 16;
+const BACKGROUND_WARM_DELAY_MS: number = 400;
+const MAX_IDLE_SUB_PREFETCH: number = 3;
 
 export class FrozenReplyDraft {
   content: string = '';
@@ -123,6 +125,10 @@ export class ThreadDetailVM {
   @Trace lastReplyPid: number = 0;
   /** 切换排序时只清空并刷新回复，主帖保持原对象不动。 */
   @Trace isSwitchingSort: boolean = false;
+  /** true 表示首次无本地快照的跨页切排序正在等网络，仅此时展示加载状态。 */
+  @Trace isFetchingSortWithoutPreview: boolean = false;
+  /** 各排序页楼层数量或就绪态更新时递增，触发空态/页脚重绘。 */
+  @Trace sortTabsRevision: number = 0;
   @Trace isJumpingFloor: boolean = false;
   /** 当前处于入场高亮态的本地插入评论 pid 列表（1800ms 后自动移除）。 */
   @Trace highlightedPostPids: number[] = [];
@@ -139,7 +145,7 @@ export class ThreadDetailVM {
   async retryMemePics(context: common.UIAbilityContext): Promise<void> { await this.emojiPicker.retryMemePics(context); }
   async loadMemePics(context: common.UIAbilityContext): Promise<void> { await this.emojiPicker.loadMemePics(context); }
 
-  private api: TiebaApi = new TiebaApi();
+  private api: ThreadApi = new ThreadApi();
   /**
    * 每次现取而不是构造时缓存：用户可能在本页停留期间登录/退出，缓存一份会把旧凭据一直带下去。
    */
@@ -166,6 +172,17 @@ export class ThreadDetailVM {
   /** 当前列表是否从首/末边界页连续加载；跳到中间页后置 false，防止拉到底误判前序页不存在。 */
   private loadedFromBoundary: boolean = false;
   private allPagesLoaded: boolean = false;
+  /** 当前帖子的会话内排序快照缓存（仅驻留内存，load/refresh/写操作/dispose 立即清空）。 */
+  private sortSnapshots: Map<ReplySortType, PostItem[]> = new Map<ReplySortType, PostItem[]>();
+  /** 已被服务端加载或本地全量预填的排序页集合，避免未加载页误显“暂无回复”。 */
+  private hydratedSorts: Set<ReplySortType> = new Set<ReplySortType>();
+  /** 四路独立数据源供原生双层 Swiper 并排挂载，切换时不销毁邻页。 */
+  private readonly ascFloors: FloorDataSource = new FloorDataSource();
+  private readonly descFloors: FloorDataSource = new FloorDataSource();
+  private readonly authorAscFloors: FloorDataSource = new FloorDataSource();
+  private readonly authorDescFloors: FloorDataSource = new FloorDataSource();
+  private backgroundWarmTimer: number = -1;
+  private backgroundWarmSeq: number = 0;
   /**
    * 每层楼的可观察点赞态。Map 本身不需要 @Trace：界面读的是 `AgreeState` 自己的 `@Trace`
    * 字段，只要对象引用稳定即可。因此这里只做 `set`，从不在同一 pid 上换新实例。
@@ -322,9 +339,12 @@ export class ThreadDetailVM {
      * 守卫都含该标记，漏清会让三处入口永久被挡。
      */
     this.isLoadingMore = false;
+    this.isSwitchingSort = false;
+    this.isFetchingSortWithoutPreview = false;
     this.isJumpingFloor = false;
     this.threadDeleted = false;
     this.rereadPageAfterDelete = 0;
+    this.resetSortTabCaches();
     this.clearLocalInsertedState();
     this.tid = tid;
     this.loading = true;
@@ -449,12 +469,15 @@ export class ThreadDetailVM {
       this.loadedFromBoundary = this.focusedReplyPid === 0;
       this.allPagesLoaded = this.loadedFromBoundary && !this.hasMore;
       this.loadedOnce = true;
+      this.postIndex = new Map<number, PostItem>();
       this.syncVisiblePosts();
+      this.seedAdjacentSortTabs();
       this.rebuildAgreeStates('reload');
       this.syncSubStates(this.posts, true);
       if (locatedSubPage !== undefined && this.focusedReplyPid > 0 && this.focusedSubPostPid > 0) {
         this.applyLocatedSubPage(this.focusedReplyPid, locatedSubPage);
       }
+      this.scheduleIdleTabWarmup(context);
       this.agreeFlowSnapshot('load-done');
     } catch (err) {
       const e: Error = err as Error;
@@ -464,11 +487,21 @@ export class ThreadDetailVM {
     }
   }
 
+  /** 仅首边界页已落地且尚有后续页时为 true；用于页面在首屏稳定后静默预热下一页，天然只触发一次。 */
+  get isFirstPageLoaded(): boolean {
+    if (!this.loadedOnce || !this.loadedFromBoundary || !this.hasMore || this.focusedReplyPid > 0) {
+      return false;
+    }
+    return isReverseReplySort(this.sortType)
+      ? this.loadedPage === this.currentSortTotalPage
+      : this.loadedPage === 1;
+  }
+
   /**
    * 刷新第一页：保留当前 tid 与排序；非正序模式保留主帖对象，只替换回复并重置分页与楼中楼状态。
    */
   async refresh(context: common.UIAbilityContext): Promise<void> {
-    if (this.disposed || this.deletePending || this.threadDeleted || this.tid <= 0 || this.loading || this.isRefreshing || this.isLoadingMore ||
+    if (this.disposed || this.deletePending || this.threadDeleted || this.tid <= 0 || this.loading || this.isRefreshing ||
       this.isSwitchingSort || this.isJumpingFloor) {
       return;
     }
@@ -477,6 +510,7 @@ export class ThreadDetailVM {
       return;
     }
     this.isRefreshing = true;
+    this.isLoadingMore = false;
     this.rereadPageAfterDelete = 0;
     this.errorText = '';
     this.requestSeq++;
@@ -502,6 +536,7 @@ export class ThreadDetailVM {
       }
 
       this.clearLocalInsertedState();
+      this.resetSortTabCaches();
       if (this.sortType === ReplySortType.ASC) {
         this.detail = this.absorbDetail(response.data);
         this.posts = response.data.posts;
@@ -522,9 +557,12 @@ export class ThreadDetailVM {
       this.updatePaging(response.data.page.currentPage, response.data.page.totalPage,
         response.data.page.hasMore);
       this.loadedOnce = true;
+      this.postIndex = new Map<number, PostItem>();
       this.syncVisiblePosts();
+      this.seedAdjacentSortTabs();
       this.rebuildAgreeStates('refresh');
       this.syncSubStates(this.posts, true);
+      this.scheduleIdleTabWarmup(context);
       this.agreeFlowSnapshot('refresh-done');
     } catch (err) {
       const e: Error = err as Error;
@@ -637,43 +675,271 @@ export class ThreadDetailVM {
    */
   readonly floors: FloorDataSource = new FloorDataSource();
 
+  /** 返回指定排序页对应的独立数据源，供原生 Swiper 并排渲染不互相销毁。 */
+  floorsFor(type: ReplySortType): FloorDataSource {
+    switch (type) {
+      case ReplySortType.DESC:
+        return this.descFloors;
+      case ReplySortType.ONLY_AUTHOR:
+        return this.authorAscFloors;
+      case ReplySortType.ONLY_AUTHOR_DESC:
+        return this.authorDescFloors;
+      case ReplySortType.ASC:
+      default:
+        return this.ascFloors;
+    }
+  }
+
+  /** 指定排序页当前已渲染的回复条数（订阅 sortTabsRevision 以同步空态）。 */
+  replyCountFor(type: ReplySortType): number {
+    void this.sortTabsRevision;
+    return this.floorsFor(type).totalCount();
+  }
+
+  /** 指定排序页是否已完成首屏加载或全量预填。 */
+  isTabHydrated(type: ReplySortType): boolean {
+    void this.sortTabsRevision;
+    return this.hydratedSorts.has(type);
+  }
+
+  private cancelIdleTabWarmup(): void {
+    this.backgroundWarmSeq++;
+    if (this.backgroundWarmTimer >= 0) {
+      clearTimeout(this.backgroundWarmTimer);
+      this.backgroundWarmTimer = -1;
+    }
+  }
+
+  /**
+   * 首屏落位空闲后静默预热：
+   * 1. 多页帖子预拉「倒序」与「只看楼主」首屏写入各自独立 FloorDataSource，切页 0ms 就绪；
+   * 2. 当前页前 3 条缺内联预览的楼层顺手预取楼中楼第 1 页，避免点开或切页时慢半拍。
+   * 仅作静默预热：失败不写入 errorText，任何前台操作/离页/换账号立即取消。
+   */
+  private scheduleIdleTabWarmup(context: common.UIAbilityContext): void {
+    this.cancelIdleTabWarmup();
+    if (this.disposed || this.tid <= 0 || this.focusedReplyPid > 0 || this.posts.length === 0) {
+      return;
+    }
+    const warmSeq: number = this.backgroundWarmSeq;
+    const tid: number = this.tid;
+    const sessionKey: string = authSession.sessionKey();
+    this.backgroundWarmTimer = setTimeout((): void => {
+      this.backgroundWarmTimer = -1;
+      void this.runIdleTabWarmup(context, warmSeq, tid, sessionKey);
+    }, BACKGROUND_WARM_DELAY_MS);
+  }
+
+  private async runIdleTabWarmup(context: common.UIAbilityContext, warmSeq: number,
+    tid: number, sessionKey: string): Promise<void> {
+    const alive: () => boolean = (): boolean => !this.disposed && !this.threadDeleted &&
+      !this.loading && !this.isRefreshing && this.tid === tid &&
+      this.backgroundWarmSeq === warmSeq && authSession.sessionKey() === sessionKey;
+    if (!alive()) { return; }
+
+    let device: TiebaDevice;
+    try {
+      device = await DeviceIdentity.ensure(context);
+    } catch (_) {
+      return;
+    }
+    if (!alive()) { return; }
+
+    // 1. 多页帖子后台静默预热「倒序」与「只看楼主」首屏
+    if (!this.allPagesLoaded && this.posts.length > 0) {
+      const targets: ReplySortType[] = [];
+      if (!this.hydratedSorts.has(ReplySortType.DESC) && this.sortType !== ReplySortType.DESC) {
+        targets.push(ReplySortType.DESC);
+      }
+      if (!this.hydratedSorts.has(ReplySortType.ONLY_AUTHOR) && this.sortType !== ReplySortType.ONLY_AUTHOR) {
+        targets.push(ReplySortType.ONLY_AUTHOR);
+      }
+      for (let i: number = 0; i < targets.length; i++) {
+        if (!alive()) { return; }
+        const targetSort: ReplySortType = targets[i];
+        if (this.hydratedSorts.has(targetSort) || this.sortType === targetSort) { continue; }
+        try {
+          const reqPage: number = targetSort === ReplySortType.DESC ? Math.max(1, this.knownTotalPage) : 1;
+          const res: ThreadDetailResponse = await this.api.fetchThreadDetail(
+            device, this.currentSession(), tid, reqPage, REQUEST_PAGE_SIZE, targetSort);
+          if (!alive() || !res.ok || this.sortType === targetSort) { continue; }
+          const merged: PostItem[] = this.mergeRepliesKeepingMain(res.data.posts);
+          this.sortSnapshots.set(targetSort, merged.slice());
+          this.hydratedSorts.add(targetSort);
+          const replies: PostItem[] = merged.length > 1 ? merged.slice(1) : [];
+          const tabSource: FloorDataSource = this.floorsFor(targetSort);
+          if (!this.sameFloorSourcePids(tabSource, replies)) {
+            tabSource.reset(replies);
+          }
+          for (let j: number = 0; j < merged.length; j++) {
+            this.postIndex.set(merged[j].pid, merged[j]);
+          }
+          this.rememberPostPages(res.data.posts, res.data.page.currentPage, false);
+          this.syncSubStates(merged, false);
+          this.seedAgreeStatesFor(merged);
+          this.sortTabsRevision++;
+        } catch (_) {
+          // 静默预热失败不影响当前阅读与错误态
+        }
+      }
+    }
+
+    // 2. 当前页前几条「有楼中楼但缺内联预览」的楼层顺手预取第 1 页
+    const authorId: number = this.detail.author.id;
+    let prefetched: number = 0;
+    for (let i: number = 1; i < this.posts.length && prefetched < MAX_IDLE_SUB_PREFETCH; i++) {
+      if (!alive()) { return; }
+      const post: PostItem = this.posts[i];
+      if (post.subPostCount <= 0) { continue; }
+      const state: SubPostThreadState | undefined = this.findSubState(post.pid);
+      if (state === undefined || state.loading || state.loadedOnce || state.subPosts.length > 0) {
+        continue;
+      }
+      prefetched++;
+      await this.loadSubPosts(context, post.pid, authorId, 1);
+    }
+  }
+
+  private seedAgreeStatesFor(posts: PostItem[]): void {
+    const mainId: number = this.detail.mainPostId;
+    for (let i: number = 0; i < posts.length; i++) {
+      const post: PostItem = posts[i];
+      if (!this.agreeStates.has(post.pid)) {
+        if (this.detail.tid > 0 && mainId > 0 && post.pid === mainId) {
+          this.agreeStates.set(post.pid, threadLikeStore.getOrCreateState(
+            this.detail.tid, post.isAgreed, post.agreeCount, post.pid, this.detail.forumId));
+        } else {
+          this.agreeStates.set(post.pid, new AgreeState(post.isAgreed, post.agreeCount));
+        }
+      }
+    }
+  }
+
+  private resetSortTabCaches(): void {
+    this.cancelIdleTabWarmup();
+    this.sortSnapshots.clear();
+    this.hydratedSorts.clear();
+    this.ascFloors.reset([]);
+    this.descFloors.reset([]);
+    this.authorAscFloors.reset([]);
+    this.authorDescFloors.reset([]);
+    this.sortTabsRevision++;
+  }
+
+  private sameFloorSourcePids(source: FloorDataSource, replies: PostItem[]): boolean {
+    if (source.totalCount() !== replies.length) { return false; }
+    for (let i: number = 0; i < replies.length; i++) {
+      if (source.getData(i).pid !== replies[i].pid) { return false; }
+    }
+    return true;
+  }
+
+  /**
+   * 首屏或刷新落位后立即预填相邻 Swiper 页：
+   * - 单页全量帖子直接填满 4 个排序页，任意方向首切即 0ms 连续滑页；
+   * - 多页帖子先用已加载首屏预填「只看楼主」页，避免第一次左滑看到空白再闪出内容。
+   */
+  private seedAdjacentSortTabs(): void {
+    if (this.posts.length === 0 || this.focusedReplyPid > 0) { return; }
+    const main: PostItem = this.posts[0];
+    const replies: PostItem[] = this.posts.slice(1);
+    const current: ReplySortType = this.sortType;
+    this.hydratedSorts.add(current);
+    this.sortSnapshots.set(current, this.posts.slice());
+
+    if (!isOnlyAuthorSort(current)) {
+      const sameAsc: boolean = !isReverseReplySort(current);
+      if (this.detail.author.id > 0) {
+        const authorReplies: PostItem[] = replies.filter(
+          (p: PostItem): boolean => p.author.id === this.detail.author.id);
+        const authorTarget: ReplySortType = sameAsc ? ReplySortType.ONLY_AUTHOR : ReplySortType.ONLY_AUTHOR_DESC;
+        this.floorsFor(authorTarget).reset(authorReplies);
+        if (this.allPagesLoaded) {
+          this.hydratedSorts.add(authorTarget);
+          this.sortSnapshots.set(authorTarget, [main].concat(authorReplies));
+        }
+        if (this.allPagesLoaded) {
+          const authorOpposite: ReplySortType = sameAsc ? ReplySortType.ONLY_AUTHOR_DESC : ReplySortType.ONLY_AUTHOR;
+          const reversedAuthor: PostItem[] = authorReplies.slice().reverse();
+          this.floorsFor(authorOpposite).reset(reversedAuthor);
+          this.hydratedSorts.add(authorOpposite);
+          this.sortSnapshots.set(authorOpposite, [main].concat(reversedAuthor));
+        }
+      }
+      if (this.allPagesLoaded) {
+        const oppositeOrder: ReplySortType = sameAsc ? ReplySortType.DESC : ReplySortType.ASC;
+        const reversedReplies: PostItem[] = replies.slice().reverse();
+        this.floorsFor(oppositeOrder).reset(reversedReplies);
+        this.hydratedSorts.add(oppositeOrder);
+        this.sortSnapshots.set(oppositeOrder, [main].concat(reversedReplies));
+      }
+    }
+    this.sortTabsRevision++;
+  }
+
   /**
    * 同步界面用的楼层列表。`appendFrom >= 0` 表示尾部追加：只把新楼层推给数据源；
    * 否则整表 reload（首屏、刷新、换排序、定位回复）。
    */
   private syncVisiblePosts(appendFrom: number = -1): void {
-    // 列表项逐个按 pid 回查，索引跟这次整体替换一起重建
-    const index: Map<number, PostItem> = new Map<number, PostItem>();
+    // 累计保留跨排序页的 pid 索引，避免双层 Swiper 并排渲染时邻页 postByPid 回查落空
+    const index: Map<number, PostItem> = new Map<number, PostItem>(this.postIndex);
     for (let i = 0; i < this.posts.length; i++) {
       index.set(this.posts[i].pid, this.posts[i]);
     }
     this.postIndex = index;
     this.visiblePosts = this.posts;
     this.visibleReplies = this.posts.length > 1 ? this.posts.slice(1) : [];
+    const activeTabSource: FloorDataSource = this.floorsFor(this.sortType);
     if (appendFrom >= 0 && appendFrom <= this.visibleReplies.length) {
-      this.floors.append(this.visibleReplies.slice(appendFrom));
+      const added: PostItem[] = this.visibleReplies.slice(appendFrom);
+      this.floors.append(added);
+      activeTabSource.append(added);
     } else {
       this.floors.reset(this.visibleReplies);
+      if (!this.sameFloorSourcePids(activeTabSource, this.visibleReplies)) {
+        activeTabSource.reset(this.visibleReplies);
+      }
     }
+    this.sortTabsRevision++;
   }
 
   /**
    * 切换回复排序。服务端真实能力：r=0 正序、r=1 倒序、r=2 热门、lz=1 楼主。
    * 倒序从最后一页开始逐页递减，不对当前已加载页做 reverse。
+   *
+   * 配合原生双层 Swiper：旧排序页的 FloorDataSource 保持不动，新页优先沿用已缓存/预填的独立
+   * FloorDataSource（pid 一致时零 reset），同时后台照常向服务端校验，彻底消除空白闪烁与掉帧。
    */
   async switchReplySort(context: common.UIAbilityContext, newType: ReplySortType): Promise<void> {
     if (this.disposed || this.deletePending || this.threadDeleted || newType === this.sortType || this.tid <= 0 || this.loading || this.isRefreshing ||
-      this.isLoadingMore || this.isSwitchingSort || this.isJumpingFloor || this.posts.length === 0) {
+      this.isJumpingFloor || this.posts.length === 0) {
       return;
     }
 
     const previousType: ReplySortType = this.sortType;
+    const previousPosts: PostItem[] = this.posts.slice();
+    const wasSwitching: boolean = this.isSwitchingSort;
+    if (!wasSwitching && previousPosts.length > 0 && this.focusedReplyPid === 0) {
+      this.sortSnapshots.set(previousType, previousPosts);
+      this.hydratedSorts.add(previousType);
+    }
+
+    const previewPosts: PostItem[] | undefined = this.deriveSortPreview(previousType, newType);
+    this.cancelIdleTabWarmup();
     this.sortType = newType;
     this.rereadPageAfterDelete = 0;
     this.isSwitchingSort = true;
+    this.isFetchingSortWithoutPreview = previewPosts === undefined && !this.hydratedSorts.has(newType);
+    this.isLoadingMore = false;
     this.errorText = '';
     this.requestSeq++;
     const seq: number = this.requestSeq;
+
+    if (previewPosts !== undefined) {
+      this.posts = previewPosts;
+      this.syncVisiblePosts();
+    }
 
     try {
       const device: TiebaDevice = await DeviceIdentity.ensure(context);
@@ -687,27 +953,100 @@ export class ThreadDetailVM {
       if (!response.ok) {
         this.errorText = response.describeFailure();
         this.sortType = previousType;
+        if (previewPosts !== undefined) {
+          this.posts = previousPosts;
+          this.syncVisiblePosts();
+        }
         return;
       }
 
-      this.clearLocalInsertedState();
-      this.replaceRepliesKeepingMain(response.data.posts);
+      const merged: PostItem[] = this.mergeRepliesKeepingMain(response.data.posts);
+      this.sortSnapshots.set(newType, merged.slice());
+      this.hydratedSorts.add(newType);
+      const identicalToPreview: boolean = previewPosts !== undefined && this.sameReplySequence(this.posts, merged);
+
       this.focusedReplyPid = 0;
       this.focusedSubPostPid = 0;
       this.rememberPostPages(response.data.posts, response.data.page.currentPage, true);
       this.loadedFromBoundary = true;
       this.updatePaging(response.data.page.currentPage, response.data.page.totalPage,
         response.data.page.hasMore);
-      this.syncVisiblePosts();
-      this.rebuildAgreeStates('switchSort');
-      this.syncSubStates(this.posts, true);
+
+      if (!identicalToPreview) {
+        this.clearLocalInsertedState();
+        this.posts = merged;
+        this.syncVisiblePosts();
+        this.rebuildAgreeStates('switchSort');
+        // 合并而非 reset，保留其余 Swiper 排序页已经加载好的楼中楼预览状态
+        this.syncSubStates(this.posts, false);
+      } else {
+        this.sortTabsRevision++;
+      }
     } catch (err) {
+      if (seq !== this.requestSeq || newType !== this.sortType) {
+        return;
+      }
       const e: Error = err as Error;
       this.errorText = `切换失败：${e.message}`;
       this.sortType = previousType;
+      if (previewPosts !== undefined) {
+        this.posts = previousPosts;
+        this.syncVisiblePosts();
+      }
     } finally {
-      this.isSwitchingSort = false;
+      if (seq === this.requestSeq) {
+        this.isSwitchingSort = false;
+        this.isFetchingSortWithoutPreview = false;
+      }
     }
+  }
+
+  private deriveSortPreview(previousType: ReplySortType, newType: ReplySortType): PostItem[] | undefined {
+    if (this.posts.length === 0 || this.focusedReplyPid > 0) {
+      return undefined;
+    }
+    const cached: PostItem[] | undefined = this.sortSnapshots.get(newType);
+    if (cached !== undefined && cached.length > 0 && cached[0].pid === this.posts[0].pid) {
+      return cached.slice();
+    }
+    if (!this.allPagesLoaded || isOnlyAuthorSort(previousType)) {
+      return undefined;
+    }
+    const main: PostItem = this.posts[0];
+    const allReplies: PostItem[] = this.posts.slice(1);
+    const sameOrder: boolean = isReverseReplySort(previousType) === isReverseReplySort(newType);
+    if (newType === ReplySortType.ASC || newType === ReplySortType.DESC) {
+      return [main].concat(sameOrder ? allReplies : allReplies.slice().reverse());
+    }
+    if ((newType === ReplySortType.ONLY_AUTHOR || newType === ReplySortType.ONLY_AUTHOR_DESC) &&
+      this.detail.author.id > 0) {
+      const authorReplies: PostItem[] = allReplies.filter((p: PostItem): boolean => p.author.id === this.detail.author.id);
+      return [main].concat(sameOrder ? authorReplies : authorReplies.slice().reverse());
+    }
+    return undefined;
+  }
+
+  private sameReplySequence(a: PostItem[], b: PostItem[]): boolean {
+    if (a.length !== b.length) { return false; }
+    for (let i: number = 0; i < a.length; i++) {
+      if (a[i].pid !== b[i].pid) { return false; }
+    }
+    return true;
+  }
+
+  private mergeRepliesKeepingMain(incoming: PostItem[]): PostItem[] {
+    const filtered: PostItem[] = this.filterDeletedPosts(incoming);
+    if (this.posts.length === 0) {
+      return filtered;
+    }
+    const main: PostItem = this.posts[0];
+    const replies: PostItem[] = [];
+    for (let i: number = 0; i < filtered.length; i++) {
+      if (filtered[i].pid !== main.pid) {
+        replies.push(filtered[i]);
+      }
+    }
+    return [main].concat(replies);
   }
 
   /** 倒序首屏从服务端最后一页开始，其他模式从第一页开始。 */
@@ -768,7 +1107,7 @@ export class ThreadDetailVM {
     if (!Number.isSafeInteger(targetFloor) || targetFloor < 1) {
       return new FloorJumpResult(FloorJumpStatus.NOT_FOUND, -1, false, '请输入有效的楼层号');
     }
-    if (this.loading || this.isRefreshing || this.isLoadingMore || this.isSwitchingSort ||
+    if (this.loading || this.isRefreshing || this.isSwitchingSort ||
       this.deletePending || this.isJumpingFloor) {
       return new FloorJumpResult(FloorJumpStatus.BUSY, -1, false, '内容正在更新，请稍后再试');
     }
@@ -787,6 +1126,7 @@ export class ThreadDetailVM {
     }
 
     this.isJumpingFloor = true;
+    this.isLoadingMore = false;
     const seq: number = ++this.requestSeq;
     const mainPid: number = this.posts[0].pid;
 
@@ -1046,7 +1386,10 @@ export class ThreadDetailVM {
   private rebuildAgreeStates(source: string): void {
     const mainId: number = this.detail.mainPostId;
     const oldState: AgreeState | undefined = mainId > 0 ? this.agreeStates.get(mainId) : undefined;
-    const next: Map<number, AgreeState> = new Map<number, AgreeState>();
+    // 切排序时保留其余 Swiper 排序页正在展示的点赞态引用，只合并更新当前页楼层。
+    const next: Map<number, AgreeState> = source === 'switchSort'
+      ? new Map<number, AgreeState>(this.agreeStates)
+      : new Map<number, AgreeState>();
     for (let i = 0; i < this.posts.length; i++) {
       const p: PostItem = this.posts[i];
       if (this.detail.tid > 0 && mainId > 0 && p.pid === mainId) {
@@ -1336,6 +1679,7 @@ export class ThreadDetailVM {
       this.requestSeq === seq && authSession.matchesSession(session, owner);
     this.deletePending = true;
     this.isLoadingMore = false;
+    this.sortSnapshots.clear();
     // 此前在途的楼层/楼中楼请求已失效；释放它们的加载状态，失败后仍可重试。
     for (const state of this.subStates) { state.loading = false; }
     this.touchSubStates();
@@ -1522,6 +1866,7 @@ export class ThreadDetailVM {
     this.replyPermissionPending = false;
     this.deletedPid = 0;
     this.deletedParentPid = 0;
+    this.resetSortTabCaches();
     this.clearLocalInsertedState();
   }
 
@@ -1892,6 +2237,7 @@ export class ThreadDetailVM {
           this.tid, response.describeFailure());
         return response.describeFailure();
       }
+      this.sortSnapshots.clear();
       this.lastReplyPid = response.result.pid;
       hilog.info(FLOW_DOMAIN, FLOW_TAG,
         'source=replyAccepted tid=%{public}d pid=%{public}d', this.tid, response.result.pid);
@@ -2060,6 +2406,7 @@ export class ThreadDetailVM {
       this.visibleReplies = this.posts.length > 1 ? this.posts.slice(1) : [];
       if (isNewState) {
         this.floors.replaceByPid(parentPid, updated);
+        this.floorsFor(this.sortType).replaceByPid(parentPid, updated);
       }
     }
   }
@@ -2089,6 +2436,8 @@ export class ThreadDetailVM {
     this.visiblePosts = nextPosts;
     this.visibleReplies = nextPosts.length > 1 ? nextPosts.slice(1) : [];
     const actualIndex: number = this.floors.insertAt(insertIndex, newItem);
+    this.floorsFor(this.sortType).insertAt(insertIndex, newItem);
+    this.sortTabsRevision++;
     this.schedulePostHighlightFade(pid);
     return actualIndex;
   }

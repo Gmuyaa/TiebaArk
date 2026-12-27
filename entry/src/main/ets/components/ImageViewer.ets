@@ -33,6 +33,7 @@ import { KeyCode } from '@ohos.multimodalInput.keyCode';
 import {
   imageFileName,
   saveImageToGallery,
+  shareImageFile,
   writeImageToCacheAsync
 } from '../utils/ImageExport';
 import { clearImageBytesCache, fetchImageBytes, peekCachedImageBytes } from '../net/ImageDownload';
@@ -2233,6 +2234,28 @@ export struct ImageViewer {
     }
   }
 
+  private async shareCurrentImage(): Promise<void> {
+    if (this.toolbarState.exportBusy.length > 0) { return; }
+    const targetUrl: string = this.currentUrl();
+    const targetIndex: number = this.currentIndex;
+    this.setExportBusy('share');
+    try {
+      const bytes: Uint8Array = await this.ensureExportBytes();
+      if (!this.transitionAlive) { return; }
+      const context: common.UIAbilityContext = this.hostContext();
+      const fileName: string = imageFileName(targetUrl, targetIndex);
+      const uri: string = await writeImageToCacheAsync(context, bytes, fileName);
+      await shareImageFile(context, uri, '贴吧图片');
+      this.suppressCloseUntil = Date.now() + 400;
+    } catch (err) {
+      hilog.error(EXPORT_DOMAIN, EXPORT_TAG, 'share image failed: %{public}s',
+        err instanceof Error ? err.message : String(err));
+      this.toast('暂时无法分享图片，请稍后重试');
+    } finally {
+      this.setExportBusy('');
+    }
+  }
+
   private async collectImage(): Promise<void> {
     if (this.toolbarState.exportBusy.length > 0) { return; }
     this.setExportBusy('emoji');
@@ -2410,6 +2433,13 @@ export struct ImageViewer {
             return;
           }
           void this.collectImage();
+        },
+        onShareClick: (): void => {
+          if (this.toolbarState.exportBusy.length > 0) {
+            this.toast('正在处理，请稍候');
+            return;
+          }
+          void this.shareCurrentImage();
         },
         onToggleSr: (): void => {
           if (this.toolbarState.exportBusy.length > 0) {

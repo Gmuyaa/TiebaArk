@@ -108,8 +108,7 @@
               { "scheme": "http", "host": "jump2.bdimg.com", "pathStartWith": "p/" },
               { "scheme": "https", "host": "jump2.bdimg.com", "path": "f" },
               { "scheme": "http", "host": "jump2.bdimg.com", "path": "f" },
-              { "scheme": "com.baidu.tieba" },
-              { "scheme": "tbopen" }
+              { "scheme": "com.baidu.tieba" }
             ]
           }
         ]

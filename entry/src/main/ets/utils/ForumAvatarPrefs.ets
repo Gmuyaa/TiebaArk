@@ -1,9 +1,8 @@
 /**
  * 吧头像落盘索引的读写（平台层）。纯逻辑在 `model/ForumAvatarCache.ets`。
  *
- * 落盘时机：内容变化后由本文件的定时器兜底刷新（最多 10s 一次），
- * 不在每次补图时都写 Preferences —— 收藏页首进会连续学到十几个吧的 fid。
- * 整个快照只有几百条、几十 KB，读写在后台线程队列里串行执行。
+ * 落盘时机：内容写脏后按需启动一次性防抖定时器（10s），不在每次补图时写盘，
+ * 也无常驻空转轮询；切后台由 EntryAbility 主动触发即时落盘。
  */
 
 import { preferences } from '@kit.ArkData';
@@ -13,23 +12,31 @@ import { forumAvatarCache } from '../model/ForumAvatarCache';
 
 const STORE_NAME: string = 'tieba_forum_avatar_cache';
 const KEY_SNAPSHOT: string = 'snapshot';
-/** 兜底刷新间隔：有改动才真的写盘 */
-const FLUSH_INTERVAL_MS: number = 10000;
+const FLUSH_DEBOUNCE_MS: number = 10000;
 
 let hostContext: common.UIAbilityContext | undefined = undefined;
 let loaded: boolean = false;
 let flushTimer: number = -1;
 let writeQueue: Promise<void> = Promise.resolve();
 
+function scheduleFlush(): void {
+  if (hostContext === undefined || flushTimer >= 0) {
+    return;
+  }
+  flushTimer = setTimeout((): void => {
+    flushTimer = -1;
+    if (forumAvatarCache.isDirty()) {
+      void flushForumAvatarCache();
+    }
+  }, FLUSH_DEBOUNCE_MS);
+}
+
 /** 启动时读一次；重复调用直接返回（读失败就是空表，补图退化成"按吧名查"，不影响功能） */
 export async function initForumAvatarCache(context: common.UIAbilityContext): Promise<void> {
   hostContext = context;
-  if (flushTimer < 0) {
-    flushTimer = setInterval((): void => {
-      if (forumAvatarCache.isDirty()) {
-        void flushForumAvatarCache();
-      }
-    }, FLUSH_INTERVAL_MS);
+  forumAvatarCache.setDirtyListener(scheduleFlush);
+  if (forumAvatarCache.isDirty()) {
+    scheduleFlush();
   }
   if (loaded) {
     return;
@@ -47,8 +54,12 @@ export async function initForumAvatarCache(context: common.UIAbilityContext): Pr
   }
 }
 
-/** 立刻落盘（页面隐藏 / 退出前可主动调；定时器也会兜底） */
+/** 立刻落盘（页面隐藏 / 退后台主动调；防抖定时器也会兜底） */
 export async function flushForumAvatarCache(): Promise<void> {
+  if (flushTimer >= 0) {
+    clearTimeout(flushTimer);
+    flushTimer = -1;
+  }
   const context: common.UIAbilityContext | undefined = hostContext;
   if (context === undefined || !forumAvatarCache.isDirty()) {
     return;
@@ -61,7 +72,7 @@ export async function flushForumAvatarCache(): Promise<void> {
       await store.put(KEY_SNAPSHOT, text);
       await store.flush();
     } catch (err) {
-      // 写失败就把脏标记放回来，下次定时器再试；缓存丢一次不影响功能
+      // 写失败就把脏标记放回来，由防抖定时器重试；缓存丢一次不影响功能
       forumAvatarCache.markDirty();
       hilog.warn(0x0000, 'ForumAvatarPrefs', 'save failed: %{public}s', (err as Error).message);
     }
@@ -69,10 +80,11 @@ export async function flushForumAvatarCache(): Promise<void> {
   return writeQueue;
 }
 
-/** 停止兜底定时器（进程/页面生命周期收尾用；读回后可通过 init 重新装） */
+/** 停止防抖定时器并解绑监听（进程/生命周期收尾用；可通过 init 重新装） */
 export function disposeForumAvatarCache(): void {
+  forumAvatarCache.setDirtyListener(undefined);
   if (flushTimer >= 0) {
-    clearInterval(flushTimer);
+    clearTimeout(flushTimer);
     flushTimer = -1;
   }
 }

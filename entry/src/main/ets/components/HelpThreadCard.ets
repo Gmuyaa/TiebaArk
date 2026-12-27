@@ -7,6 +7,7 @@ import { TaggedThreadText } from './TaggedThreadText';
 import { imageLoadStore } from '../common/appearance/ImageLoadStore';
 import { feedPreviewSource, isGifFeedImage } from '../model/ImageLoadPolicy';
 import { ThreadCardLayout } from '../common/appearance/ThreadCardLayout';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import { FONT_SCALE_MAX_TITLE } from '../common/appearance/FontSizeScale';
 import { feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
 import { motionConfig } from '../common/appearance/MotionPolicy';
@@ -79,7 +80,7 @@ export struct HelpThreadCard {
       }.width('100%').margin({ top: 10 })
       }.layoutWeight(1).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.SpaceBetween)
         .constraintSize({ minHeight: this.item.coverImage.length > 0 ? 80 : 0 })
-        .onAreaChange((_old: Area, area: Area) => {
+        .onSizeChange((_old: SizeOptions, area: SizeOptions) => {
           const height: number = Number(area.height);
           if (height >= 80 && Math.abs(height - this.textHeight) > 0.5) { this.textHeight = height; }
         })
@@ -91,11 +92,14 @@ export struct HelpThreadCard {
           } else if (this.coverPreviewUrl().length > 0) {
             ForEach([this.coverPreviewUrl()], (src: string) => {
               Image(src).width('100%').height('100%').objectFit(ImageFit.Contain).borderRadius(9)
+                .border(CardSurfaceStyle.mediaBorder())
             }, (src: string) => src)
             if (isGifFeedImage(feedImageInfo(this.item.coverImage), this.item.coverImage)) {
-              Text('GIF').fontSize(10).fontColor(Color.White)
-                .backgroundColor('#88000000').borderRadius(4)
-                .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+              Text('GIF').fontSize(10).fontWeight(FontWeight.Medium).fontColor(Color.White)
+                .backgroundColor(CardSurfaceStyle.MEDIA_BADGE_BG)
+                .border(CardSurfaceStyle.MEDIA_BADGE_BORDER)
+                .borderRadius(CardSurfaceStyle.MEDIA_BADGE_SMALL_RADIUS)
+                .padding({ left: 5, right: 5, top: 2, bottom: 2 })
                 .margin({ right: 4, bottom: 4 })
                 .hitTestBehavior(HitTestMode.None)
             }
@@ -119,6 +123,7 @@ export struct HelpThreadCard {
         bottom: feedCardStyleStore.isFullBleed && !visualThemeStore.isPaper ? ThreadCardLayout.FULL_BLEED_BOTTOM_PADDING : ThreadCardLayout.BOTTOM_PADDING
       })
       .backgroundColor(this.cardBackground())
+      .shadow(CardSurfaceStyle.cardShadow(!this.isFullBleed()))
       .clickEffect(this.isFullBleed() ? null : motionConfig.clickEffect(ClickEffectLevel.LIGHT))
       .borderRadius(this.isFullBleed() ? 0 : ThreadCardLayout.RADIUS)
       .border({ width: { bottom: visualThemeStore.isPaper || feedCardStyleStore.isFullBleed ? 0.5 : 0 },

@@ -5,9 +5,11 @@ import { ImageTransitionSource } from './ImageTransition';
 import { SavedEmojiPreview } from './SavedEmojiPreview';
 import { motionContentCover } from '../common/appearance/MotionPolicy';
 import { EmojiPickerVM } from '../viewmodel/EmojiPickerVM';
+import { ListDataSource } from '../model/ListDataSource';
 import { MemePicItem } from '../model/MemeEmoji';
 import { REPLY_EMOTICON_CODES, emojiImageUrl, emojiTokenFromUrl } from '../model/ThreadDetail';
 import { emojiSrc } from '../common/emoji/EmojiSrc';
+import { pxSourceSize } from '../utils/ImageDecodeSize';
 import { DetailTheme as AppTheme } from '../theme/Theme';
 const REPLY_EMOJI_COLUMNS: string = '1fr 1fr 1fr 1fr 1fr 1fr 1fr';
 const REPLY_EMOJI_SIZE: number = 30;
@@ -39,6 +41,17 @@ export struct EmojiPickerPanel {
   @Local manager: SavedEmojiManagerVM = new SavedEmojiManagerVM();
   private preview: SavedEmojiPreview = new SavedEmojiPreview();
   private imageTransition: ImageTransitionSource = new ImageTransitionSource();
+  private memeSource: ListDataSource<MemePicItem> = new ListDataSource<MemePicItem>();
+
+  @Monitor('picker.memePics')
+  private syncMemeSource(): void {
+    this.memeSource.sync(this.picker.memePics,
+      (item: MemePicItem): string => `meme_${item.picId}_${item.picUrl}`);
+  }
+
+  aboutToAppear(): void {
+    this.syncMemeSource();
+  }
 
   aboutToDisappear(): void { this.preview.dispose(); this.manager.dispose(); }
 
@@ -196,11 +209,13 @@ export struct EmojiPickerPanel {
         .height(this.gridRowHeight(SAVED_EMOJI_SIZE, SAVED_EMOJI_VISIBLE_ROWS))
         .id('emoji-saved-manage').accessibilityText('添加或整理收藏表情')
         .onClick((): void => { this.openManager(); })
-        ForEach(this.picker.memePics, (item: MemePicItem, index: number) => {
+        LazyForEach(this.memeSource, (item: MemePicItem, index: number) => {
           GridItem() {
             Stack() {
               Image(this.picker.memeDisplayUrl(item))
                 .width('100%').height('100%').objectFit(ImageFit.Contain)
+                .sourceSize(pxSourceSize(SAVED_EMOJI_SIZE, SAVED_EMOJI_SIZE))
+                .autoResize(true)
             }
             .width(SAVED_EMOJI_SIZE).height(SAVED_EMOJI_SIZE)
             .geometryTransition(this.imageTransition.id(this.picker.memeDisplayUrl(item), index), { follow: true })
@@ -222,10 +237,11 @@ export struct EmojiPickerPanel {
             })
             .onActionEnd((): void => { this.preview.hide(); })
             .onActionCancel((): void => { this.preview.hide(); }))
-        }, (item: MemePicItem) => `meme_${item.picId}_${item.picUrl}`)
+        }, (item: MemePicItem): string => `meme_${item.picId}_${item.picUrl}`)
       }
       .columnsTemplate(SAVED_EMOJI_COLUMNS)
       .rowsGap(this.gridRowGap(SAVED_EMOJI_SIZE, SAVED_EMOJI_VISIBLE_ROWS))
+      .cachedCount(16)
       .height(this.gridHeight)
       .width('100%')
     }

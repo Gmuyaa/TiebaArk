@@ -1,4 +1,5 @@
 import { visualThemeStore, VisualThemeStore } from '../common/appearance/VisualThemeStore';
+import { appIconPreviewResource, appIconStore } from '../common/appearance/AppIconStore';
 import { PaperLayout } from '../common/appearance/VisualTheme';
 /**
  * 应用外壳：HdsNavigation 承载共享内容栈，MaterialTabs 承载首页、进吧、消息和我的。
@@ -54,7 +55,6 @@ import { materialAdapter } from '../common/material/MaterialAdapter';
 import { motionStore, MotionStore } from '../common/appearance/MotionStore';
 import { motionConfig, motionDuration, motionSwiperCurve } from '../common/appearance/MotionPolicy';
 import { MaterialTabs } from '../components/MaterialTabs';
-import { BottomFadeScrim, BottomScrimSurface } from '../components/BottomFadeScrim';
 import { MaterialSlot } from '../common/material/MaterialConfig';
 import { ForumListView } from '../components/ForumListView';
 
@@ -201,6 +201,9 @@ struct Index {
   @Local private bottomOffsetY: number = 0;
   @Local private bottomAlpha: number = 1;
   @Local homePillRevealReady: boolean = true;
+  /** 单行顶栏完全收起后置 true，将不可见的玻璃材质切为 Hidden 避免列表滚动期间每帧失效模糊缓存。 */
+  @Local private homeTopHiddenSettled: boolean = false;
+  private homeTopHideTimer: number = -1;
   @Local homeSelectedChannel: string = '推荐';
   /** HDS builder 的显式响应桥：同时覆盖冷启动异步读偏好与设置页即时切换。 */
   @Local topNavPreferences: HomeTopNavStore = homeTopNavStore;
@@ -405,6 +408,10 @@ struct Index {
   aboutToDisappear(): void {
     this.clearPendingTabClick();
     this.clearTabDragEnforceTimer();
+    if (this.homeTopHideTimer >= 0) {
+      clearTimeout(this.homeTopHideTimer);
+      this.homeTopHideTimer = -1;
+    }
     if (this.splashStartTimer >= 0) {
       clearTimeout(this.splashStartTimer);
       this.splashStartTimer = -1;
@@ -611,9 +618,8 @@ struct Index {
     if (event.type === TouchType.Down) {
       const measuredW: number = Number(event.target.area.width);
       const measuredH: number = Number(event.target.area.height);
-      const scale: number = this.bottomBarScaleFactor();
-      const slotW: number = measuredW > 0 ? measuredW : this.barSideMargin * scale;
-      const slotH: number = measuredH > 0 ? measuredH : AppTheme.BAR_CONTENT_H * scale;
+      const slotW: number = measuredW > 0 ? measuredW : this.barSideMargin;
+      const slotH: number = measuredH > 0 ? measuredH : AppTheme.BAR_CONTENT_H;
       this.tabTouchActive = true;
       this.tabTouchDragged = false;
       this.tabTouchDownWindowX = touch.windowX;
@@ -903,17 +909,13 @@ struct Index {
     return this.homeScrollHidden && homeNavigationHideStore.hideBottomNavigation;
   }
 
-  private bottomScrimOpacity(): number {
-    return materialManager.useArkUI ? this.bottomAlpha : (this.bottomNavigationHidden() ? 0 : 1);
-  }
-
   private bottomBarScaleFactor(): number {
     return materialManager.useArkUI && !motionConfig.isOff ? this.homeBottomScale : 1;
   }
 
   /**
    * 收缩时栏体随缩放量同步下沉：展开态停在安全区上沿（`BAR_SAFE_H`），收到 `BAR_HIDDEN_SCALE` 时再往下
-   * `BAR_HIDDEN_DROP`，停在手势条正上方。
+   * `BAR_HIDDEN_DROP`，停在手势条正上方。手机端不挂 `barModifier`，确保 `setTabBarOpacity(0)` 能彻底隐藏浮面玻璃并跳过渲染。
    */
   private bottomBarBottomMargin(): number {
     const scale: number = this.bottomBarScaleFactor();
@@ -943,16 +945,17 @@ struct Index {
     // 动画一开始就要让前景内容可见：它绑定 `bottomBarCollapsed`，收起态下为 Hidden，
     // 不先放开的话展开全过程只有底板在长、图标文字要等 onFinish 才冒出来。
     this.bottomBarCollapsed = false;
+    const targetScale: number = hidden ? BAR_HIDDEN_SCALE : 1;
     if (motionConfig.isOff) {
-      this.homeBottomScale = hidden ? BAR_HIDDEN_SCALE : 1;
+      this.homeBottomScale = targetScale;
       this.bottomBarCollapsed = hidden && this.bottomNavigationHidden();
       this.bottomAlpha = hidden ? 0 : 1;
       this.tabsController.setTabBarOpacity(hidden ? 0 : 1);
       return;
     }
     /*
-     * 尺寸交给物理弹簧（`motionConfig.standardParam()`），打断顺滑无晃动；透明度走控制器逐帧同步，
-     * 与底栏缩放同节奏淡出/显现。
+     * 尺寸交给物理弹簧（`motionConfig.standardParam()`），打断顺滑且自带舒展回弹；
+     * 透明度由控制器同步淡出/显现，Tab 内文字/图标继续走固定字号 + 纯 GPU scale 避免逐帧字形重建。
      */
     const scaleParam: AnimateParam = motionConfig.standardParam();
     scaleParam.onFinish = (): void => {
@@ -960,7 +963,7 @@ struct Index {
       this.bottomBarCollapsed = hidden && this.bottomNavigationHidden();
     };
     context.animateTo(scaleParam, (): void => {
-      this.homeBottomScale = hidden ? BAR_HIDDEN_SCALE : 1;
+      this.homeBottomScale = targetScale;
     });
     const alphaAnimator: AnimatorResult = context.createAnimator({
       duration: motionDuration(hidden ? 260 : 340), easing: 'linear',
@@ -969,7 +972,7 @@ struct Index {
     alphaAnimator.onFrame = (progress: number): void => {
       if (version !== this.bottomMotionVersion) { return; }
       const p: number = Math.max(0, Math.min(1, progress));
-      // 收起前段就淡掉；展开后段才变实（先长出来再显形）。
+      // 收起前段柔和淡出；展开首帧即显形，配合弹簧完整舒展。
       const a: number = hidden ? 1 - Math.pow(p, 0.67) : 1;
       this.bottomAlpha = a;
       this.tabsController.setTabBarOpacity(a);
@@ -998,7 +1001,7 @@ struct Index {
             .getColorSync($r('app.color.app_status_bar_content').id);
           contentColor = `#${(color & 0xFFFFFF).toString(16).padStart(6, '0').toUpperCase()}`;
         } catch (e) {
-          contentColor = themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B';
+          contentColor = AppTheme.statusBarColor(themeModeStore.isDark);
         }
         await win.setWindowSystemBarProperties({
           statusBarColor: '#00000000',
@@ -1024,12 +1027,34 @@ struct Index {
       return;
     }
     const version: number = ++this.statusBarRequestVersion;
+    if (this.homeTopHideTimer >= 0) {
+      clearTimeout(this.homeTopHideTimer);
+      this.homeTopHideTimer = -1;
+    }
+    if (!target) {
+      this.homeTopHiddenSettled = false;
+    }
     motionConfig.animate(this.getUIContext(), motionConfig.standardParam(), () => {
       this.homeScrollHidden = target;
       if (target) {
         this.homePillRevealReady = false;
       }
     });
+    if (target && homeNavigationHideStore.hideTopNavigation &&
+      this.homeTopNavStyle !== HomeTopNavStyle.OFFICIAL_DUAL_ROW) {
+      const settleMs: number = motionDuration(280);
+      if (settleMs === 0) {
+        this.homeTopHiddenSettled = true;
+      } else {
+        this.homeTopHideTimer = setTimeout((): void => {
+          this.homeTopHideTimer = -1;
+          if (version === this.statusBarRequestVersion && this.homeScrollHidden &&
+            homeNavigationHideStore.hideTopNavigation) {
+            this.homeTopHiddenSettled = true;
+          }
+        }, settleMs);
+      }
+    }
     this.animateBottomBar(target && homeNavigationHideStore.hideBottomNavigation);
     if (!target) {
       // 原生顶栏滚动效果恢复后再显示胶囊，避开材质首次取样的浅灰过渡帧。
@@ -1128,9 +1153,11 @@ struct Index {
       .onTouch((event: TouchEvent): void => {
         this.handleTabBarContainerTouch(event);
       })
-      .onAreaChange((_old: Area, area: Area): void => {
-        this.homeViewportWidth = Number(area.width);
-        this.homeViewportHeight = Number(area.height);
+      .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
+        const w: number = Number(area.width);
+        const h: number = Number(area.height);
+        if (w > 0 && Math.abs(w - this.homeViewportWidth) > 0.5) { this.homeViewportWidth = w; }
+        if (h > 0 && Math.abs(h - this.homeViewportHeight) > 0.5) { this.homeViewportHeight = h; }
       })
     }
     .navDestination(this.PageMap)
@@ -1152,12 +1179,11 @@ struct Index {
       }
     })
 
-    // 首页顶栏统一由外层 Stack 浮层承载，避免 HdsNavigation 原生 titleBar 在非首页拦截顶部触摸或切页重排。
+    // 首页顶栏交互由外层 Stack 浮层承载，单层渐变模糊由 ForumListView 内部 HdsNavigation 原生 titleBar 承接。
     .hideTitleBar(true)
-    .bindToScrollable([this.homeRecommendScroller, this.homeFollowScroller, this.homeHotScroller])
     .systemBarStyle(
-      { statusBarContentColor: this.viewerUrls.length > 0 || themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B' },
-      { statusBarContentColor: this.viewerUrls.length > 0 || themeModeStore.isDark ? '#F2F3F4' : '#1B1B1B' }
+      { statusBarContentColor: AppTheme.statusBarColor(this.viewerUrls.length > 0 || themeModeStore.isDark) },
+      { statusBarContentColor: AppTheme.statusBarColor(this.viewerUrls.length > 0 || themeModeStore.isDark) }
     )
     .mode(windowBreakpoint.isWide && this.hasDetailPage ? NavigationMode.Split : NavigationMode.Stack)
     .navBarWidth(windowBreakpoint.detailCommentsExpanded ? '30%' : '50%')
@@ -1186,10 +1212,12 @@ struct Index {
       }
       if (this.splashOverlayActive) {
         Stack({ alignContent: Alignment.Center }) {
-          Image($r('app.media.start_window_icon'))
+          Image(appIconPreviewResource(appIconStore.currentName))
             .width(96)
             .height(96)
-            .objectFit(ImageFit.Contain)
+            .borderRadius(24)
+            .clip(true)
+            .objectFit(ImageFit.Cover)
             .syncLoad(true)
             .scale(this.splashRevealed ? { x: 1.45, y: 1.45 } : { x: 1, y: 1 })
             .opacity(this.splashRevealed ? 0 : 1)
@@ -1258,6 +1286,7 @@ struct Index {
                 (visualThemeStore.isPaper ? PaperLayout.BRAND_HEIGHT : 0) : this.homeTopNavRowH,
             topNavigationHidden: this.topNavigationHidden(),
             statusBarHidden: this.statusBarHidden(),
+            lightStatusBar: this.viewerUrls.length > 0,
             collapsedTopNavigationHeight: this.homeTopNavStyle === HomeTopNavStyle.OFFICIAL_DUAL_ROW
               ? homeChannelHeight(fontSizeScaleOf(fontScaleStore.pref,
                 fontScaleStore.systemScale, fontScaleStore.customSize)) + DUAL_BOX_INSET * 2 : 0,
@@ -1273,11 +1302,6 @@ struct Index {
               this.homeChangeChannel = change;
             },
             onChannelChanged: (label: string): void => { this.homeSelectedChannel = label; }
-          })
-          BottomFadeScrim({
-            scrimHeight: 84,
-            scrimOpacity: this.bottomScrimOpacity(),
-            surfaceMode: BottomScrimSurface.PAGE
           })
           // 仅在首页「推荐」频道展示并挂在首页 TabContent 内，物理隔离其他底栏页；
           // 离开推荐页或切走底栏时卸载以停掉握姿订阅与待换边定时器。
@@ -1304,11 +1328,6 @@ struct Index {
         Stack({ alignContent: Alignment.Bottom }) {
           FollowView({ bottomBarOcclusion: AppTheme.BAR_TOTAL_H,
             active: this.pageVisible && this.homeNavVisible && this.currentIndex === 1 })
-          BottomFadeScrim({
-            scrimHeight: 84,
-            scrimOpacity: this.bottomScrimOpacity(),
-            surfaceMode: BottomScrimSurface.PAGE
-          })
         }
         .width('100%')
         .height('100%')
@@ -1320,11 +1339,6 @@ struct Index {
         Stack({ alignContent: Alignment.Bottom }) {
           MessageView({ bottomBarOcclusion: AppTheme.BAR_TOTAL_H,
             active: this.pageVisible && this.homeNavVisible && this.currentIndex === 2 })
-          BottomFadeScrim({
-            scrimHeight: 84,
-            scrimOpacity: this.bottomScrimOpacity(),
-            surfaceMode: BottomScrimSurface.PAGE
-          })
         }
         .width('100%')
         .height('100%')
@@ -1335,11 +1349,6 @@ struct Index {
       TabContent() {
         Stack({ alignContent: Alignment.Bottom }) {
           ProfileView()
-          BottomFadeScrim({
-            scrimHeight: 84,
-            scrimOpacity: this.bottomScrimOpacity(),
-            surfaceMode: BottomScrimSurface.PAGE
-          })
         }
         .width('100%')
         .height('100%')
@@ -1419,7 +1428,8 @@ struct Index {
     .clip(this.tabTransitioning)
     .position({ x: 0, y: 0 })
     .translate({ x: this.homeTabSlideOffsetX })
-    .visibility(this.homeNavVisible && this.homeChromeVisible() ? Visibility.Visible : Visibility.Hidden)
+    .visibility(this.homeNavVisible && this.homeChromeVisible() && !this.homeTopHiddenSettled
+      ? Visibility.Visible : Visibility.Hidden)
     .hitTestBehavior(this.homeNavVisible && this.currentIndex === 0 && Math.abs(this.homeTabSlideOffsetX) < 8
       ? HitTestMode.Transparent : HitTestMode.None)
     .zIndex(50)
@@ -1489,18 +1499,18 @@ struct Index {
   TabSlotContent(label: string, index: number, slot: TabSlot) {
     if (index === 2 && (this.unread.counts.total() + (this.chatList ? this.chatList.unreadTotal : 0)) > 0) {
       Badge({ count: this.unread.counts.total() + (this.chatList ? this.chatList.unreadTotal : 0), maxCount: 99,
-        position: { x: 17 * this.bottomBarScaleFactor(), y: -4 * this.bottomBarScaleFactor() },
-        style: { badgeSize: 16 * this.bottomBarScaleFactor(), fontSize: 10 * this.bottomBarScaleFactor(),
+        position: { x: 17, y: -4 },
+        style: { badgeSize: 16, fontSize: 10,
           fontWeight: FontWeight.Medium,
           badgeColor: AppTheme.NOTIFY_BADGE_BACKGROUND, color: AppTheme.NOTIFY_BADGE_TEXT } }) {
         this.TabIcon(index, slot)
-      }.width(24 * this.bottomBarScaleFactor()).height(24 * this.bottomBarScaleFactor())
+      }.width(24).height(24)
       .accessibilityLevel('no')
     } else {
       this.TabIcon(index, slot)
     }
     Text(label)
-      .fontSize(10 * this.bottomBarScaleFactor())
+      .fontSize(10)
       .fontWeight(index === this.currentIndex ? FontWeight.Bold : (visualThemeStore.isPaper ? FontWeight.Medium : FontWeight.Normal))
       .maxFontScale(1)
       .fontColor(this.slotColor(index))
@@ -1510,12 +1520,13 @@ struct Index {
   tabBuilder(label: string, index: number, slot: TabSlot) {
     if (materialManager.useArkUI) {
       // ArkUI 原生 TabBar 负责切页并触发 onTabBarClick；子容器不挂 onClick，避免手势竞争导致延迟或卡页。
-      Column({ space: 2 * this.bottomBarScaleFactor() }) {
+      Column({ space: 2 }) {
         this.TabSlotContent(label, index, slot)
       }
       .width('100%')
       .height('100%')
       .justifyContent(FlexAlign.Center)
+      .scale({ x: this.bottomBarScaleFactor(), y: this.bottomBarScaleFactor() })
       .id(`main-tab-${index}`)
       .accessibilityGroup(true)
       .accessibilityText(this.tabAccessibility(label, index))
@@ -1526,7 +1537,7 @@ struct Index {
         this.handleTabSlotTouch(index, event);
       })
     } else {
-      Column({ space: 2 * this.bottomBarScaleFactor() }) {
+      Column({ space: 2 }) {
         this.TabSlotContent(label, index, slot)
       }
       .width('100%')
@@ -1550,7 +1561,7 @@ struct Index {
   @Builder
   TabIcon(index: number, slot: TabSlot) {
     SymbolGlyph(index === this.currentIndex ? slot.iconFill : slot.icon)
-      .fontSize(24 * this.bottomBarScaleFactor()).maxFontScale(1)
+      .fontSize(24).maxFontScale(1)
       .fontColor([this.slotColor(index)])
       .symbolEffect(this.tabSymbolEffect(), this.tabEffectTriggers[index])
       .accessibilityLevel('no')

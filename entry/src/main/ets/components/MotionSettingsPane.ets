@@ -20,6 +20,7 @@ import { motionStore, MotionStore } from '../common/appearance/MotionStore';
 import { haptics } from '../common/appearance/Haptics';
 import { SettingsLayout } from '../common/appearance/SettingsLayout';
 import { AppTheme } from '../theme/Theme';
+import { CardSurfaceStyle } from '../common/appearance/CardSurfaceStyle';
 import {
   SettingsCard,
   SettingsFooter,
@@ -104,7 +105,7 @@ struct SpringFeelCard {
           .borderRadius(20)
           .backgroundColor(AppTheme.CARD)
           .border({ width: 0.5, color: AppTheme.DIVIDER })
-          .shadow({ radius: 6, color: '#10000000', offsetX: 0, offsetY: 2 })
+          .shadow(CardSurfaceStyle.subtleShadow())
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
           .scale({ x: this.capsuleScale, y: this.capsuleScale })

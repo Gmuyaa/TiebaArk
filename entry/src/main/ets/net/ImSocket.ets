@@ -8,6 +8,7 @@
 
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { TiebaDevice, TiebaSession } from './TiebaParams';
+import { getClientProfile } from './ClientProfile';
 import { IM_CLIENT_VERSION, ImCmd, ImRequest, ImUpdateClientParams, fullDeviceJson } from './ImParams';
 import { ImInitInfo, parseImInit } from '../model/Chat';
 import { ImCrypto, WS_SEC_KEY_LEN } from '../utils/ImCrypto';
@@ -160,6 +161,7 @@ export class ImSocket {
     this.closedByUser = true;
     this.keepAlive = false;
     this.clearReconnect();
+    this.connecting = undefined;
     await this.reset();
   }
 
@@ -230,7 +232,7 @@ export class ImSocket {
     const header: Record<string, string> = {};
     header['Sec-WebSocket-Extensions'] = WS_EXTENSION;
     header['Accept-Encoding'] = 'gzip';
-    header['User-Agent'] = `bdtb for Android ${IM_CLIENT_VERSION}`;
+    header['User-Agent'] = getClientProfile().appUserAgent(IM_CLIENT_VERSION);
     hilog.info(DOMAIN, TAG, 'ws connecting host=%{public}s:%{public}d', IM_HOST, IM_PORT);
     try {
       await ws.connect(IM_HOST, IM_PORT, header);

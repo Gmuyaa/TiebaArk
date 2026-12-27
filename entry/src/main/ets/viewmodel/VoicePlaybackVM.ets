@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { media } from '@kit.MediaKit';
 import { audio } from '@kit.AudioKit';
-import { TiebaApi } from '../api/TiebaApi';
+import { MediaApi } from '../api/MediaApi';
 import { VoiceClip, measureAmrDurationMs, readVoiceBytes } from '../model/VoiceClip';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { playbackGate, PlaybackParticipant } from '../model/PlaybackGate';
@@ -30,7 +30,7 @@ export class VoicePlaybackVM {
   private creating: Promise<media.AVPlayer | undefined> | undefined = undefined;
   private timer: number = -1;
   private seekTimer: number = -1;
-  private api: TiebaApi = new TiebaApi();
+  private api: MediaApi = new MediaApi();
   private participant: PlaybackParticipant = new PlaybackParticipant((): Promise<boolean> => this.stop());
 
   durationFor(clip: VoiceClip): number {
