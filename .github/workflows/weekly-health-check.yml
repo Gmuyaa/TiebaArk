@@ -1,0 +1,400 @@
+name: 每周巡检与代码基础体检
+
+on:
+  schedule:
+    # 每周日 20:00（北京时间 UTC+8 = UTC 12:00）
+    - cron: '0 12 * * 0'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  weekly-check:
+    name: 汇总未处理 Issue 与代码基础体检
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉取仓库代码
+        uses: actions/checkout@v4
+
+      - name: 生成并更新每周巡检报告
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+
+            const { owner, repo } = context.repo;
+            const now = new Date();
+            const bjNow = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+            const formatBjDate = (d) =>
+              `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+                d.getUTCDate()
+              ).padStart(2, '0')}`;
+            const formatBjDateTime = (d) =>
+              `${formatBjDate(d)} ${String(d.getUTCHours()).padStart(2, '0')}:${String(
+                d.getUTCMinutes()
+              ).padStart(2, '0')} (UTC+8)`;
+
+            const REPORT_LABEL = 'weekly-report';
+            const REPORT_TITLE = '📋 每周巡检报告（自动更新）';
+
+            // 1. 巡检仓库未关闭的 Issue
+            const allOpenRaw = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100,
+            });
+
+            const openIssues = allOpenRaw.filter((i) => {
+              if (i.pull_request) return false;
+              const names = (i.labels || []).map((l) => (typeof l === 'string' ? l : l.name));
+              return !names.includes(REPORT_LABEL);
+            });
+
+            const DAY_MS = 24 * 60 * 60 * 1000;
+            const stats = { bug: 0, enhancement: 0, question: 0, needsInfo: 0, other: 0 };
+            const bugIssues = [];
+            const newIssues = [];
+            const staleIssues = [];
+
+            for (const item of openIssues) {
+              const names = (item.labels || []).map((l) => (typeof l === 'string' ? l : l.name));
+              let categorized = false;
+              if (names.includes('bug')) {
+                stats.bug++;
+                bugIssues.push(item);
+                categorized = true;
+              }
+              if (names.includes('enhancement')) {
+                stats.enhancement++;
+                categorized = true;
+              }
+              if (names.includes('question')) {
+                stats.question++;
+                categorized = true;
+              }
+              if (names.includes('needs-info')) {
+                stats.needsInfo++;
+              }
+              if (!categorized) {
+                stats.other++;
+              }
+
+              const createdDays = Math.floor((now.getTime() - new Date(item.created_at).getTime()) / DAY_MS);
+              const updatedDays = Math.floor((now.getTime() - new Date(item.updated_at).getTime()) / DAY_MS);
+              if (createdDays <= 7) {
+                newIssues.push({ item, createdDays });
+              }
+              if (updatedDays >= 14) {
+                staleIssues.push({ item, updatedDays });
+              }
+            }
+
+            staleIssues.sort((a, b) => b.updatedDays - a.updatedDays);
+
+            // 2. 代码基础体检
+            const repoRoot = process.cwd();
+            const criticalFindings = [];
+            const warnFindings = [];
+
+            // 2.1 版本号与 CHANGELOG 核对
+            let versionName = '未找到';
+            let versionCode = '未找到';
+            let changelogMatched = false;
+            const appJsonPath = path.join(repoRoot, 'AppScope', 'app.json5');
+            if (fs.existsSync(appJsonPath)) {
+              const appJson = fs.readFileSync(appJsonPath, 'utf8');
+              const verMatch = appJson.match(/"versionName"\s*:\s*"([^"]+)"/);
+              const codeMatch = appJson.match(/"versionCode"\s*:\s*(\d+)/);
+              if (verMatch) versionName = verMatch[1];
+              if (codeMatch) versionCode = codeMatch[1];
+              if (!/^\d{7}$/.test(versionCode)) {
+                warnFindings.push(`AppScope/app.json5 中 versionCode（${versionCode}）不是标准的 7 位格式`);
+              }
+            } else {
+              criticalFindings.push('缺少 AppScope/app.json5');
+            }
+
+            const changelogPath = path.join(repoRoot, 'CHANGELOG.md');
+            if (fs.existsSync(changelogPath) && versionName !== '未找到') {
+              const changelog = fs.readFileSync(changelogPath, 'utf8').replace(/\r\n/g, '\n');
+              const escapedVer = versionName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              changelogMatched = new RegExp(`^##\\s+${escapedVer}\\s*$`, 'm').test(changelog);
+              if (!changelogMatched) {
+                warnFindings.push(`CHANGELOG.md 中未找到当前版本 \`## ${versionName}\` 的更新说明段落`);
+              }
+            }
+
+            // 2.2 遍历仓库文件：排查敏感文件、构建残留、超大文件
+            const forbiddenExtRe = /\.(p12|p7b|jks|keystore|cer|csr|hap|hsp|app)$/i;
+            const sensitiveFiles = [];
+            const largeFiles = [];
+            const secretHits = [];
+            const todoHits = [];
+            const etsSizes = [];
+
+            const secretPatterns = [
+              { label: 'GitHub Token', re: /\b(ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b/ },
+              { label: '私钥内容', re: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
+              { label: '疑似真实 BDUSS Cookie', re: /\bBDUSS=[A-Za-z0-9~_-]{40,}\b/ },
+            ];
+
+            const walk = (dir) => {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === 'oh_modules') {
+                  continue;
+                }
+                const full = path.join(dir, entry.name);
+                const rel = path.relative(repoRoot, full).replace(/\\/g, '/');
+                if (entry.isDirectory()) {
+                  walk(full);
+                  continue;
+                }
+                const stat = fs.statSync(full);
+
+                // 敏感或不应进入公开仓库的文件
+                if (
+                  forbiddenExtRe.test(entry.name) ||
+                  rel === 'build-profile.json5' ||
+                  rel === 'local.properties'
+                ) {
+                  sensitiveFiles.push(rel);
+                }
+
+                // 超大文件预警（> 500 KB）
+                if (stat.size > 500 * 1024) {
+                  largeFiles.push({ rel, kb: (stat.size / 1024).toFixed(1) });
+                }
+
+                // 扫描源码中的敏感凭据、体量与待办标记
+                const isSourceText =
+                  stat.size <= 1024 * 1024 &&
+                  (rel.startsWith('AppScope/') || rel.startsWith('entry/src/main/')) &&
+                  /\.(ets|ts|js|mjs|json|json5|txt)$/i.test(entry.name);
+
+                if (isSourceText) {
+                  const content = fs.readFileSync(full, 'utf8');
+                  const lines = content.split(/\r?\n/);
+
+                  for (let idx = 0; idx < lines.length; idx++) {
+                    const line = lines[idx];
+                    for (const sp of secretPatterns) {
+                      if (sp.re.test(line)) {
+                        secretHits.push(`${rel}:${idx + 1}（${sp.label}）`);
+                      }
+                    }
+                    if (
+                      rel.endsWith('.ets') &&
+                      /^\s*(\/\/|\/\*|\*)/.test(line) &&
+                      /\b(TODO|FIXME|HACK)\b/.test(line)
+                    ) {
+                      todoHits.push({
+                        rel,
+                        line: idx + 1,
+                        text: line.trim().slice(0, 80),
+                      });
+                    }
+                  }
+
+                  if (rel.startsWith('entry/src/main/ets/') && rel.endsWith('.ets')) {
+                    etsSizes.push({ rel, lines: lines.length });
+                  }
+                }
+              }
+            };
+
+            walk(repoRoot);
+
+            // 检查公开 entry/build-profile.json5 是否意外残留 ohosTest
+            const entryBuildPath = path.join(repoRoot, 'entry', 'build-profile.json5');
+            if (fs.existsSync(entryBuildPath)) {
+              const entryBuildRaw = fs.readFileSync(entryBuildPath, 'utf8');
+              if (/"ohosTest"/.test(entryBuildRaw)) {
+                warnFindings.push('公开仓库的 `entry/build-profile.json5` 中意外包含 `ohosTest` 目标');
+              }
+            }
+
+            if (sensitiveFiles.length > 0) {
+              criticalFindings.push(`发现不应进入公开仓库的文件：${sensitiveFiles.map((f) => `\`${f}\``).join('、')}`);
+            }
+            if (secretHits.length > 0) {
+              criticalFindings.push(`源码中检测到疑似敏感凭据：${secretHits.slice(0, 5).map((s) => `\`${s}\``).join('、')}`);
+            }
+            if (largeFiles.length > 0) {
+              warnFindings.push(
+                `发现 ${largeFiles.length} 个超过 500 KB 的文件（最大：\`${largeFiles.sort((a, b) => Number(b.kb) - Number(a.kb))[0].rel}\`）`
+              );
+            }
+
+            etsSizes.sort((a, b) => b.lines - a.lines);
+            const totalEtsLines = etsSizes.reduce((sum, f) => sum + f.lines, 0);
+
+            // 3. 拼装可读性友好的中文巡检报告
+            let overallStatus = '🟢 状态良好，暂无异常';
+            if (criticalFindings.length > 0) {
+              overallStatus = `🔴 发现 ${criticalFindings.length} 项高优先级异常，建议尽快处理`;
+            } else if (warnFindings.length > 0 || staleIssues.length > 0 || bugIssues.length > 0) {
+              overallStatus = '🟡 运行正常，有待跟进事项';
+            }
+
+            const lines = [
+              `> 本报告由 GitHub Actions 自动生成并持续更新，不需要本地电脑开机。`,
+              `> 最近巡检时间：**${formatBjDateTime(bjNow)}**`,
+              '',
+              `### 总体状态：${overallStatus}`,
+              '',
+              '---',
+              '',
+              '### 1. Issue 待办汇总',
+              '',
+            ];
+
+            if (openIssues.length === 0) {
+              lines.push('🎉 当前仓库所有 Issue 已全部清零，非常清爽！');
+            } else {
+              lines.push(
+                `- 未关闭总数：**${openIssues.length}** 个（Bug：${stats.bug}｜功能建议：${stats.enhancement}｜咨询：${stats.question}｜待补充信息：${stats.needsInfo}｜未分类：${stats.other}）`
+              );
+              lines.push(`- 近 7 天新增：**${newIssues.length}** 个`);
+              lines.push(`- 超过 14 天未更新：**${staleIssues.length}** 个`);
+
+              if (bugIssues.length > 0) {
+                lines.push('', '#### 待修复 Bug');
+                for (const b of bugIssues.slice(0, 15)) {
+                  lines.push(`- #${b.number} ${b.title}`);
+                }
+                if (bugIssues.length > 15) {
+                  lines.push(`- …… 还有 ${bugIssues.length - 15} 个，请前往 Issues 页面查看`);
+                }
+              }
+
+              if (staleIssues.length > 0) {
+                lines.push('', '#### 超过 14 天未跟进（建议看一眼）');
+                for (const s of staleIssues.slice(0, 15)) {
+                  lines.push(`- #${s.item.number} ${s.item.title}（已 ${s.updatedDays} 天未更新）`);
+                }
+              }
+
+              if (newIssues.length > 0) {
+                lines.push('', '#### 近 7 天新收到的反馈');
+                for (const n of newIssues.slice(0, 10)) {
+                  lines.push(`- #${n.item.number} ${n.item.title}`);
+                }
+              }
+            }
+
+            lines.push(
+              '',
+              '---',
+              '',
+              '### 2. 代码基础体检',
+              '',
+              `- 当前公开版本：**v${versionName}**（\`versionCode: ${versionCode}\`，CHANGELOG 匹配：${changelogMatched ? '✅ 一致' : '⚠️ 未找到对应段落'}）`,
+              `- ArkTS 源码规模：**${etsSizes.length}** 个 \`.ets\` 文件，共 **${totalEtsLines.toLocaleString('en-US')}** 行`,
+              `- 敏感文件 / 凭据扫描：${criticalFindings.length === 0 ? '✅ 未发现异常' : `🔴 发现 ${criticalFindings.length} 项风险`}`,
+              `- 超大文件（> 500 KB）：${largeFiles.length === 0 ? '✅ 无' : `⚠️ 共 ${largeFiles.length} 个`}`,
+              `- 源码待办注释（TODO / FIXME / HACK）：**${todoHits.length}** 处`
+            );
+
+            if (criticalFindings.length > 0) {
+              lines.push('', '#### 🔴 需立即处理的异常');
+              for (const c of criticalFindings) lines.push(`- ${c}`);
+            }
+
+            if (warnFindings.length > 0) {
+              lines.push('', '#### 🟡 提醒事项');
+              for (const w of warnFindings) lines.push(`- ${w}`);
+            }
+
+            if (largeFiles.length > 0) {
+              lines.push('', '<details><summary>查看超过 500 KB 的文件清单</summary>', '');
+              for (const lf of largeFiles.slice(0, 15)) {
+                lines.push(`- \`${lf.rel}\`（${lf.kb} KB）`);
+              }
+              lines.push('', '</details>');
+            }
+
+            if (etsSizes.length > 0) {
+              lines.push('', '<details><summary>代码行数最多的前 5 个 .ets 文件</summary>', '');
+              for (const f of etsSizes.slice(0, 5)) {
+                lines.push(`- \`${f.rel}\`（${f.lines} 行）`);
+              }
+              lines.push('', '</details>');
+            }
+
+            if (todoHits.length > 0) {
+              lines.push('', `<details><summary>查看遗留待办注释（前 ${Math.min(todoHits.length, 10)} 处）</summary>`, '');
+              for (const t of todoHits.slice(0, 10)) {
+                lines.push(`- \`${t.rel}:${t.line}\`：${t.text}`);
+              }
+              lines.push('', '</details>');
+            }
+
+            const reportBody = lines.join('\n');
+
+            // 4. 确保 weekly-report 标签存在，并创建或更新同一个巡检报告 Issue
+            try {
+              await github.rest.issues.createLabel({
+                owner,
+                repo,
+                name: REPORT_LABEL,
+                color: 'bfdadc',
+                description: '每周自动巡检汇总报告',
+              });
+            } catch (err) {
+              if (err.status !== 422) {
+                core.warning(`Ensure label "${REPORT_LABEL}" failed: ${err.message}`);
+              }
+            }
+
+            const existingReports = await github.rest.issues.listForRepo({
+              owner,
+              repo,
+              state: 'open',
+              labels: REPORT_LABEL,
+              per_page: 5,
+            });
+
+            const targetReport = existingReports.data.find((i) => !i.pull_request);
+            const hasAttentionItems =
+              criticalFindings.length > 0 ||
+              warnFindings.length > 0 ||
+              staleIssues.length > 0 ||
+              newIssues.length > 0;
+
+            if (targetReport) {
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: targetReport.number,
+                title: REPORT_TITLE,
+                body: reportBody,
+              });
+
+              // 有需要关注的事项或手动触发时，补一条简短更新动态以触发 GitHub 通知
+              if (hasAttentionItems || context.eventName === 'workflow_dispatch') {
+                const summaryLine = [
+                  `📅 **${formatBjDate(bjNow)} 巡检已更新**：${overallStatus}`,
+                  `未关闭 Issue ${openIssues.length} 个（近 7 天新增 ${newIssues.length}，超 14 天未更 ${staleIssues.length}），高危异常 ${criticalFindings.length} 项，提醒 ${warnFindings.length} 项。详见顶部报告。`,
+                ].join('\n');
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: targetReport.number,
+                  body: summaryLine,
+                });
+              }
+              core.info(`Updated weekly report issue #${targetReport.number}.`);
+            } else {
+              const created = await github.rest.issues.create({
+                owner,
+                repo,
+                title: REPORT_TITLE,
+                body: reportBody,
+                labels: [REPORT_LABEL],
+              });
+              core.info(`Created weekly report issue #${created.data.number}.`);
+            }

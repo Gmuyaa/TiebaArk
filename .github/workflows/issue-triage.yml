@@ -1,0 +1,151 @@
+name: 新 Issue 自动接待与贴标签
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  triage:
+    name: 自动分类并礼貌回复
+    runs-on: ubuntu-latest
+    steps:
+      - name: 分类贴标签并回复引导
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            if (!issue) return;
+
+            const existingLabels = (issue.labels || []).map((l) =>
+              typeof l === 'string' ? l : l.name
+            );
+
+            // 跳过机器人和每周巡检报告本身，避免循环触发
+            if (
+              issue.user?.type === 'Bot' ||
+              existingLabels.includes('weekly-report') ||
+              (issue.title || '').includes('每周巡检报告')
+            ) {
+              core.info('Skip bot or weekly-report issue.');
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+            const issue_number = issue.number;
+
+            // 幂等检查：避免重复回复
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const marker = '<!-- tiebaark-auto-triage -->';
+            if (comments.some((c) => (c.body || '').includes(marker))) {
+              core.info('Already triaged this issue.');
+              return;
+            }
+
+            const title = issue.title || '';
+            const body = (issue.body || '').trim();
+            const text = `${title}\n${body}`;
+
+            const isBug =
+              /\b(bug|crash|error|fail|failed|exception|freeze)\b|闪退|崩溃|报错|异常|卡死|白屏|黑屏|打不开|加载失败|无法|失败|错误|错位|失效|不显示|点不了|没反应|卡顿|异常退出|有问题|出问题/i.test(
+                text
+              );
+            const isEnhancement =
+              /\b(feature|enhancement|request|suggest|suggestion)\b|建议|希望|需求|增加|新增|支持|功能|优化|改进|能不能|可以加|期待|想要/i.test(
+                text
+              );
+            const isQuestion =
+              /\b(question|help|how\s+to)\b|怎么|如何|请问|咨询|为什么|安装|签名|怎么用|哪里|教程|求助/i.test(
+                text
+              );
+
+            const hasImage = /!\[[^\]]*\]\([^)]+\)|<img\s+/i.test(body);
+            const hasVersion = /v?\d+\.\d+(\.\d+)?/i.test(body);
+            const needsInfo = isBug && body.length < 80 && !hasImage && !hasVersion;
+
+            const labelDefs = {
+              bug: { color: 'd73a4a', description: '程序异常或功能缺陷反馈' },
+              enhancement: { color: 'a2eeef', description: '新功能建议或体验优化' },
+              question: { color: 'd876e3', description: '安装或使用咨询' },
+              'needs-info': { color: 'fbca04', description: '待补充版本、截图或复现步骤' },
+            };
+
+            const toAdd = [];
+            if (isBug && !existingLabels.includes('bug')) toAdd.push('bug');
+            if (isEnhancement && !existingLabels.includes('enhancement')) toAdd.push('enhancement');
+            if (!isBug && !isEnhancement && isQuestion && !existingLabels.includes('question')) {
+              toAdd.push('question');
+            }
+            if (needsInfo && !existingLabels.includes('needs-info')) toAdd.push('needs-info');
+
+            for (const name of toAdd) {
+              const def = labelDefs[name];
+              if (!def) continue;
+              try {
+                await github.rest.issues.createLabel({
+                  owner,
+                  repo,
+                  name,
+                  color: def.color,
+                  description: def.description,
+                });
+              } catch (err) {
+                // 标签已存在（422）时忽略
+                if (err.status !== 422) {
+                  core.warning(`Ensure label "${name}" failed: ${err.message}`);
+                }
+              }
+            }
+
+            if (toAdd.length > 0) {
+              await github.rest.issues.addLabels({
+                owner,
+                repo,
+                issue_number,
+                labels: toAdd,
+              });
+            }
+
+            let reply = '';
+            if (isBug) {
+              reply = [
+                '感谢反馈！已自动为你标记为 **Bug 反馈**，作者看到后会尽快排查。',
+                '',
+                '为了更快定位问题，如果你还没写下面这些信息，方便的话可以直接在下方补充：',
+                '- **应用版本**（可在「设置 → 关于」查看）与 **HarmonyOS 系统版本**',
+                '- **复现步骤**（具体点了哪里、本来应该怎样、实际发生了什么）',
+                '- **截图或录屏**（如果涉及页面显示或报错）',
+              ].join('\n');
+            } else if (isEnhancement) {
+              reply = [
+                '感谢你的建议！已自动为你标记为 **功能建议**，作者后续规划更新时会认真评估。',
+                '',
+                '如果方便的话，也欢迎补充一下你的使用场景或参考截图，帮助更准确地理解想法。',
+              ].join('\n');
+            } else if (isQuestion) {
+              reply = [
+                '感谢留言！已自动为你标记为 **使用咨询**，作者看到后会尽快回复。',
+                '',
+                '如果是安装或基础使用问题，也可以先看看仓库首页说明和最新的 Release 更新记录。',
+              ].join('\n');
+            } else {
+              reply = [
+                '感谢反馈！已收到你的留言，作者看到后会尽快查看。',
+                '',
+                '如果这是 Bug 反馈，方便的话可以补充一下**应用版本、复现步骤和截图**，会更有助于快速定位。',
+              ].join('\n');
+            }
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number,
+              body: `${reply}\n\n${marker}`,
+            });
