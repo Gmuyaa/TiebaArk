@@ -47,7 +47,7 @@ import { ThreadAuthorBar, ThreadMoreMenu } from '../components/ThreadDetailHeade
 import { videoPlayback } from '../viewmodel/VideoPlaybackVM';
 import { voicePlayback } from '../viewmodel/VoicePlaybackVM';
 import {
-  ShareWebPageOptions, copyShareLink, copyShareText, openShareLinkInBrowser, shareWebPage
+  ShareWebPageOptions, openShareLinkInBrowser, shareWebPage
 } from '../utils/SystemShare';
 import { SCROLL_TO_TOP_GLIDE_ANIMATION, TwoStageScrollToTop } from '../utils/SmoothScrollToTop';
 import { PostContentInline } from '../components/PostContentInline';
@@ -325,7 +325,7 @@ export struct ThreadDetailPage {
   private pendingRiskReplySubPost: SubPostItem | undefined = undefined;
 
   @Local screenWvp: number = 0;
-  @Local navPillSlotWidth: number = 0;
+  @Local navBarWidth: number = 0;
   @Local private containerSize: Size = { width: 0, height: 0 };
   @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
   /** 屏幕密度（px/vp），方阵瓦片按源图原始像素计算解码预算用 */
@@ -2010,28 +2010,6 @@ export struct ThreadDetailPage {
     }
   }
 
-  private async copyThreadLink(): Promise<void> {
-    const url: string = this.threadShareUrl();
-    if (url.length === 0) {
-      this.safeToast('帖子链接暂不可用');
-      return;
-    }
-    const ok: boolean = await copyShareLink(url);
-    if (ok) { haptics.tapLight(); }
-    this.safeToast(ok ? '已复制帖子链接' : '复制失败，请重试');
-  }
-
-  private async copyThreadShareText(): Promise<void> {
-    const url: string = this.threadShareUrl();
-    if (url.length === 0) {
-      this.safeToast('帖子链接暂不可用');
-      return;
-    }
-    const ok: boolean = await copyShareText(this.threadShareTitle(), url, this.threadShareDescription());
-    if (ok) { haptics.tapLight(); }
-    this.safeToast(ok ? '已复制分享文案' : '复制失败，请重试');
-  }
-
   private async openThreadInBrowser(): Promise<void> {
     const url: string = this.threadShareUrl();
     if (url.length === 0) {
@@ -2126,10 +2104,16 @@ export struct ThreadDetailPage {
   }
 
   private navPillMaxWidth(): number {
-    if (this.navPillSlotWidth > 0) { return this.navPillSlotWidth; }
-    const containerW: number = this.rawContainerWidthVp();
-    const reservedW: number = 12 + 40 + 10 + 10 + TOP_ACTION_PILL_WIDTH + 12;
-    return containerW > reservedW ? containerW - reservedW : 192;
+    const fallbackBarW: number = this.isDualPaneDetail()
+      ? this.rawContainerWidthVp() / 2
+      : this.rawContainerWidthVp();
+    const barW: number = this.navBarWidth > 0 ? this.navBarWidth : fallbackBarW;
+    const innerW: number = Math.max(0, barW - 24);
+    const leftSideW: number = 40;
+    const hasExpandCommentsBtn: boolean = windowBreakpoint.isWide && !this.isDualPaneDetail();
+    const rightSideW: number = TOP_ACTION_PILL_WIDTH + (hasExpandCommentsBtn ? 40 + 10 : 0);
+    const symmetricSide: number = Math.max(leftSideW, rightSideW) + 10;
+    return Math.max(0, Math.floor(innerW - symmetricSide * 2));
   }
 
   private openForum(): void {
@@ -3390,93 +3374,93 @@ export struct ThreadDetailPage {
 
   @Builder
   ForumNavBar() {
-    Row({ space: 10 }) {
-      // 返回：全站统一的玻璃圆按钮（`components/GlassBackButton.ets`），出口见 goBack。
-      GlassBackButton({
-        onTap: (): void => {
-          this.goBack();
-        }
-      })
-
-      // 吧标：**恒显示**，按设置切为沉浸材质胶囊或经典头像 + 吧名；未加载出吧名时占位「贴吧」。
-      if (smartReachStore.forumTitlePillEnabled) {
-        Row() {
-          if (this.navPillMaxWidth() > 0) {
-            ForumTitlePill({
-              forumName: this.forumTitleText(),
-              avatarUrl: this.vm.detail.forumAvatar,
-              subtitle: this.forumTitleSubtitle(),
-              fallbackGlyph: '吧',
-              maxWidth: this.navPillMaxWidth(),
-              pillHeight: 40,
-              onTap: (): void => {
-                this.openForum();
-              }
-            })
-          }
-        }
-        .layoutWeight(1)
-        .height(40)
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .clip(false)
-        .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
-          const width: number = Number(area.width);
-          if (width > 0 && Math.abs(width - this.navPillSlotWidth) > 0.5) {
-            this.navPillSlotWidth = width;
-          }
-        })
-      } else {
-        Row({ space: 8 }) {
-          ForumAvatarImage({
-            url: this.vm.detail.forumAvatar,
-            glyphText: '吧',
-            avatarSize: 30,
-            radius: forumAvatarRadius(30),
-            fontSize: 13,
-            bgColor: AppTheme.SURFACE_MUTED
-          })
-          Text(this.forumTitleText())
-            .fontSize(UiLayout.HEADER_TITLE)
-            .maxFontScale(FONT_SCALE_MAX_CHROME)
-            .fontWeight(600)
-            .fontColor(AppTheme.TEXT_MAIN)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-        }
-        .layoutWeight(1)
-        .height(40)
-        .padding({ left: 4, right: 6 })
-        .alignItems(VerticalAlign.Center)
-        .onClick((): void => {
-          this.openForum();
-        })
-      }
-
-      // 两栏 1:1 状态下在更多按钮左侧显示展开评论栏按钮（复用 GlassCircleButton 外壳，向左旋转 90°）
-      if (windowBreakpoint.isWide && !this.isDualPaneDetail()) {
-        GlassCircleButton({
-          symbol: $r('sys.symbol.arrowshape_up_to_line'),
-          accessibilityLabel: '展开三栏评论区',
+    Stack({ alignContent: Alignment.Center }) {
+      Row({ space: 10 }) {
+        // 返回：全站统一的玻璃圆按钮（`components/GlassBackButton.ets`），出口见 goBack。
+        GlassBackButton({
           onTap: (): void => {
-            this.getUIContext().animateTo(motionConfig.standardParam(), (): void => {
-              windowBreakpoint.detailCommentsExpanded = true;
-            });
+            this.goBack();
           }
         })
-        .rotate({ angle: -90 })
-      }
 
-      // 分享 + 更多：合并为右上角长条玻璃胶囊，与返回按钮共用 BACK_BUTTON 材质槽位
-      this.TopRightActionCapsule()
+        // 吧标：**恒显示**，胶囊模式由外层 Stack 严格水平居中，经典模式左对齐占满中间剩余空间。
+        if (smartReachStore.forumTitlePillEnabled) {
+          Blank()
+        } else {
+          Row({ space: 8 }) {
+            ForumAvatarImage({
+              url: this.vm.detail.forumAvatar,
+              glyphText: '吧',
+              avatarSize: 30,
+              radius: forumAvatarRadius(30),
+              fontSize: 13,
+              bgColor: AppTheme.SURFACE_MUTED
+            })
+            Text(this.forumTitleText())
+              .fontSize(UiLayout.HEADER_TITLE)
+              .maxFontScale(FONT_SCALE_MAX_CHROME)
+              .fontWeight(600)
+              .fontColor(AppTheme.TEXT_MAIN)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+          .layoutWeight(1)
+          .height(40)
+          .padding({ left: 4, right: 6 })
+          .alignItems(VerticalAlign.Center)
+          .onClick((): void => {
+            this.openForum();
+          })
+        }
+
+        // 两栏 1:1 状态下在更多按钮左侧显示展开评论栏按钮（复用 GlassCircleButton 外壳，向左旋转 90°）
+        if (windowBreakpoint.isWide && !this.isDualPaneDetail()) {
+          GlassCircleButton({
+            symbol: $r('sys.symbol.arrowshape_up_to_line'),
+            accessibilityLabel: '展开三栏评论区',
+            onTap: (): void => {
+              this.getUIContext().animateTo(motionConfig.standardParam(), (): void => {
+                windowBreakpoint.detailCommentsExpanded = true;
+              });
+            }
+          })
+          .rotate({ angle: -90 })
+        }
+
+        // 分享 + 更多：合并为右上角长条玻璃胶囊，与返回按钮共用 BACK_BUTTON 材质槽位
+        this.TopRightActionCapsule()
+      }
+      .width('100%')
+      .height(40)
+      .alignItems(VerticalAlign.Center)
+      .clip(false)
+
+      if (smartReachStore.forumTitlePillEnabled && this.navPillMaxWidth() > 0) {
+        ForumTitlePill({
+          forumName: this.forumTitleText(),
+          avatarUrl: this.vm.detail.forumAvatar,
+          subtitle: this.forumTitleSubtitle(),
+          fallbackGlyph: '吧',
+          maxWidth: this.navPillMaxWidth(),
+          pillHeight: 40,
+          onTap: (): void => {
+            this.openForum();
+          }
+        })
+      }
     }
     .width(this.isDualPaneDetail() ? '50%' : '100%')
     .height(52)
     .margin({ top: this.statusBarH })
     .padding({ left: 12, right: 12 })
-    .alignItems(VerticalAlign.Center)
     .clip(false)
+    .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
+      const width: number = Number(area.width);
+      if (width > 0 && Math.abs(width - this.navBarWidth) > 0.5) {
+        this.navBarWidth = width;
+      }
+    })
     .translate({ y: this.topBarHiddenByScroll() ? -(52 + this.statusBarH) : 0 })
     .opacity(this.topBarHiddenByScroll() ? 0 : 1)
     .animation(motionConfig.standardParam())
@@ -3704,14 +3688,6 @@ export struct ThreadDetailPage {
       onJumpTop: (): void => {
         this.jumpToTop();
         this.showMore = false;
-      },
-      onCopyLink: (): void => {
-        this.showMore = false;
-        void this.copyThreadLink();
-      },
-      onCopyShareText: (): void => {
-        this.showMore = false;
-        void this.copyThreadShareText();
       },
       onGenerateShareCard: (): void => {
         this.showMore = false;

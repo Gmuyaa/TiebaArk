@@ -333,7 +333,7 @@ export struct ThreadPreviewCard {
   }
 
   private surfaceBackground(): ResourceColor {
-    return !visualThemeStore.isPaper && feedCardStyleStore.isFullBleed ? AppTheme.BG : AppTheme.CARD;
+    return !visualThemeStore.isPaper && this.isFullBleed() ? AppTheme.BG : AppTheme.CARD;
   }
 
   private hasPrimaryTitle(): boolean {

@@ -6,10 +6,16 @@ export interface FloatingBounds {
   maxY: number;
 }
 
+/** 吧页刷新按钮直径（vp）；底部需让出 `ForumBottomGlassNav` 与系统底角手势区。 */
+export const FORUM_REFRESH_BUTTON_SIZE: number = 48;
+const FORUM_REFRESH_SIDE_MARGIN: number = 20;
+const FORUM_REFRESH_BOTTOM_MARGIN: number = 96;
+
 export function floatingBounds(width: number, height: number, top: number): FloatingBounds {
-  return { minX: 16, maxX: Math.max(16, width - 64),
-    minY: Math.min(Math.max(8, top + 8), Math.max(8, height - 64)),
-    maxY: Math.max(8, height - 64) };
+  const maxX: number = Math.max(0, width - FORUM_REFRESH_BUTTON_SIZE - FORUM_REFRESH_SIDE_MARGIN);
+  const maxY: number = Math.max(0, height - FORUM_REFRESH_BUTTON_SIZE - FORUM_REFRESH_BOTTOM_MARGIN);
+  return { minX: Math.min(FORUM_REFRESH_SIDE_MARGIN, maxX), maxX,
+    minY: Math.min(Math.max(8, top + 8), maxY), maxY };
 }
 
 /** 首页发帖按钮直径（vp）。边界与测试共用，避免各处写死后再漂。 */
@@ -36,7 +42,7 @@ export interface FloatingButtonHitRegion {
 export enum FloatingButtonKind {
   /** 首页发帖：吸附最近侧边，底部留出底栏操作空间。 */
   HOME_COMPOSE = 0,
-  /** 吧页刷新：吸附最近侧边，范围比发帖按钮宽松（底部留 64）。 */
+  /** 吧页刷新：吸附最近侧边，底部留出玻璃底栏与系统手势区空间。 */
   FORUM_REFRESH = 1
 }
 

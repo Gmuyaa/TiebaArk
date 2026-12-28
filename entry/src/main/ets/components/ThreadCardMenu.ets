@@ -2,12 +2,8 @@
 
 import { UIContext } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
-import {
-  buildThreadShareUrl, formatForumShareTitle, formatShareDescription, formatShareTitle
-} from '../model/SharePayload';
 import { normalizeForumName } from '../model/ThreadBlock';
 import { ThreadBrief } from '../model/ThreadList';
-import { copyShareLink, copyShareText } from '../utils/SystemShare';
 import { threadBlockActions } from '../viewmodel/ThreadBlockActions';
 import { DetailTheme } from '../theme/Theme';
 
@@ -30,40 +26,16 @@ function toast(ui: UIContext, message: string): void {
  */
 export function buildThreadCardMenu(ui: UIContext, thread: ThreadBrief): MenuElement[] {
   const context: common.UIAbilityContext = ui.getHostContext() as common.UIAbilityContext;
-  const menu: MenuElement[] = [];
-  const threadUrl: string = buildThreadShareUrl(thread.tid);
-  if (threadUrl.length > 0) {
-    menu.push({
-      value: '复制帖子链接',
-      action: (): void => {
-        void copyShareLink(threadUrl).then((ok: boolean): void => {
-          toast(ui, ok ? '已复制帖子链接' : '复制失败，请重试');
-        });
-      }
-    });
-    menu.push({
-      value: '复制分享文案',
-      action: (): void => {
-        const title: string = formatShareTitle(thread.title, '贴吧帖子');
-        const desc: string = formatShareDescription([
-          thread.sourceForum.length > 0 ? formatForumShareTitle(thread.sourceForum) : '',
-          thread.summary !== title ? thread.summary : ''
-        ]);
-        void copyShareText(title, threadUrl, desc).then((ok: boolean): void => {
-          toast(ui, ok ? '已复制分享文案' : '复制失败，请重试');
-        });
-      }
-    });
-  }
-  menu.push({
-    value: forumMenuLabel(thread.sourceForum),
-    action: (): void => { void confirmBlockForum(ui, context, thread); }
-  });
-  menu.push({
-    value: '屏蔽该用户',
-    action: (): void => { void confirmBlockAuthor(ui, context, thread); }
-  });
-  return menu;
+  return [
+    {
+      value: forumMenuLabel(thread.sourceForum),
+      action: (): void => { void confirmBlockForum(ui, context, thread); }
+    },
+    {
+      value: '屏蔽该用户',
+      action: (): void => { void confirmBlockAuthor(ui, context, thread); }
+    }
+  ];
 }
 
 async function confirmBlockForum(ui: UIContext, context: common.UIAbilityContext,

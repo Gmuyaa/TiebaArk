@@ -74,11 +74,6 @@ import {
 } from '../common/appearance/ForumHeroStyle';
 import { GlassBackButton } from '../components/GlassBackButton';
 import { GlassCircleButton } from '../components/GlassCircleButton';
-import { buildShareMoreMenu } from '../components/ShareMenuHelper';
-import {
-  buildForumShareUrl, formatForumShareTitle, formatShareDescription
-} from '../model/SharePayload';
-import { ShareWebPageOptions, shareWebPage } from '../utils/SystemShare';
 import { SearchField } from '../components/SearchField';
 import { cachedStatusBarVp, readStatusBarVp } from '../utils/SafeArea';
 import { ForumPageParams, NavigationService, SearchResultParams } from '../navigation/AppNavigation';
@@ -136,7 +131,6 @@ const FORUM_POST_ORDER_HEIGHT: number = 28;
 @ComponentV2
 export struct ForumPage {
   @Local cardActions: ThreadCardActionsVM = new ThreadCardActionsVM();
-  private forumSharing: boolean = false;
   @Local vm: ThreadListVM = new ThreadListVM();
   /** PageMap 注入的路由参数，唯一定义见 navigation/AppNavigation.ets 的 ForumPageParams */
   @Param routeParams: ForumPageParams | undefined = undefined;
@@ -155,6 +149,7 @@ export struct ForumPage {
   @Local forumSearchProgress: number = 0;
   @Local forumSearchText: string = '';
   @Local forumSearchSlotWidth: number = 40;
+  @Local toolbarWidth: number = 0;
   @Local restorePending: boolean = false;
   @Local pinnedExpanded: boolean = false;
   /** 方案 B 底部全部分区流式面板是否展开（用于返回键拦截与底栏锁定）。 */
@@ -1045,8 +1040,8 @@ export struct ForumPage {
             if (this.categoryPrefs.forumRefreshVisible) {
               ForumRefreshButton({ viewportWidth: this.viewportWidth, viewportHeight: this.viewportHeight,
                 topInset: this.statusBarH + FORUM_TOOLBAR_HEIGHT,
-                active: this.pageVisible && this.viewerUrls.length === 0 && !this.forumSearchExpanded,
-                visible: !(this.forumSearchExpanded || this.pageTransitioning),
+                active: this.pageVisible && this.viewerUrls.length === 0 && !this.forumSearchExpanded && !this.bottomPartitionPanelOpen,
+                visible: !(this.forumSearchExpanded || this.pageTransitioning || this.bottomPartitionPanelOpen),
                 busy: this.refreshing || this.vm.loading || this.vm.isLoadingMore || this.vm.switchingTab,
                 obstacleX: 0, obstacleY: 0, obstacleWidth: 0, obstacleHeight: 0,
                 onRefresh: (): void => {
@@ -1218,51 +1213,10 @@ export struct ForumPage {
       .interpolation(ImageInterpolation.High)
   }
 
-  private forumShareTitle(): string {
-    return formatForumShareTitle(this.titleText());
-  }
-
-  private forumShareUrl(): string {
-    return buildForumShareUrl(this.titleText());
-  }
-
-  private forumShareDescription(): string {
-    const parts: string[] = [];
-    if (this.vm.forum.slogan.trim().length > 0) {
-      parts.push(this.vm.forum.slogan.trim());
-    }
-    if (this.vm.forum.memberCount > 0) {
-      parts.push(`${formatForumCount(this.vm.forum.memberCount)} 关注`);
-    }
-    if (this.vm.forum.postCount > 0) {
-      parts.push(`${formatForumCount(this.vm.forum.postCount)} 帖子`);
-    }
-    return formatShareDescription(parts);
-  }
-
-  private async shareForum(): Promise<void> {
-    if (this.forumSharing) { return; }
-    const url: string = this.forumShareUrl();
-    if (url.length === 0) {
-      this.getUIContext().getPromptAction().showToast({ message: '贴吧链接暂不可用' });
-      return;
-    }
-    this.forumSharing = true;
-    try {
-      const opts: ShareWebPageOptions = new ShareWebPageOptions();
-      opts.description = this.forumShareDescription();
-      opts.thumbnailUrl = this.vm.forum.avatar;
-      await shareWebPage(this.getUIContext().getHostContext() as common.UIAbilityContext,
-        this.forumShareTitle(), url, opts);
-    } catch (_) {
-      this.getUIContext().getPromptAction().showToast({ message: '暂时无法打开系统分享，请稍后重试' });
-    } finally {
-      this.forumSharing = false;
-    }
-  }
-
   private toolbarPillWidth(): number {
-    return Math.max(0, this.forumSearchSlotWidth - (FORUM_TOOLBAR_BUTTON_SIZE * 3 + 12) - 8);
+    const barW: number = this.toolbarWidth > 0 ? this.toolbarWidth : this.effectiveContainerWidth();
+    const innerW: number = Math.max(0, barW - 24);
+    return Math.max(0, Math.floor(innerW - (FORUM_TOOLBAR_BUTTON_SIZE + 10) * 2));
   }
 
   private toolbarSubtitle(): string {
@@ -1336,113 +1290,107 @@ export struct ForumPage {
   ForumToolbar() {
     Stack({ alignContent: Alignment.TopStart }) {
       Column() {
-        Row({ space: 10 }) {
-          GlassBackButton({
-            onTap: (): void => {
-              this.goBack();
-            }
-          })
-          Stack({ alignContent: Alignment.End }) {
-            if (this.categoryPrefs.forumTitlePillEnabled) {
-              if (this.identityCovered && this.toolbarPillWidth() > 0) {
-                Row() {
-                  ForumTitlePill({
-                    forumName: this.titleText(),
-                    avatarUrl: this.vm.forum.avatar,
-                    subtitle: this.toolbarSubtitle(),
-                    maxWidth: this.toolbarPillWidth(),
-                    pillHeight: FORUM_TOOLBAR_BUTTON_SIZE,
-                    showAvatar: this.identityCovered,
-                    avatarTransitionId: 'forum-avatar',
-                    onTap: (): void => {
-                      this.scrollToTopSmooth();
+        Stack({ alignContent: Alignment.Center }) {
+          Row({ space: 10 }) {
+            GlassBackButton({
+              onTap: (): void => {
+                this.goBack();
+              }
+            })
+            Stack({ alignContent: Alignment.End }) {
+              if (!this.categoryPrefs.forumTitlePillEnabled) {
+                Row({ space: 8 }) {
+                  Stack() {
+                    if (this.identityCovered) {
+                      ForumAvatarImage({
+                        url: this.vm.forum.avatar,
+                        forumName: this.titleText(),
+                        avatarSize: 28,
+                        radius: forumAvatarRadius(28)
+                      })
+                        .geometryTransition('forum-avatar')
                     }
-                  })
+                  }
+                  .width(28).height(28)
+                  Text(this.titleText().endsWith('吧') ? this.titleText() : `${this.titleText()}吧`)
+                    .fontSize(UiLayout.HEADER_TITLE).maxFontScale(FONT_SCALE_MAX_CHROME).fontWeight(600).fontColor(AppTheme.TEXT_MAIN)
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                    .opacity(this.identityCovered ? 1 : 0)
+                    .animation(motionConfig.fadeParam(220, 120))
                 }
                 .width('100%')
                 .height(FORUM_TOOLBAR_BUTTON_SIZE)
-                .padding({ right: FORUM_TOOLBAR_BUTTON_SIZE * 3 + 20 })
-                .justifyContent(FlexAlign.Center)
+                .padding({ right: FORUM_TOOLBAR_BUTTON_SIZE + 10 })
                 .alignItems(VerticalAlign.Center)
-                .clip(false)
                 .opacity(1 - this.forumSearchProgress)
-                .transition(motionConfig.transition(
-                  TransitionEffect.OPACITY.animation(motionConfig.fadeParam(200, 120))
-                ))
-                .hitTestBehavior(!this.forumSearchExpanded ? HitTestMode.Default : HitTestMode.None)
+                .hitTestBehavior(!this.forumSearchExpanded && this.identityCovered ? HitTestMode.Default : HitTestMode.None)
+                .onClick((): void => {
+                  if (this.identityCovered) { this.openForumDirectory('forum'); }
+                })
               }
-            } else {
-              Row({ space: 8 }) {
-                Stack() {
-                  if (this.identityCovered) {
-                    ForumAvatarImage({
-                      url: this.vm.forum.avatar,
-                      forumName: this.titleText(),
-                      avatarSize: 28,
-                      radius: forumAvatarRadius(28)
-                    })
-                      .geometryTransition('forum-avatar')
-                  }
-                }
-                .width(28).height(28)
-                Text(this.titleText().endsWith('吧') ? this.titleText() : `${this.titleText()}吧`)
-                  .fontSize(UiLayout.HEADER_TITLE).maxFontScale(FONT_SCALE_MAX_CHROME).fontWeight(600).fontColor(AppTheme.TEXT_MAIN)
-                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-                  .opacity(this.identityCovered ? 1 : 0)
-                  .animation(motionConfig.fadeParam(220, 120))
-              }
-              .width('100%')
-              .height(FORUM_TOOLBAR_BUTTON_SIZE)
-              .padding({ right: FORUM_TOOLBAR_BUTTON_SIZE * 3 + 20 })
-              .alignItems(VerticalAlign.Center)
-              .opacity(1 - this.forumSearchProgress)
-              .hitTestBehavior(!this.forumSearchExpanded && this.identityCovered ? HitTestMode.Default : HitTestMode.None)
-              .onClick((): void => {
-                if (this.identityCovered) { this.openForumDirectory('forum'); }
-              })
-            }
 
-            Stack({ alignContent: Alignment.End }) {
-              SearchField({ inputId: 'forum-search-input', text: this.forumSearchText,
-                placeholder: '搜索吧内帖子', minimumHeight: 40,
-                onChange: (value: string): void => { this.forumSearchText = value; },
-                onSubmit: (): void => { this.submitForumSearch(); } })
-                .focusBox({ strokeWidth: LengthMetrics.vp(0) })
-                .opacity(this.forumSearchProgress)
-                .hitTestBehavior(this.forumSearchExpanded ? HitTestMode.Default : HitTestMode.None)
-              Row({ space: 6 }) {
+              Stack({ alignContent: Alignment.End }) {
+                SearchField({ inputId: 'forum-search-input', text: this.forumSearchText,
+                  placeholder: '搜索吧内帖子', minimumHeight: 40,
+                  onChange: (value: string): void => { this.forumSearchText = value; },
+                  onSubmit: (): void => { this.submitForumSearch(); } })
+                  .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+                  .opacity(this.forumSearchProgress)
+                  .hitTestBehavior(this.forumSearchExpanded ? HitTestMode.Default : HitTestMode.None)
                 GlassCircleButton({ symbol: $r('sys.symbol.magnifyingglass'), iconSize: 22,
                   accessibilityLabel: '搜索吧内帖子', onTap: (): void => { this.openForumSearch(); } })
-                GlassCircleButton({ symbol: $r('sys.symbol.share'), iconSize: 21,
-                  accessibilityLabel: '分享贴吧', onTap: (): void => { void this.shareForum(); } })
-                  .id('forum-share-button')
-                GlassCircleButton({ symbol: $r('sys.symbol.more'), iconSize: 21,
-                  accessibilityLabel: '更多操作', onTap: (): void => {} })
-                  .id('forum-more-button')
-                  .bindMenu(buildShareMoreMenu(this.getUIContext(), this.forumShareTitle(),
-                    this.forumShareUrl(), this.forumShareDescription()))
+                  .opacity(1 - this.forumSearchProgress)
+                  .hitTestBehavior(this.forumSearchExpanded ? HitTestMode.None : HitTestMode.Default)
               }
-              .alignItems(VerticalAlign.Center)
-              .clip(false)
-              .opacity(1 - this.forumSearchProgress)
-              .hitTestBehavior(this.forumSearchExpanded ? HitTestMode.None : HitTestMode.Default)
+              .width(FORUM_TOOLBAR_BUTTON_SIZE +
+                Math.max(0, this.forumSearchSlotWidth - FORUM_TOOLBAR_BUTTON_SIZE) * this.forumSearchProgress)
+              // 圆形按钮自行裁剪材质；外层保留阴影，避免被矩形截成方块。
+              .height(40).clip(false).id('forum-search-expand')
             }
-            .width((FORUM_TOOLBAR_BUTTON_SIZE * 3 + 12) +
-              Math.max(0, this.forumSearchSlotWidth - (FORUM_TOOLBAR_BUTTON_SIZE * 3 + 12)) * this.forumSearchProgress)
-            // 圆形按钮自行裁剪材质；外层保留阴影，避免被矩形截成方块。
-            .height(40).clip(false).id('forum-search-expand')
+            .layoutWeight(1).height(40).clip(false)
+            .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
+              const width: number = Number(area.width);
+              if (width > 0 && Math.abs(width - this.forumSearchSlotWidth) > 0.5) { this.forumSearchSlotWidth = width; }
+            })
           }
-          .layoutWeight(1).height(40).clip(false)
-          .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
-            const width: number = Number(area.width);
-            if (width > 0 && Math.abs(width - this.forumSearchSlotWidth) > 0.5) { this.forumSearchSlotWidth = width; }
-          })
+          .width('100%')
+          .height(FORUM_TOOLBAR_BUTTON_SIZE)
+          .alignItems(VerticalAlign.Center)
+          .clip(false)
+
+          if (this.categoryPrefs.forumTitlePillEnabled && this.identityCovered && this.toolbarPillWidth() > 0) {
+            Row() {
+              ForumTitlePill({
+                forumName: this.titleText(),
+                avatarUrl: this.vm.forum.avatar,
+                subtitle: this.toolbarSubtitle(),
+                maxWidth: this.toolbarPillWidth(),
+                pillHeight: FORUM_TOOLBAR_BUTTON_SIZE,
+                showAvatar: this.identityCovered,
+                avatarTransitionId: 'forum-avatar',
+                onTap: (): void => {
+                  this.scrollToTopSmooth();
+                }
+              })
+            }
+            .height(FORUM_TOOLBAR_BUTTON_SIZE)
+            .alignItems(VerticalAlign.Center)
+            .clip(false)
+            .opacity(1 - this.forumSearchProgress)
+            .transition(motionConfig.transition(
+              TransitionEffect.OPACITY.animation(motionConfig.fadeParam(200, 120))
+            ))
+            .hitTestBehavior(!this.forumSearchExpanded ? HitTestMode.Default : HitTestMode.None)
+          }
         }
         .width('100%')
-        .height(56)
+        .height(FORUM_TOOLBAR_HEIGHT)
         .padding({ left: 12, right: 12 })
-        .alignItems(VerticalAlign.Center)
         .clip(false)
+        .onSizeChange((_old: SizeOptions, area: SizeOptions): void => {
+          const width: number = Number(area.width);
+          if (width > 0 && Math.abs(width - this.toolbarWidth) > 0.5) { this.toolbarWidth = width; }
+        })
       }
       .width('100%').padding({ top: this.statusBarH }).clip(false)
     }

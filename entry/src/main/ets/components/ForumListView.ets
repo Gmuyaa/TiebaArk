@@ -11,7 +11,7 @@ import {
 } from './TopBarBlurScrim';
 import { BottomScrimSurface } from './BottomFadeScrim';
 import { publishForumAvatarUpdate } from './ForumAvatarImage';
-import { visualThemeStore } from '../common/appearance/VisualThemeStore';
+import { VisualThemeStore, visualThemeStore } from '../common/appearance/VisualThemeStore';
 import { FeedCardStyleStore, feedCardStyleStore } from '../common/appearance/FeedCardStyleStore';
 import { SmWideColumnsStore, smWideColumnsStore } from '../common/appearance/SmWideColumnsStore';
 import { themeModeStore } from '../common/appearance/ThemeModeStore';
@@ -175,6 +175,7 @@ export struct ForumListView {
   @Local hotVm: HotTopicVM = new HotTopicVM();
   @Local blocks: ThreadBlockStore = threadBlockStore;
   @Local feedCardPrefs: FeedCardStyleStore = feedCardStyleStore;
+  @Local visualTheme: VisualThemeStore = visualThemeStore;
   @Local smWidePrefs: SmWideColumnsStore = smWideColumnsStore;
   @Local private containerSize: Size = { width: 0, height: 0 };
   @Local private containerWidthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
@@ -1114,7 +1115,7 @@ export struct ForumListView {
     });
   }
 
-  @Monitor('containerSize', 'headerH', 'compactDensity', 'smWidePrefs.columns')
+  @Monitor('containerSize', 'headerH', 'compactDensity', 'smWidePrefs.columns', 'feedCardPrefs.style', 'visualTheme.theme')
   onFeedLayoutChanged(): void {
     const nextCols: number = this.feedGridMetrics().columns;
     const colsChanged: boolean = nextCols !== this.lastFeedColumns;
@@ -1208,8 +1209,7 @@ export struct ForumListView {
       }
     }
     .width('100%')
-    .backgroundColor(!visualThemeStore.isPaper && this.feedCardPrefs.isFullBleed && !themeModeStore.isDark &&
-      this.feedGridMetrics().columns === 1 ? AppTheme.CARD : Color.Transparent)
+    .backgroundColor(Color.Transparent)
     .cachedCount(feedCachedCount(this.feedGridMetrics().columns, false))
     .scrollBar(BarState.Off)
     .parallelGesture(PinchGesture({ fingers: 2 })

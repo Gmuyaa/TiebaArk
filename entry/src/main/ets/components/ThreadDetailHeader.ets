@@ -122,8 +122,6 @@ export struct ThreadMoreMenu {
   @Event onToggleOnlyAuthor: () => void = (): void => {};
   @Event onJumpFloor: () => void = (): void => {};
   @Event onJumpTop: () => void = (): void => {};
-  @Event onCopyLink: () => void = (): void => {};
-  @Event onCopyShareText: () => void = (): void => {};
   @Event onGenerateShareCard: () => void = (): void => {};
   @Event onOpenInBrowser: () => void = (): void => {};
   @Event onCommentPermission: () => void = (): void => {};
@@ -159,24 +157,6 @@ export struct ThreadMoreMenu {
         .color(AppTheme.DIVIDER)
         .strokeWidth(0.5)
         .margin({ left: 12, right: 12, top: 2, bottom: 2 })
-
-      Text('复制链接')
-        .fontSize(14)
-        .textAlign(TextAlign.Center)
-        .fontColor(AppTheme.TEXT_MAIN)
-        .width('100%')
-        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-        .id('thread-copy-link-entry')
-        .onClick((): void => { this.onCopyLink(); })
-
-      Text('复制分享文案')
-        .fontSize(14)
-        .textAlign(TextAlign.Center)
-        .fontColor(AppTheme.TEXT_MAIN)
-        .width('100%')
-        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-        .id('thread-copy-share-text-entry')
-        .onClick((): void => { this.onCopyShareText(); })
 
       Text('生成分享卡片')
         .fontSize(14)
