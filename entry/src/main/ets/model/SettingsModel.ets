@@ -177,8 +177,8 @@ export interface SettingsSearchItem {
   targetPane: SettingsPane;
 }
 
-export const SETTINGS_APP_VERSION: string = '1.3.1';
-export const SETTINGS_VERSION_CODE: string = '2612006';
+export const SETTINGS_APP_VERSION: string = '1.3.2';
+export const SETTINGS_VERSION_CODE: string = '2612007';
 export const SETTINGS_TARGET_PLATFORM: string = 'HarmonyOS API 26';
 
 function paneEntry(key: string, label: string, value: string, pane: SettingsPane): SettingsEntry {

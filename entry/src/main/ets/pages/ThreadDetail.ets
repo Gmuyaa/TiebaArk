@@ -193,6 +193,15 @@ const REPLY_SHEET_BOTTOM_GAP: number = 8;
 const REPLY_SHEET_RADIUS: number = 16;
 /** 输入框最小高度（vp）= 两行（lineHeight 22 × 2）+ 上下内边距 16 */
 const REPLY_INPUT_MIN_H: number = 60;
+/** 输入框默认最大高度（vp）：约 7–8 行文字，兼顾单张行内插图与长评论内部滚动 */
+const REPLY_INPUT_MAX_H: number = 180;
+/** 回复弹窗固定外框高（vp）：上下内边距 24 + 工具行 32 + 快捷表情行 28 + 两处行间距 16 */
+const REPLY_SHEET_BASE_CHROME_H: number = 100;
+const REPLY_SHEET_TOP_MARGIN: number = 16;
+const REPLY_SHEET_KEYBOARD_AVOID_GAP: number = 16;
+const REPLY_TARGET_LINE_H: number = 28;
+const REPLY_IMAGE_LIST_CHROME_H: number = 120;
+const REPLY_UPLOAD_STATUS_CHROME_H: number = 26;
 /** 工具行三入口的间隙（vp）：图标盒 32 + 间隙 20 = 中心距 52。写成间隙而非中心距，否则加上「发布」放不下 */
 const REPLY_TOOL_GAP: number = 20;
 /** 「发布」按钮宽（vp）；高度按可点性抬到 32，18vp 点不中 */
@@ -1172,6 +1181,31 @@ export struct ThreadDetailPage {
   /** 固定 tab 与内边距后，剩余高度全给两类可滚动表情格子。 */
   private emojiGridHeight(): number {
     return emojiPanelGridHeight(this.emojiPanelHeight());
+  }
+
+  /** 按当前视口、键盘/表情面板与附件占位收紧输入框上限，防止长文本把底部发布栏顶出弹窗。 */
+  private replyInputMaxHeight(): number {
+    const viewportH: number = this.popupViewportHeight > 0 ? this.popupViewportHeight : this.containerSize.height;
+    if (viewportH <= 0) {
+      return REPLY_INPUT_MAX_H;
+    }
+    const bottomOccupied: number = this.showEmojiPanel
+      ? this.emojiPanelHeight() + REPLY_INPUT_PANEL_GAP
+      : (this.keyboardVp > 0
+        ? this.keyboardVp + REPLY_SHEET_BOTTOM_GAP + REPLY_SHEET_KEYBOARD_AVOID_GAP
+        : REPLY_SHEET_BOTTOM_GAP + this.safeBottomVp);
+    let chromeH: number = REPLY_SHEET_BASE_CHROME_H;
+    if (this.replyTargetLine().length > 0) {
+      chromeH += REPLY_TARGET_LINE_H;
+    }
+    if (this.replyImages.images.length > 0) {
+      chromeH += REPLY_IMAGE_LIST_CHROME_H;
+    }
+    if (this.replyImages.upload.selecting || this.replyImages.upload.busy || this.replyImages.upload.error.length > 0) {
+      chromeH += REPLY_UPLOAD_STATUS_CHROME_H;
+    }
+    const available: number = Math.floor(viewportH - this.statusBarH - REPLY_SHEET_TOP_MARGIN - bottomOccupied - chromeH);
+    return Math.max(REPLY_INPUT_MIN_H, Math.min(REPLY_INPUT_MAX_H, available));
   }
 
   private hostContext(): common.UIAbilityContext {
@@ -3771,8 +3805,8 @@ export struct ThreadDetailPage {
         // 保留光标与输入法焦点，只去掉系统绘制在整块编辑区外的蓝色焦点框。
         .focusBox({ strokeWidth: LengthMetrics.vp(0) })
         .width('100%')
-        // 两行起步、内容变多自动向上长（弹窗 Bottom 对齐 → 顶边被推上去）
-        .constraintSize({ minHeight: REPLY_INPUT_MIN_H })
+        // 两行起步、内容变多自动向上长；达上限后内部滚动，避免把底部发布栏顶出弹窗。
+        .constraintSize({ minHeight: REPLY_INPUT_MIN_H, maxHeight: this.replyInputMaxHeight() })
         .onIMEInputComplete(() => {
           this.syncReplyMirror();
         })
@@ -3904,6 +3938,7 @@ export struct ThreadDetailPage {
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
+      .flexShrink(0)
 
       Row() {
         ForEach(REPLY_EMOTICON_QUICK_CODES, (code: number) => {
@@ -3922,6 +3957,7 @@ export struct ThreadDetailPage {
       .width('100%')
       .justifyContent(FlexAlign.SpaceBetween)
       .padding({ left: 4, right: 4 })
+      .flexShrink(0)
     }
     .padding({ left: 16, right: 16, top: 12, bottom: 12 })
 
