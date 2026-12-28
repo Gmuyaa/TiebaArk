@@ -8,6 +8,7 @@ import {
   fontSizeLabel, fontSizeScaleOf, legacyFontSize, normalizeCustomFontSize, normalizeFontSizePref,
   snapFontSizeToStep
 } from './FontSizeScale';
+import { PreferenceGate } from './PreferenceGate';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'TiebaFontSize';
@@ -32,6 +33,7 @@ export class FontSizeScaleStore {
    */
   @Trace systemScale: number = 1.0;
 
+  private gate: PreferenceGate = new PreferenceGate();
   private loaded: boolean = false;
   private lastAppliedScale: number = 0;
 
@@ -78,7 +80,7 @@ export class FontSizeScaleStore {
     this.pref = next;
     this.apply(context);
     hilog.info(DOMAIN, TAG, 'font size -> %{public}s', this.describe());
-    this.save(context);
+    void this.save(context);
   }
 
   /** 拖动时实时预览，松手后才写存储；旧档位迁移也统一落在新键上。 */
@@ -90,7 +92,7 @@ export class FontSizeScaleStore {
       this.apply(context);
     }
     if (persist) {
-      this.save(context);
+      void this.save(context);
     }
   }
 
@@ -150,23 +152,29 @@ export class FontSizeScaleStore {
     return this.setSliderSize(nextSize, context, true);
   }
 
-  private save(context: common.UIAbilityContext): void {
+  private async save(context: common.UIAbilityContext): Promise<void> {
+    const revision: number = this.gate.bump();
+    const pref: FontSizePref = this.pref;
+    const customSize: number = this.customSize;
     try {
-      const options: preferences.Options = { name: STORE };
-      const store: preferences.Preferences = preferences.getPreferencesSync(context, options);
-      store.putSync(KEY_PREF, this.pref as number);
-      store.putSync(KEY_CUSTOM_SIZE, this.customSize);
-      store.flushSync();
-      this.saveError = '';
+      await this.gate.enqueue(async (): Promise<void> => {
+        const store: preferences.Preferences = await preferences.getPreferences(context, STORE);
+        await store.put(KEY_PREF, pref as number);
+        await store.put(KEY_CUSTOM_SIZE, customSize);
+        await store.flush();
+      });
+      if (revision === this.gate.revision()) { this.saveError = ''; }
     } catch (e) {
-      this.saveError = '字体大小本次已生效，保存失败，重启后可能恢复旧值';
+      if (revision === this.gate.revision()) {
+        this.saveError = '字体大小本次已生效，保存失败，重启后可能恢复旧值';
+      }
       hilog.warn(DOMAIN, TAG, 'font size save failed: %{public}s', String(e));
     }
   }
 
   /** 保留实时预览，只重试当前字号与模式的保存。 */
   retrySave(context: common.UIAbilityContext): void {
-    this.save(context);
+    void this.save(context);
   }
 
   /**
