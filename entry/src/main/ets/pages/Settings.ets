@@ -137,12 +137,13 @@ import {
 } from '../components/SettingsComponents';
 import { AvatarComponent } from '../components/AvatarComponent';
 import {
-  SETTINGS_ACTION_LOGIN, SETTINGS_ACTION_LOGOUT, SETTINGS_APP_VERSION, SETTINGS_VERSION_CODE,
+  SETTINGS_ACTION_LOGIN, SETTINGS_ACTION_LOGOUT,
   SettingsEntry, SettingsEntryKind, SettingsGroup, SettingsOptionItem, SettingsPane,
   SettingsPanePresentation, SettingsSearchItem, SettingsState, buildOptions,
   buildSettingsCategoryEntries, buildSettingsGroups, searchSettingsItems, settingsEntryRenderKey,
   settingsGroupRenderKey, settingsPageTitle, settingsPanePresentation, settingsParentPane
 } from '../model/SettingsModel';
+import { AppVersionInfo, getAppVersionInfo } from '../utils/AppVersion';
 
 const PANE_ENTRY_DISTANCE: number = 18;
 const PANE_ENTRY_DURATION: number = 180;
@@ -353,8 +354,11 @@ struct SettingsPage {
       privacyLikeLabel: this.privacyVm.valueLabel('like'),
       privacyReplyLabel: this.privacyVm.valueLabel('reply'),
       cacheLabel: this.cacheStats.label(),
+      appVersion: this.appVersion.versionName
     };
   }
+
+  private readonly appVersion: AppVersionInfo = getAppVersionInfo();
 
   private groups(): SettingsGroup[] {
     return buildSettingsGroups(this.state());
@@ -2026,7 +2030,7 @@ struct SettingsPage {
           .fontSize(SettingsLayout.TITLE_SIZE)
           .fontWeight(FontWeight.Bold)
           .fontColor(AppTheme.TEXT_MAIN)
-        Text(`v${SETTINGS_APP_VERSION}`)
+        Text(this.appVersion.versionName.length > 0 ? `v${this.appVersion.versionName}` : '')
           .fontSize(SettingsLayout.SUB_SIZE)
           .fontColor(AppTheme.NOTE_TEXT)
       }
@@ -2045,7 +2049,9 @@ struct SettingsPage {
   AboutRows() {
     SettingsInfoRow({
       label: '版本',
-      value: `${SETTINGS_APP_VERSION} (${SETTINGS_VERSION_CODE})`
+      value: this.appVersion.versionCode.length > 0
+        ? `${this.appVersion.versionName} (${this.appVersion.versionCode})`
+        : this.appVersion.versionName
     })
     SettingsEntryRow({
       label: '更新日志',
@@ -2084,7 +2090,7 @@ struct SettingsPage {
 
   @Builder
   ChangelogPane() {
-    SettingsChangelogPane()
+    SettingsChangelogPane({ currentVersion: this.appVersion.versionName })
   }
 
   @Builder
@@ -2166,7 +2172,10 @@ struct SettingsPage {
 
   @Builder
   VersionPane() {
-    SettingsVersionPane()
+    SettingsVersionPane({
+      versionName: this.appVersion.versionName,
+      versionCode: this.appVersion.versionCode
+    })
   }
 
   private async confirmResetNavigationLayout(): Promise<void> {

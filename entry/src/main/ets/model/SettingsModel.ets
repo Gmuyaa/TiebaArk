@@ -162,6 +162,7 @@ export interface SettingsState {
   smWideColumnsLabel?: string;
   threadDetailStyleLabel?: string;
   cacheLabel: string;
+  appVersion?: string;
 }
 
 export interface SettingsAboutItem {
@@ -177,8 +178,6 @@ export interface SettingsSearchItem {
   targetPane: SettingsPane;
 }
 
-export const SETTINGS_APP_VERSION: string = '1.3.2';
-export const SETTINGS_VERSION_CODE: string = '2612007';
 export const SETTINGS_TARGET_PLATFORM: string = 'HarmonyOS API 26';
 
 function paneEntry(key: string, label: string, value: string, pane: SettingsPane): SettingsEntry {
@@ -223,7 +222,7 @@ export function buildSettingsGroups(state: SettingsState): SettingsGroup[] {
     {
       key: 'app_info', title: '', entries: [
         paneEntry('feedback', '反馈', '', SettingsPane.FEEDBACK),
-        paneEntry('about', '关于', SETTINGS_APP_VERSION, SettingsPane.ABOUT)
+        paneEntry('about', '关于', state.appVersion ?? '', SettingsPane.ABOUT)
       ]
     }
   ];
@@ -649,10 +648,10 @@ export function buildOptions(labels: string[], currentIndex: number, keyPrefix: 
   return items;
 }
 
-export function aboutItems(): SettingsAboutItem[] {
+export function aboutItems(versionName: string = '', versionCode: string = ''): SettingsAboutItem[] {
   return [
-    { label: '版本', value: SETTINGS_APP_VERSION },
-    { label: '版本代码', value: SETTINGS_VERSION_CODE },
+    { label: '版本', value: versionName },
+    { label: '版本代码', value: versionCode },
     { label: '目标平台', value: SETTINGS_TARGET_PLATFORM }
   ];
 }

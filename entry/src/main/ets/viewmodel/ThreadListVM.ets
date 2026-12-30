@@ -5,7 +5,9 @@ import { cachedForumTabs, cachedFreshThreadList, ForumCacheGuard, publishForumRe
  */
 
 import { common } from '@kit.AbilityKit';
-import { ForumBrief, ForumTab, mergeThreadPages, PageInfo, ThreadBrief } from '../model/ThreadList';
+import {
+  buildFrsFeedBehaviorContext, ForumBrief, ForumTab, mergeThreadPages, PageInfo, ThreadBrief
+} from '../model/ThreadList';
 import { ForumApi, ThreadListResponse } from '../api/ForumApi';
 import { DeviceIdentity } from '../utils/DeviceIdentity';
 import { TiebaDevice } from '../net/TiebaParams';
@@ -76,8 +78,10 @@ export class ThreadListVM {
       return this.api.fetchForumGeneralTab(device, authSession.session(), this.forum, tab, page,
         this.sortForTab(tabId), tab.isHelp ? this.helpPartition : 0);
     }
+    const behaviorContext: string = page > 1 && (tabId === 0 || tabId === 1)
+      ? buildFrsFeedBehaviorContext(this.threads) : '';
     return this.api.fetchThreadList(device, authSession.session(), name, page, REQUEST_PAGE_SIZE, tabId,
-      tab?.supportsPostOrder ? this.sortForTab(tabId) : -1, allowTabFallback);
+      tab?.supportsPostOrder ? this.sortForTab(tabId) : -1, allowTabFallback, behaviorContext);
   }
   async changeSort(context: common.UIAbilityContext, sort: number): Promise<boolean> {
     if (!this.hasPostOrder() || this.loading || this.switchingTab ||

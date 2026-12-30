@@ -843,3 +843,53 @@ export function anySourceHasMore(flags: boolean[]): boolean {
 export function appendTimeSortedBatch(current: ThreadBrief[], incoming: ThreadBrief[]): ThreadBrief[] {
   return mergeThreadPages(current, sortThreadsByTimeDesc(incoming));
 }
+
+/** 贴吧 22.10+ 热门流 `feed_behavior_context` 单次上报条数上限，防长滑请求体膨胀。 */
+export const MAX_FRS_FEED_BEHAVIOR_IDS: number = 500;
+
+interface FeedBehaviorUploadItem {
+  id: string;
+  show: number;
+  show_ts: number;
+}
+
+interface FeedBehaviorContextPayload {
+  upload_ids: FeedBehaviorUploadItem[];
+}
+
+/**
+ * 构造 `/c/f/frs/page` 热门流（`tab_id=1/0`）翻页去重所需的 `feed_behavior_context` JSON。
+ * 超过上限时保留头部最热一批与尾部最新一批，避免热门池顶部回流。
+ */
+export function buildFrsFeedBehaviorContext(
+  threads: ThreadBrief[],
+  maxItems: number = MAX_FRS_FEED_BEHAVIOR_IDS
+): string {
+  if (threads.length === 0 || maxItems <= 0) {
+    return '';
+  }
+  const seen: Set<number> = new Set<number>();
+  const uniqueIds: number[] = [];
+  for (let i = 0; i < threads.length; i++) {
+    const tid: number = threads[i].tid;
+    if (tid > 0 && Number.isSafeInteger(tid) && !seen.has(tid)) {
+      seen.add(tid);
+      uniqueIds.push(tid);
+    }
+  }
+  if (uniqueIds.length === 0) {
+    return '';
+  }
+  let selected: number[] = uniqueIds;
+  if (uniqueIds.length > maxItems) {
+    const headCount: number = Math.min(100, Math.floor(maxItems / 2));
+    const tailCount: number = maxItems - headCount;
+    selected = uniqueIds.slice(0, headCount).concat(uniqueIds.slice(uniqueIds.length - tailCount));
+  }
+  const uploadIds: FeedBehaviorUploadItem[] = [];
+  for (let i = 0; i < selected.length; i++) {
+    uploadIds.push({ id: String(selected[i]), show: 0, show_ts: 0 });
+  }
+  const payload: FeedBehaviorContextPayload = { upload_ids: uploadIds };
+  return JSON.stringify(payload);
+}

@@ -3,7 +3,7 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
-  ForumBrief, PageInfo, ThreadBrief, mergeThreadPages, threadBriefIdentity
+  buildFrsFeedBehaviorContext, ForumBrief, PageInfo, ThreadBrief, mergeThreadPages, threadBriefIdentity
 } from '../model/ThreadList';
 import {
   personalizedToBriefs
@@ -216,8 +216,9 @@ export class RecommendVM {
       const device: TiebaDevice = await DeviceIdentity.ensure(context);
       const nextPage: number = this.page.currentPage + 1;
       if (!this.current(token)) { return; }
+      const behaviorContext: string = buildFrsFeedBehaviorContext(this.threads);
       const response: ThreadListResponse = await this.forumApi.fetchThreadList(
-        device, authSession.session(), this.mode, nextPage, REQUEST_PAGE_SIZE);
+        device, authSession.session(), this.mode, nextPage, REQUEST_PAGE_SIZE, 0, -1, false, behaviorContext);
       if (!this.current(token)) {
         return;
       }

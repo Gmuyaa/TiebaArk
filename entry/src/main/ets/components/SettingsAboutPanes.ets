@@ -9,7 +9,7 @@ import {
 } from '../model/AboutInfo';
 import { DisclaimerSection, disclaimerSections } from '../model/LaunchDisclaimer';
 import {
-  SETTINGS_APP_VERSION, SettingsAboutItem, aboutItems, aboutNotes
+  SettingsAboutItem, aboutItems, aboutNotes
 } from '../model/SettingsModel';
 import { AppTheme } from '../theme/Theme';
 import {
@@ -76,6 +76,13 @@ export struct SettingsDataUsePane {
 
 @ComponentV2
 export struct SettingsVersionPane {
+  @Param versionName: string = '';
+  @Param versionCode: string = '';
+
+  private items(): SettingsAboutItem[] {
+    return aboutItems(this.versionName, this.versionCode);
+  }
+
   build() {
     SettingsCard({
       content: (): void => { this.Rows(); }
@@ -84,11 +91,11 @@ export struct SettingsVersionPane {
 
   @Builder
   private Rows() {
-    ForEach(aboutItems(), (item: SettingsAboutItem, index: number) => {
+    ForEach(this.items(), (item: SettingsAboutItem, index: number) => {
       SettingsInfoRow({
         label: item.label,
         value: item.value,
-        showDivider: index < aboutItems().length - 1
+        showDivider: index < this.items().length - 1
       })
     }, (item: SettingsAboutItem) => `version_${item.label}`)
   }
@@ -491,6 +498,7 @@ struct ChangelogReleaseCard {
 
 @ComponentV2
 export struct SettingsChangelogPane {
+  @Param currentVersion: string = '';
   private readonly releases: ChangelogRelease[] = changelogReleases();
 
   build() {
@@ -525,7 +533,9 @@ export struct SettingsChangelogPane {
           .fontSize(SettingsLayout.LABEL_SIZE)
           .fontWeight(FontWeight.Bold)
           .fontColor(AppTheme.TEXT_MAIN)
-        Text(`当前 v${SETTINGS_APP_VERSION}  共 ${this.releases.length} 个版本记录`)
+        Text(this.currentVersion.length > 0
+          ? `当前 v${this.currentVersion}  共 ${this.releases.length} 个版本记录`
+          : `共 ${this.releases.length} 个版本记录`)
           .fontSize(12)
           .fontColor(AppTheme.NOTE_TEXT)
       }

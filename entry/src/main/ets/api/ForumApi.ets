@@ -55,7 +55,7 @@ interface SignForumEnvelope {
 export class ForumApi {
   async fetchThreadList(device: TiebaDevice, session: TiebaSession, forumName: string,
     page: number, pageSize: number, tabId: number = 0, sortType: number = -1,
-    allowTabFallback: boolean = false): Promise<ThreadListResponse> {
+    allowTabFallback: boolean = false, feedBehaviorContext: string = ''): Promise<ThreadListResponse> {
     const response: ThreadListResponse = new ThreadListResponse();
     if (sortType !== -1 && (tabId <= 0 || (sortType !== 0 && sortType !== 1))) {
       response.failLocal('吧内排序参数无效');
@@ -85,6 +85,10 @@ export class ForumApi {
     }
     if (sortType >= 0) {
       business.push(new SignParam('sort_type', String(sortType)));
+    }
+    // 22.10+ 热门流（tab_id=1/0）依赖客户端上报已下发 tid 去重续页，缺省时会在约第 3 页重复回传头部池。
+    if ((tabId === 0 || tabId === 1) && feedBehaviorContext.length > 0) {
+      business.push(new SignParam('feed_behavior_context', feedBehaviorContext));
     }
 
     const opts: AppRequestOptions = new AppRequestOptions();

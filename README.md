@@ -8,7 +8,7 @@
 
 ![HarmonyOS](https://img.shields.io/badge/HarmonyOS-SDK%2026-0A59F7?style=flat-square)
 ![ArkTS](https://img.shields.io/badge/ArkTS-ArkUI-3178C6?style=flat-square)
-![License](https://img.shields.io/badge/License-Apache--2.0-2EA44F?style=flat-square)
+![License](https://img.shields.io/badge/License-GPL--3.0-2EA44F?style=flat-square)
 
 [更新日志](CHANGELOG.md) · [发布版本](https://github.com/Gm0201/TiebaArk/releases) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
@@ -57,4 +57,4 @@
 
 ## 开源协议
 
-本项目基于 [Apache-2.0](LICENSE) 协议开源。
+本项目基于 [GPL-3.0](LICENSE) 协议开源。
